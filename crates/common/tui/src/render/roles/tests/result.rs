@@ -24,6 +24,8 @@ use crate::render::ColorDepth;
         let rows = tool_failure_rows_in("Read /p/a.rs", false, "no such file", Path::new("/p"), &truecolor(), 80);
         assert!(rows[0].contains(&format!("\x1b[{ALERT}m✗")) && strip_ansi(&rows[0]) == "       ✗ read   a.rs" && rows.len() == 2, "{rows:?}");
         assert!(rows[1].contains(&format!("\x1b[{ALERT}mno such file")) && strip_ansi(&rows[1]) == "                no such file", "the error under it, in rust: {rows:?}");
+        let mcp_rows = tool_failure_rows("call_mcp_tool linear list_issues", false, "unauthorized", Path::new("/p"), OFF, 80);
+        assert_eq!(mcp_rows, vec!["       ✗ linear·list_issues", "                unauthorized"]);
     }
 
 
@@ -38,6 +40,12 @@ use crate::render::ColorDepth;
         assert_eq!(r("shell", true, ""), Some(under("done, no output")));
         assert_eq!(r("Bash", false, "error: no such file\nmore"), Some(under("✗ error: no such file")));
         assert_eq!(r("Edit", true, "The file was updated"), None, "the diff above says it");
+        assert_eq!(r("edit_file", true, "updated"), None);
+        assert_eq!(r("replace_file_content", true, "updated"), None);
+        assert_eq!(r("read_file", true, "a\nb"), Some(under("2 lines")));
+        assert_eq!(r("search_file_content", true, ""), Some(under("no matches")));
+        assert_eq!(r("list_directory", true, "a.rs"), Some(under("1 path")));
+        assert_eq!(r("run_shell_command", true, "first\nlast"), Some(under("last  (+1 lines)")));
         let quiet = tool_result_row_in("Read", true, "a", &truecolor(), 80).unwrap_or_default();
         assert!(quiet.contains("38;2;138;132;120"), "a result that went well is faint: {quiet:?}");
         let logged = tool_result_row_in("Bash", true, "test empty ... FAILED\ntest result: FAILED. 3 passed; 1 failed", &truecolor(), 80).unwrap_or_default();

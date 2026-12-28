@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use kael_approval::domain::mode::Mode;
 use kael_backend::TodoState;
-use kael_turn::domain::party_event::{BoardTask, BoardWorker};
+use kael_turn::domain::party_event::{BoardTask, BoardWorker, EVERYTHING_KEY};
 
 use super::party::{BoardTab, Drawer, OpenQuestion};
 use super::party_chat;
@@ -98,7 +98,20 @@ pub(super) fn age(then_ms: u64, now_ms: u64) -> String {
 }
 
 pub(super) fn title_of(task: &BoardTask) -> String {
-    clean(if task.title.is_empty() { &task.task } else { &task.title }).replace('\n', " ")
+    let raw = if !task.title.is_empty() {
+        task.title.as_str()
+    } else if task.task == EVERYTHING_KEY {
+        "Everything"
+    } else {
+        task.task.as_str()
+    };
+    clean(raw).replace('\n', " ")
+}
+
+/// Display title with the pinned `★ ` marker for the `Everything` coordinator chat.
+pub(super) fn display_title(task: &BoardTask) -> String {
+    let base = title_of(task);
+    if task.task == EVERYTHING_KEY { format!("★ {base}") } else { base }
 }
 
 pub(super) fn plural(n: usize, one: &str) -> String {
@@ -120,7 +133,7 @@ pub(super) fn plain_board(drawer: &Drawer, width: usize) -> String {
     let lk = Look::new(drawer.style);
     let tasks = drawer.ordered_tasks();
     if tasks.is_empty() {
-        return "  No tasks yet. /new <message> starts one.\n".into();
+        return "  No tasks yet. /new <message> starts one, or /everything opens the coordinator.\n".into();
     }
     let mut out = String::new();
     for (group, name) in GROUPS {
@@ -132,7 +145,7 @@ pub(super) fn plain_board(drawer: &Drawer, width: usize) -> String {
         out.push('\n');
         for (i, task) in rows {
             let status = lk.paint(status_role(&task.status), &status_label(&task.status));
-            out.push_str(&spread(&format!("{}{}. {}", look::marker(i == drawer.selected), i + 1, title_of(task)), &status, width));
+            out.push_str(&spread(&format!("{}{}. {}", look::marker(i == drawer.selected), i + 1, display_title(task)), &status, width));
             out.push('\n');
             if i == drawer.selected && task.group == "suggested" {
                 for line in frame::clean_lines(task.prompt.as_deref().unwrap_or_default()) {
@@ -200,7 +213,7 @@ fn task_card_rows(drawer: &Drawer, task: &BoardTask, selected: bool, ctx: RowDra
     let when = age(task.updated_ms, now);
     let right = if when.is_empty() { String::new() } else { lk.faint(&when) };
     let right_w = if right.is_empty() { 0 } else { display_width(&right) + 1 };
-    let mut title = title_of(task);
+    let mut title = display_title(task);
     if elsewhere {
         let folder = task.dir.rsplit('/').find(|p| !p.is_empty()).unwrap_or_default();
         title = format!("{}: {title}", clean(folder));
@@ -531,7 +544,7 @@ fn preview(drawer: &Drawer, width: usize, most: usize, lk: &Look) -> (Vec<String
     }
 
     let Some(task) = drawer.selected_task() else { return (Vec::new(), None) };
-    let mut rows: Vec<String> = wrap_to_width(&title_of(task), width).iter().take(2).map(|l| lk.strong(l)).collect();
+    let mut rows: Vec<String> = wrap_to_width(&display_title(task), width).iter().take(2).map(|l| lk.strong(l)).collect();
     let when = age(task.updated_ms, super::party::now_ms());
     let verb = status_verb(&task.status).into_owned();
     let facts = [verb, frame::tilde(&task.dir), when].into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -626,14 +639,17 @@ fn preview(drawer: &Drawer, width: usize, most: usize, lk: &Look) -> (Vec<String
 }
 
 fn empty_board(drawer: &Drawer, width: usize, height: usize, lk: &Look) -> Vec<String> {
-    let wide = width.saturating_sub(4).min(64);
-    let mut said = vec![lk.strong("No tasks yet"), String::new()];
-    let about = "Tasks run in the background. Closing this terminal stops nothing, and other terminals can follow along.";
-    said.extend(wrap_to_width(about, wide).iter().map(|l| lk.secondary(l)));
-    said.push(String::new());
-    let mode = format!("change the mode, now {}", drawer.board_mode);
-    for (key, does) in [("n", "start a task"), ("Shift-Tab", mode.as_str()), ("w", "watch in a browser")] {
-        said.push(format!("{} {}", lk.strong(&format!("{key:<10}")), lk.faint(does)));
+    let wide = width.saturating_sub(4).clamp(16, 64);
+    let mut said = vec![lk.strong("No tasks yet")];
+    if height >= 11 {
+        said.push(String::new());
+        let about = "Tasks run in the background. Closing this terminal stops nothing, and other terminals can follow along.";
+        said.extend(wrap_to_width(about, wide).iter().map(|l| lk.secondary(l)));
+        said.push(String::new());
+    }
+    let mode = format!("mode (now {})", drawer.board_mode);
+    for (key, does) in [("e", "Everything chat"), ("n", "start a task"), ("Shift-Tab", mode.as_str()), ("w", "watch in a browser")] {
+        said.push(truncate_to_width(&format!("{} {}", lk.strong(&format!("{key:<10}")), lk.faint(does)), wide));
     }
     if height > said.len() + 4 {
         said.push(String::new());
@@ -641,9 +657,29 @@ fn empty_board(drawer: &Drawer, width: usize, height: usize, lk: &Look) -> Vec<S
     }
     let left = " ".repeat(width.saturating_sub(wide) / 2);
     let mut rows = vec![String::new(); height.saturating_sub(said.len()) / 2];
-    rows.extend(said.iter().map(|l| format!("{left}{l}")));
+    rows.extend(said.iter().map(|l| truncate_to_width(&format!("{left}{l}"), width)));
     rows.truncate(height);
     rows
+}
+
+/// Whether the board's preview pane (which displays the selected task's question card and `1..N`
+/// choices) is rendered at `(width, height)`, matching [`board_frame`].
+pub(super) fn preview_visible(drawer: &Drawer, width: usize, height: usize) -> bool {
+    if width == 0 || height == 0 {
+        return true;
+    }
+    let w = width.saturating_sub(1).max(1);
+    let tight = height < ROOMY_ROWS || width < ROOMY_COLS;
+    if tight || is_board_empty(drawer) {
+        return false;
+    }
+    if w >= SIDE_BY_SIDE {
+        return true;
+    }
+    let bottom_h = 2 + usize::from(drawer.notice.is_some()) + 1;
+    let body = height.saturating_sub(2 + bottom_h);
+    let tab_h = 2 + usize::from(drawer.filtering || !drawer.board_filter.is_empty());
+    body.saturating_sub(tab_h) >= 12
 }
 
 fn header(drawer: &Drawer, width: usize, _now: Instant, lk: &Look) -> String {
@@ -693,12 +729,12 @@ fn board_footer(drawer: &Drawer, width: usize, now: Instant, lk: &Look) -> Strin
         None => word,
     };
     let keys: Vec<(&str, &str)> = if drawer.board_tab == BoardTab::Scheduled {
-        vec![("h/l", "tabs"), ("/", "filter"), ("n", "new"), ("?", "keys"), ("Shift-Tab", "mode"), ("w", "web")]
+        vec![("h/l", "tabs"), ("/", "filter"), ("n", "new"), ("?", "keys"), ("e", "everything"), ("Shift-Tab", "mode"), ("w", "web")]
     } else {
         match drawer.selected_task() {
-            None => vec![("n", "new task"), ("?", "keys"), ("h/l", "tabs"), ("/", "filter"), ("Shift-Tab", "mode"), ("w", "web")],
+            None => vec![("n", "new task"), ("?", "keys"), ("e", "everything"), ("h/l", "tabs"), ("/", "filter"), ("Shift-Tab", "mode"), ("w", "web")],
             Some(task) if task.group == "suggested" => {
-                vec![("a", "accept"), ("x", "dismiss"), ("n", "new"), ("?", "keys"), ("h/l", "tabs"), ("Shift-Tab", "mode")]
+                vec![("a", "accept"), ("x", "dismiss"), ("n", "new"), ("?", "keys"), ("e", "everything"), ("h/l", "tabs"), ("Shift-Tab", "mode")]
             }
             Some(task) => {
                 let resolve = if task.status == "resolved" { "reopen" } else { "resolve" };
@@ -706,7 +742,7 @@ fn board_footer(drawer: &Drawer, width: usize, now: Instant, lk: &Look) -> Strin
                 if task.question.is_some() {
                     k.push(("1-9", "answer"));
                 }
-                k.extend([("Enter", "open"), ("i", "reply"), ("n", "new"), ("?", "keys"), ("h/l", "tabs"), ("/", "filter"), ("r", resolve), ("Shift-Tab", "mode"), ("w", "web")]);
+                k.extend([("Enter", "open"), ("i", "reply"), ("n", "new"), ("?", "keys"), ("e", "everything"), ("h/l", "tabs"), ("/", "filter"), ("r", resolve), ("Shift-Tab", "mode"), ("w", "web")]);
                 k
             }
         }
@@ -842,14 +878,24 @@ fn compact(drawer: &Drawer, width: usize, height: usize, lk: &Look) -> Vec<Strin
             .collect();
         return window(rows, drawer.selected_schedule, height, lk);
     }
-    let rows: Vec<Row> = drawer
-        .visible_tasks()
+    let visible = drawer.visible_tasks();
+    if visible.is_empty() {
+        let msg = if !drawer.board_filter.trim().is_empty() {
+            "No tasks match the filter."
+        } else if drawer.board_tab == BoardTab::Suggested {
+            "No suggested tasks waiting."
+        } else {
+            "No tasks yet."
+        };
+        return vec![lk.faint(&truncate_to_width(&format!("  {msg}"), width))];
+    }
+    let rows: Vec<Row> = visible
         .iter()
         .enumerate()
         .map(|(i, t)| {
             let label = status_label(&t.status);
             let mark = if t.status == "resolved" { "·" } else { label.split(' ').next().unwrap_or("·") };
-            let title = truncate_to_width(&title_of(t), width.saturating_sub(5));
+            let title = truncate_to_width(&display_title(t), width.saturating_sub(5));
             let title = if i == drawer.selected { lk.strong(&title) } else { lk.secondary(&title) };
             let row = format!("{}{} {title}", look::marker(i == drawer.selected), lk.paint(status_role(&t.status), mark));
             Row { text: if i == drawer.selected { lk.band(&row, width, lk.palette.raised) } else { row }, task: Some(i) }

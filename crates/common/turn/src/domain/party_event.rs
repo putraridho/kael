@@ -7,6 +7,9 @@ use kael_backend::{Event, SubAgentKind, SubAgentStep, Todo};
 
 pub const VERSION: u64 = 1;
 
+/// Stable key of the pinned Chief-of-Staff coordinator chat (`e` / `/everything`).
+pub const EVERYTHING_KEY: &str = "everything";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartyEvent {
     User { text: String },

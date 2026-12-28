@@ -176,6 +176,12 @@ async fn reach_party(state: &Path, hello: &Hello, failed: &mut HashSet<(u32, u16
     None
 }
 
+/// Reaches the live daemon hosting the shared party board for a `--party-only` MCP session,
+/// never spawning a second duplicate daemon.
+pub(super) async fn reach_party_control(state: &Path, hello: &Hello) -> Option<Linked> {
+    reach_party(state, hello, &mut HashSet::new()).await
+}
+
 pub(super) async fn connect_party_as(state: &Path, env: &str, dir: &Path, task: Option<String>, party: PartyHello, delegate_bin: &Path) -> Option<(PartyRead, PartyWrite)> {
     let hello = Hello { env: env.to_string(), dir: dir.to_path_buf(), conversation: task, party: Some(party), ..Hello::default() };
     let mut failed = HashSet::new();

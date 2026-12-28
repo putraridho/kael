@@ -154,16 +154,36 @@ impl Engine {
             backend.set_show_thinking(on);
         }
         backend.set_streaming(self.stream_text);
+        let is_party = self.surface == kael_shared::domain::audit::Surface::Party;
+        let mut party_tools_attached = false;
         if let Some(mcp) = chosen.mcp.as_ref().filter(|_| backend.capabilities().mcp.is_supported()) {
-            match (self.write_mcp)(mcp) {
+            let mcp = if is_party { orchestrate::with_party(mcp.clone()) } else { mcp.clone() };
+            match (self.write_mcp)(&mcp) {
                 Ok(()) => {
-                    backend.attach_mcp(mcp);
+                    backend.attach_mcp(&mcp);
+                    party_tools_attached = is_party;
                     if let Some(note) = &chosen.planner_note {
                         sent = format!("{note}\n\n{sent}");
                     }
                 }
                 Err(e) => ui.note(&format!("[orchestrate] could not write {}: {e}; running without workers", mcp.config_path.display())),
             }
+        } else if is_party && backend.capabilities().mcp.is_supported() {
+            if let Some(conv) = self.conversation_key() {
+                if let Some(mcp) = self.orch_setup.as_ref().and_then(|s| s.party_attachment(&self.dir, &conv, self.host.process_id(), self.mode == Mode::Plan)) {
+                    match (self.write_mcp)(&mcp) {
+                        Ok(()) => {
+                            backend.attach_mcp(&mcp);
+                            party_tools_attached = true;
+                        }
+                        Err(e) => ui.note(&format!("[party] could not write {}: {e}; running without cross-chat tools", mcp.config_path.display())),
+                    }
+                }
+            }
+        }
+        if party_tools_attached {
+            let note = if self.mode == Mode::Plan { orchestrate::PARTY_PLAN_NOTE } else { orchestrate::PARTY_ORCHESTRATE_NOTE };
+            sent = format!("{note}\n\n{sent}");
         }
         let called_back = chosen.mcp.as_ref().is_some_and(orchestrate::calls_back);
         if !matches!(provider, ProviderId::Claude | ProviderId::DeepSeek | ProviderId::OpenCodeGo) {

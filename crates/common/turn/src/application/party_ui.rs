@@ -37,6 +37,7 @@ struct OpenQuestion {
     sender: tokio::sync::oneshot::Sender<String>,
     choices: Vec<String>,
     allow_free_text: bool,
+    multi_select_options: usize,
 }
 
 /// The answer channels of a task's open questions, keyed by the question's id (`q1`, `q2`,
@@ -68,11 +69,21 @@ impl PartyQuestions {
         choices: Vec<String>,
         allow_free_text: bool,
     ) -> String {
+        self.open_multi(sender, choices, allow_free_text, 0)
+    }
+
+    fn open_multi(
+        &self,
+        sender: tokio::sync::oneshot::Sender<String>,
+        choices: Vec<String>,
+        allow_free_text: bool,
+        multi_select_options: usize,
+    ) -> String {
         let (id, count, hook) = {
             let mut inner = lock(&self.inner);
             inner.next += 1;
             let id = format!("q{}", inner.next);
-            inner.open.insert(id.clone(), OpenQuestion { sender, choices, allow_free_text });
+            inner.open.insert(id.clone(), OpenQuestion { sender, choices, allow_free_text, multi_select_options });
             (id, inner.open.len(), inner.on_change.clone())
         };
         if let Some(hook) = hook {
@@ -98,7 +109,12 @@ impl PartyQuestions {
         let Some(open) = inner.open.get(id) else {
             return Err(AnswerError::AlreadyAnswered);
         };
-        if !(open.allow_free_text || open.choices.iter().any(|c| c == choice)) {
+        let trimmed = choice.trim();
+        let option_count = open.multi_select_options.min(open.choices.len());
+        let valid = (open.allow_free_text && !trimmed.is_empty() && (option_count == 0 || trimmed.split(',').any(|p| !p.trim().is_empty())))
+            || open.choices.iter().any(|c| c == choice)
+            || (option_count > 0 && valid_multi_select_input(choice, &open.choices[..option_count]));
+        if !valid {
             return Err(AnswerError::InvalidChoice);
         }
         Ok(inner.open.remove(id).expect("checked above").sender)
@@ -152,21 +168,60 @@ impl PartyQuestions {
     }
 }
 
+fn valid_multi_select_input(text: &str, option_labels: &[String]) -> bool {
+    if !text.contains(',') {
+        return false;
+    }
+    let parts: Vec<&str> = text.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    !parts.is_empty()
+        && parts.iter().all(|part| {
+            part.parse::<usize>().ok().is_some_and(|n| n >= 1 && n <= option_labels.len())
+                || option_labels.iter().any(|label| label.eq_ignore_ascii_case(part))
+        })
+}
+
+fn decline_choice_label(q: &Question) -> String {
+    if !q.options.iter().any(|o| o.label.eq_ignore_ascii_case("decline")) {
+        "decline".into()
+    } else {
+        "decline question".into()
+    }
+}
+
 fn open_model_question(
     questions: &PartyQuestions,
     feed: &TaskFeed,
     q: &Question,
 ) -> (String, tokio::sync::oneshot::Receiver<String>) {
     let mut choices: Vec<String> = q.options.iter().map(|o| o.label.clone()).collect();
-    if !choices.iter().any(|c| c == "decline") {
-        choices.push("decline".into());
+    choices.push(decline_choice_label(q));
+    let mut summary = q.text.clone();
+    let descs: Vec<String> = q
+        .options
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| !o.description.trim().is_empty())
+        .map(|(i, o)| format!("{}. {} — {}", i + 1, o.label, o.description.trim()))
+        .collect();
+    if !descs.is_empty() {
+        if !summary.is_empty() {
+            summary.push('\n');
+        }
+        summary.push_str(&descs.join("\n"));
+    }
+    if q.multi_select {
+        if !summary.is_empty() {
+            summary.push('\n');
+        }
+        summary.push_str("(Multiple allowed: e.g. /answer 1,3)");
     }
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    let id = questions.open_with(sender, choices.clone(), q.allow_other);
+    let multi_count = if q.multi_select { q.options.len() } else { 0 };
+    let id = questions.open_multi(sender, choices.clone(), q.allow_other, multi_count);
     feed.push(PartyEvent::Question {
         id: id.clone(),
         ask: q.header.clone(),
-        summary: q.text.clone(),
+        summary,
         choices,
     });
     (id, receiver)
@@ -174,12 +229,37 @@ fn open_model_question(
 
 fn map_question_choice(q: &Question, choice: Option<String>) -> Option<QuestionAnswer> {
     let text = choice?;
-    if text == "decline" {
+    let decline = decline_choice_label(q);
+    if text == decline {
         return None;
     }
     if let Some(opt) = q.options.iter().find(|o| o.label == text) {
-        Some(QuestionAnswer::Picked { labels: vec![opt.value.clone()], other: None })
-    } else if q.allow_other {
+        return Some(QuestionAnswer::Picked { labels: vec![opt.value.clone()], other: None });
+    }
+    if q.multi_select && text.contains(',') {
+        let mut labels = Vec::new();
+        let mut extras = Vec::new();
+        for part in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(n) = part.parse::<usize>().ok().filter(|&n| n >= 1 && n <= q.options.len()) {
+                let val = &q.options[n - 1].value;
+                if !labels.contains(val) {
+                    labels.push(val.clone());
+                }
+            } else if let Some(opt) = q.options.iter().find(|o| o.label.eq_ignore_ascii_case(part)) {
+                if !labels.contains(&opt.value) {
+                    labels.push(opt.value.clone());
+                }
+            } else if q.allow_other {
+                extras.push(part.to_string());
+            }
+        }
+        let other = (!extras.is_empty()).then(|| extras.join(", "));
+        if !labels.is_empty() || other.is_some() {
+            return Some(QuestionAnswer::Picked { labels, other });
+        }
+        return None;
+    }
+    if q.allow_other {
         Some(QuestionAnswer::Picked { labels: Vec::new(), other: Some(text) })
     } else {
         None

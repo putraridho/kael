@@ -143,6 +143,9 @@ impl Repeats {
 /// Kael's own tool that puts a worker's changes in the person's files.
 pub const MERGES_WORK: &str = "mcp__kael__merge";
 
+/// Read-only `kael party` inspection tools that may run without prompting.
+const PARTY_READ_TOOLS: &[&str] = &["mcp__kael__party_list", "mcp__kael__party_read", "mcp__kael__party_wait"];
+
 /// Kael's own tools for a planner that change nothing while [`EngineApprover::workers_wait`].
 const LOOKS_AT_WORKERS: [&str; 3] = ["mcp__kael__list_models", "mcp__kael__wait", "mcp__kael__show_diff"];
 
@@ -346,6 +349,9 @@ impl EngineApprover<'_> {
             return self.decide_alone(here);
         }
         if !protected && self.only_reads_here(req) {
+            return Decision::Allow;
+        }
+        if !protected && PARTY_READ_TOOLS.contains(&req.tool.as_str()) {
             return Decision::Allow;
         }
         if self.mode.get() == Mode::Ask && LOOKS_AT_WORKERS.contains(&req.tool.as_str()) && (self.workers_wait)() {

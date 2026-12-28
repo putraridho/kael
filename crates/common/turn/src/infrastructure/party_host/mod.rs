@@ -40,9 +40,13 @@ use crate::infrastructure::ask_files::AskFiles;
 use crate::infrastructure::party_schedules;
 use crate::infrastructure::party_wire::{command_refusal, parse_command, write_line};
 
+mod control;
 mod watch;
 mod web;
 mod web_auth;
+
+/// Stable key of the pinned Chief-of-Staff coordinator chat (`e` / `/everything`).
+pub use crate::domain::party_event::EVERYTHING_KEY;
 
 pub type AskedNameResult = Result<(Box<dyn std::any::Any + Send>, String), String>;
 
@@ -1271,7 +1275,7 @@ async fn work(
     let mut last_blocked: Option<(u64, &'static str)> = None;
     let mut naming: Option<tokio::task::JoinHandle<Box<dyn std::any::Any + Send>>> = None;
     let mut asked_naming: Option<tokio::task::JoinHandle<AskedNameResult>> = None;
-    let mut try_naming = initial_turns > 0 && runner.wants_session_name();
+    let mut try_naming = task.key != EVERYTHING_KEY && initial_turns > 0 && runner.wants_session_name();
     loop {
         let queue = &mut *cleanup.queue;
         runner.set_mode(task.mode());
@@ -1311,7 +1315,7 @@ async fn work(
             Err(mpsc::error::TryRecvError::Empty) => {
                 if let Some(open) = try_auto_collect(&host, &task, &*runner, &mut last_blocked) {
                     if run_collecting_turn(&host, &task, &mut *runner, &answers, &mut turns, open, &mut last_blocked).await {
-                        try_naming = runner.wants_session_name();
+                        try_naming = task.key != EVERYTHING_KEY && runner.wants_session_name();
                     }
                     continue;
                 }
@@ -1389,7 +1393,7 @@ async fn work(
         };
         if let Some(queued) = next {
             if run_user_turn(&host, &task, &mut *runner, &answers, &mut turns, queued).await {
-                try_naming = runner.wants_session_name();
+                try_naming = task.key != EVERYTHING_KEY && runner.wants_session_name();
             }
         }
     }
@@ -1509,6 +1513,9 @@ struct HostInner {
     notify: Notifier,
     tasks: Mutex<HashMap<String, Arc<PartyTask>>>,
     gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Serializes `MAX_CONCURRENT_WORKING` admission checks and tracks in-flight `party_start` / `party_send` reservations.
+    start_cap_lock: Mutex<()>,
+    in_flight_starts: AtomicUsize,
     board_tx: broadcast::Sender<PartyLine>,
     next: AtomicU64,
     /// Shared ask counter across every turn in this daemon so concurrent turns keep the
@@ -1547,6 +1554,8 @@ impl PartyHost {
                 notify: noop_notifier(),
                 tasks: Mutex::default(),
                 gates: Mutex::default(),
+                start_cap_lock: Mutex::default(),
+                in_flight_starts: AtomicUsize::new(0),
                 board_tx,
                 next: AtomicU64::new(1),
                 board_next: Arc::new(AtomicU64::new(1)),
@@ -1654,6 +1663,7 @@ impl PartyHost {
             Err(_) => return Err("could not read the board".into()),
         };
         let dir = PathBuf::from(&row.dir);
+        let (mode, cap_note) = self.cap_mode(&dir, mode);
         let mut runner = (self.inner.make)(dir.clone(), mode).await;
         let claimed = match task_db::claim(&state_dir, key, (self.inner.clock)()) {
             Ok(Ok(claimed)) => claimed,
@@ -1669,6 +1679,9 @@ impl PartyHost {
             updated_ms: (self.inner.clock)(),
         };
         let task = PartyTask::start(self.clone(), key.to_string(), dir, mode, meta, runner, Vec::new());
+        if let Some(text) = cap_note {
+            task.feed.push(PartyEvent::Note { text });
+        }
         self.insert_task(key.to_string(), task.clone());
         let Some(n) = task.send(claimed.prompt) else {
             return Err("task stopped before starting".into());
@@ -1705,15 +1718,56 @@ impl PartyHost {
         }
     }
 
+    /// Stops every live running worker delegated by `key`, if its server is still alive.
+    pub(super) fn stop_workers(&self, key: &str) -> bool {
+        let Some(state_dir) = self.inner.state_dir.as_deref() else {
+            return false;
+        };
+        if !worker_tasks_file::open_tasks(state_dir, key)
+            .is_some_and(|open| open.running > 0 && worker_tasks_file::server_alive(&open))
+        {
+            return false;
+        }
+        worker_tasks_file::stop(state_dir, key).is_ok()
+    }
+
+    fn cap_mode(&self, dir: &Path, mode: Mode) -> (Mode, Option<String>) {
+        match crate::application::team_rules::Team::load_cap(dir) {
+            Ok(cap) => {
+                let allowed = kael_approval::domain::profile::Profile::of_mode(mode).capped_by(cap).mode();
+                let note = (allowed != mode).then(|| format!("{mode} mode is above this repo's .kael/team.json limit; using {allowed}"));
+                (allowed, note)
+            }
+            Err(e) => {
+                let allowed = kael_approval::domain::profile::Profile::of_mode(mode)
+                    .capped_by(Some(kael_approval::domain::profile::Profile::Locked))
+                    .mode();
+                let note = (allowed != mode).then(|| format!("{e}; holding to plan mode until .kael/team.json can be read"));
+                (allowed, note)
+            }
+        }
+    }
+
+    fn sync_mode_file(&self, task: &PartyTask) {
+        let file = self.inner.state_dir.as_ref().map(|state| mode_file(state, &task.key));
+        if let Some(file) = file.filter(|file| file.exists()) {
+            let _ = SystemHost.write_private(&file, task.mode().name());
+        }
+    }
+
     /// `task` goes on in the mode the person gave, if they gave one, and so do its workers, which run
     /// between turns too.
     fn follow_mode(&self, task: &PartyTask, given: Option<Mode>) {
-        if given.is_some_and(|mode| task.change_mode(mode)) {
+        let Some(requested) = given else {
+            return;
+        };
+        let (allowed, note) = self.cap_mode(&task.dir, requested);
+        if task.change_mode(allowed) {
             self.save_mode(task);
-            let file = self.inner.state_dir.as_ref().map(|state| mode_file(state, &task.key));
-            if let Some(file) = file.filter(|file| file.exists()) {
-                let _ = SystemHost.write_private(&file, task.mode().name());
-            }
+            self.sync_mode_file(task);
+        }
+        if let Some(text) = note {
+            task.feed.push(PartyEvent::Note { text });
         }
     }
 
@@ -1874,6 +1928,7 @@ impl PartyHost {
     }
 
     async fn create_task(&self, dir: PathBuf, mode: Mode, text: &str) -> Arc<PartyTask> {
+        let (mode, cap_note) = self.cap_mode(&dir, mode);
         let mut runner = (self.inner.make)(dir.clone(), mode).await;
         let mut key = runner.start_conversation();
         let taken = |candidate: &str| {
@@ -1899,6 +1954,9 @@ impl PartyHost {
             updated_ms: (self.inner.clock)(),
         };
         let task = PartyTask::start(self.clone(), key.clone(), dir, mode, meta, runner, Vec::new());
+        if let Some(text) = cap_note {
+            task.feed.push(PartyEvent::Note { text });
+        }
         let row = task.row();
         self.insert_task(key, task.clone());
         self.persist_row(&row);
@@ -1934,10 +1992,13 @@ impl PartyHost {
             return Err(SUGGESTION_FIRST);
         }
         let saved = || task_db::mode(state_dir, key).ok().flatten()?.parse().ok();
-        let mode = given.or_else(saved).unwrap_or(Mode::Ask);
         let dir = PathBuf::from(&row.dir);
+        let (mode, cap_note) = self.cap_mode(&dir, given.or_else(saved).unwrap_or(Mode::Ask));
         let mut runner = (self.inner.make)(dir.clone(), mode).await;
         runner.resume(state_dir, key);
+        if key == EVERYTHING_KEY {
+            runner.set_explicit_name("Everything");
+        }
         let saved = runner.saved_turns();
         let was_stale = matches!(row.status.as_str(), "working" | "waiting for you");
         let last_ended = match row.status.as_str() {
@@ -1953,11 +2014,65 @@ impl PartyHost {
             updated_ms: row.updated_ms,
         };
         let task = PartyTask::start(self.clone(), key.to_string(), dir, mode, meta, runner, saved);
+        if let Some(text) = cap_note {
+            task.feed.push(PartyEvent::Note { text });
+        }
         self.insert_task(key.to_string(), task.clone());
         self.save_mode(&task);
         if was_stale {
             self.recompute_status(&task);
         }
+        Ok(task)
+    }
+
+    /// Opens the pinned `Everything` coordinator chat, creating it idle in `dir` on first open.
+    async fn open_or_create_everything(&self, dir: &Path, given: Option<Mode>, create_mode: Mode) -> Result<Arc<PartyTask>, &'static str> {
+        match self.open_task(EVERYTHING_KEY, given).await {
+            Ok(existing) => {
+                self.update_meta(&existing, |meta| {
+                    if meta.group == "resolved" {
+                        meta.group = "important".into();
+                    }
+                });
+                return Ok(existing);
+            }
+            Err(SUGGESTION_FIRST) => return Err(SUGGESTION_FIRST),
+            Err(_) => {}
+        }
+        let _gate = self.gate(EVERYTHING_KEY).await;
+        if let Some(existing) = lock(&self.inner.tasks).get(EVERYTHING_KEY).cloned() {
+            self.follow_mode(&existing, given);
+            self.update_meta(&existing, |meta| {
+                if meta.group == "resolved" {
+                    meta.group = "important".into();
+                }
+            });
+            return Ok(existing);
+        }
+        if self.suggested(EVERYTHING_KEY) {
+            return Err(SUGGESTION_FIRST);
+        }
+        let dir_buf = dir.to_path_buf();
+        let (mode, cap_note) = self.cap_mode(&dir_buf, given.unwrap_or(create_mode));
+        let mut runner = (self.inner.make)(dir_buf.clone(), mode).await;
+        runner.adopt_conversation_key(self.inner.state_dir.as_deref(), EVERYTHING_KEY);
+        runner.set_explicit_name("Everything");
+        let meta = TaskMeta {
+            title: "Everything".into(),
+            status: "ready for review".into(),
+            group: "important".into(),
+            last_ended: "ready for review".into(),
+            updated_ms: (self.inner.clock)(),
+        };
+        let task = PartyTask::start(self.clone(), EVERYTHING_KEY.into(), dir_buf, mode, meta, runner, Vec::new());
+        if let Some(text) = cap_note {
+            task.feed.push(PartyEvent::Note { text });
+        }
+        let row = task.row();
+        self.insert_task(EVERYTHING_KEY.into(), task.clone());
+        self.persist_row(&row);
+        self.save_mode(&task);
+        self.broadcast_board();
         Ok(task)
     }
 
@@ -2056,6 +2171,13 @@ impl PartyDoor for PartyHost {
         let host = self.clone();
         Box::pin(async move { host.close_web_watchers(why).await })
     }
+
+    fn control(&self, conversation: &str, dir: &Path) -> Option<Arc<dyn kael_orchestration::application::ports::PartyControl>> {
+        if !control::owns_conversation(self, conversation, dir) {
+            return None;
+        }
+        Some(Arc::new(control::PartyTaskControl::new(self.clone(), conversation.to_string(), dir.to_path_buf())))
+    }
 }
 
 async fn recv_live(active: &mut Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)>) -> Option<Numbered> {
@@ -2104,20 +2226,25 @@ impl PartyHost {
     }
 
     async fn serve_terminal(&self, dir: PathBuf, asked: Option<String>, hello: PartyHello, read: PartyRead, mut write: PartyWrite) {
-        let mut given: Option<Mode> = hello.mode.parse().ok();
-        let mode = given.unwrap_or(Mode::Ask);
+        let mut explicit: Option<Mode> = hello.mode.parse().ok();
+        let mut new_task_mode: Mode = explicit.or_else(|| hello.default_mode.parse().ok()).unwrap_or(Mode::Ask);
         let after = if hello.epoch.is_empty() || hello.epoch == self.inner.epoch { hello.after } else { 0 };
         let mut board_rx = self.inner.board_tx.subscribe();
         let mut active: Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)> = None;
 
         let ok = if let Some(key) = asked {
-            match self.open_task(&key, given).await {
+            let opened = if key == EVERYTHING_KEY {
+                self.open_or_create_everything(&dir, explicit, new_task_mode).await
+            } else {
+                self.open_task(&key, explicit).await
+            };
+            match opened {
                 Ok(task) => self.attach_task(task, after, None, None, &mut active, &mut write).await,
                 Err(why) => {
                     let empty = PartyLine::Joined {
                         task: String::new(),
                         dir: dir.display().to_string(),
-                        mode: mode.name().into(),
+                        mode: new_task_mode.name().into(),
                         first: 0,
                         last: 0,
                         terminals: 0,
@@ -2131,7 +2258,7 @@ impl PartyHost {
             let empty = PartyLine::Joined {
                 task: String::new(),
                 dir: dir.display().to_string(),
-                mode: mode.name().into(),
+                mode: new_task_mode.name().into(),
                 first: 0,
                 last: 0,
                 terminals: 0,
@@ -2165,7 +2292,7 @@ impl PartyHost {
                                 }
                                 continue;
                             };
-                            if !self.handle_command(&dir, &mut given, cmd, &mut active, &mut write).await {
+                            if !self.handle_command(&dir, &mut explicit, &mut new_task_mode, cmd, &mut active, &mut write).await {
                                 break;
                             }
                         }
@@ -2180,12 +2307,13 @@ impl PartyHost {
     async fn handle_command(
         &self,
         default_dir: &Path,
-        given: &mut Option<Mode>,
+        explicit: &mut Option<Mode>,
+        new_task_mode: &mut Mode,
         cmd: PartyCommand,
         active: &mut Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)>,
         write: &mut PartyWrite,
     ) -> bool {
-        let mode = given.unwrap_or(Mode::Ask);
+        let mode = *new_task_mode;
         match cmd {
             PartyCommand::Send { id, text } => {
                 if text.trim().is_empty() {
@@ -2218,7 +2346,7 @@ impl PartyHost {
                 if text.trim().is_empty() {
                     return send(write, &PartyLine::Refused { id, why: "the message is empty".into() }).await.is_ok();
                 }
-                match self.open_task(&key, *given).await {
+                match self.open_task(&key, *explicit).await {
                     Ok(task) => {
                         let Some(n) = task.send(text) else {
                             return send(write, &PartyLine::Refused { id, why: "task is no longer running".into() }).await.is_ok();
@@ -2234,7 +2362,11 @@ impl PartyHost {
                 }
             }
             PartyCommand::Stop { id } => {
-                let stopped = active.as_ref().is_some_and(|(task, _)| task.stop());
+                let stopped = active.as_ref().is_some_and(|(task, _)| {
+                    let turn_stopped = task.stop();
+                    let workers_stopped = self.stop_workers(&task.key);
+                    turn_stopped || workers_stopped
+                });
                 let answer = if stopped {
                     let n = active.as_ref().map_or(0, |(task, _)| task.feed.last());
                     PartyLine::Ack { id, n }
@@ -2254,21 +2386,17 @@ impl PartyHost {
                 };
                 self.attach_task(task, 0, Some(id), Some(n), active, write).await
             }
-            PartyCommand::Open { id, task: key } => {
-                match self.open_task(&key, *given).await {
+            PartyCommand::Open { id, task: key } if key == EVERYTHING_KEY => {
+                match self.open_or_create_everything(default_dir, *explicit, mode).await {
                     Ok(task) => self.attach_task(task, 0, Some(id), None, active, write).await,
                     Err(why) => send(write, &PartyLine::Refused { id, why: why.into() }).await.is_ok(),
                 }
             }
-            PartyCommand::Resolve { id, task: key } if self.suggested(&key) => {
-                let answer = match self.dismiss(&key) {
-                    Ok(()) => PartyLine::Ack { id, n: 0 },
-                    Err(why) => PartyLine::Refused { id, why },
-                };
-                send(write, &answer).await.is_ok()
-            }
-            PartyCommand::Reopen { id, task: key } if self.suggested(&key) => {
-                send(write, &PartyLine::Refused { id, why: SUGGESTION_FIRST.into() }).await.is_ok()
+            PartyCommand::Open { id, task: key } => {
+                match self.open_task(&key, *explicit).await {
+                    Ok(task) => self.attach_task(task, 0, Some(id), None, active, write).await,
+                    Err(why) => send(write, &PartyLine::Refused { id, why: why.into() }).await.is_ok(),
+                }
             }
             PartyCommand::Resolve { id, task: key } => self.update_task_group(id, &key, "resolved", true, write).await,
             PartyCommand::Reopen { id, task: key } => self.update_task_group(id, &key, "important", false, write).await,
@@ -2289,10 +2417,21 @@ impl PartyHost {
                 let answer = match (name.parse::<Mode>(), open) {
                     (Err(why), _) => PartyLine::Refused { id, why: why.to_string() },
                     (Ok(picked), _) if key.is_empty() => {
-                        *given = Some(picked);
+                        let (allowed, _) = self.cap_mode(default_dir, picked);
+                        *explicit = None;
+                        *new_task_mode = allowed;
                         PartyLine::Ack { id, n: 0 }
                     }
-                    (Ok(picked), Some(task)) => PartyLine::Ack { id, n: task.set_mode(picked) },
+                    (Ok(picked), Some(task)) => {
+                        let (allowed, note) = self.cap_mode(&task.dir, picked);
+                        let n = task.set_mode(allowed);
+                        self.save_mode(task);
+                        self.sync_mode_file(task);
+                        if let Some(text) = note {
+                            task.feed.push(PartyEvent::Note { text });
+                        }
+                        PartyLine::Ack { id, n }
+                    }
                     (Ok(_), None) => PartyLine::Refused { id, why: "that task is not open here".into() },
                 };
                 send(write, &answer).await.is_ok()
@@ -2316,8 +2455,8 @@ impl PartyHost {
                 send(write, &answer).await.is_ok()
             }
             PartyCommand::Rename { id, task: key, title } => {
-                let explicit = title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(task_db::title_from);
-                if let Some(new_title) = explicit {
+                let explicit_title = title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(task_db::title_from);
+                if let Some(new_title) = explicit_title {
                     let loaded = lock(&self.inner.tasks).get(&key).cloned();
                     if let Some(task) = loaded {
                         self.rename_task(&task, new_title.clone());
@@ -2338,7 +2477,7 @@ impl PartyHost {
                     }
                     return send(write, &PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }).await.is_ok();
                 }
-                match self.open_task(&key, *given).await {
+                match self.open_task(&key, None).await {
                     Ok(task) => {
                         let _ = task.rename_tx.send(RenameOp::Generate);
                         let n = task.feed.push(PartyEvent::Note { text: "Asking for a new name…".into() });
@@ -2358,11 +2497,24 @@ impl PartyHost {
         resolve: bool,
         write: &mut PartyWrite,
     ) -> bool {
+        let _gate = self.gate(key).await;
+        if self.suggested(key) {
+            let answer = if resolve {
+                match self.dismiss(key) {
+                    Ok(()) => PartyLine::Ack { id, n: 0 },
+                    Err(why) => PartyLine::Refused { id, why },
+                }
+            } else {
+                PartyLine::Refused { id, why: SUGGESTION_FIRST.into() }
+            };
+            return send(write, &answer).await.is_ok();
+        }
         let mem = lock(&self.inner.tasks).get(key).cloned();
         if let Some(task) = mem {
             let next_group = if resolve { "resolved" } else { group };
             if resolve {
                 task.stop();
+                self.stop_workers(&task.key);
                 for qid in task.questions.abandon_all() {
                     task.feed.push(PartyEvent::QuestionWithdrawn { id: qid });
                 }
@@ -2374,6 +2526,9 @@ impl PartyHost {
         }
         if let Some(state_dir) = &self.inner.state_dir {
             if let Ok(Some(mut row)) = task_db::get(state_dir, key) {
+                if resolve {
+                    self.stop_workers(key);
+                }
                 row.status = if resolve { "resolved".into() } else { "ready for review".into() };
                 row.group = group.into();
                 row.updated_ms = (self.inner.clock)();
@@ -2470,7 +2625,7 @@ mod tests {
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let (read, write) = stream.into_split();
-                tokio::spawn(host.serve(PathBuf::from("/repo"), None, PartyHello { after: 0, mode: "auto".into(), epoch: String::new() }, BufReader::new(read), write));
+                tokio::spawn(host.serve(PathBuf::from("/repo"), None, PartyHello { after: 0, mode: "auto".into(), ..Default::default() }, BufReader::new(read), write));
             }
         });
         port
@@ -4288,7 +4443,7 @@ mod tests {
         tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let (read, write) = stream.into_split();
-            host.serve(PathBuf::from("/repo"), Some(key), PartyHello { after: 0, mode: "auto".into(), epoch: String::new() }, BufReader::new(read), write).await;
+            host.serve(PathBuf::from("/repo"), Some(key), PartyHello { after: 0, mode: "auto".into(), ..Default::default() }, BufReader::new(read), write).await;
         });
         let (read, _write) = TcpStream::connect(("127.0.0.1", port)).await.unwrap().into_split();
         let mut lines = BufReader::new(read).lines();
@@ -4340,8 +4495,8 @@ mod tests {
         assert_eq!(joined_epoch.as_deref(), Some("run-2"), "joined names the daemon run");
         a.until_board(|t| t.iter().any(|x| x.task == key && x.status == "ready for review")).await;
 
-        let hello = |epoch: &str| PartyHello { after: 3, mode: "auto".into(), epoch: epoch.into() };
-        let all = numbers_sent(&host, &key, PartyHello { after: 0, mode: "auto".into(), epoch: "run-2".into() }).await;
+        let hello = |epoch: &str| PartyHello { after: 3, mode: "auto".into(), epoch: epoch.into(), ..Default::default() };
+        let all = numbers_sent(&host, &key, PartyHello { after: 0, mode: "auto".into(), epoch: "run-2".into(), ..Default::default() }).await;
         assert!(all.iter().filter(|n| **n > 3).count() >= 2, "{all:?}");
         let from_old_run = numbers_sent(&host, &key, hello("run-1")).await;
         assert_eq!(from_old_run, all, "another run's numbers mean nothing here: everything again, once");
@@ -4715,5 +4870,238 @@ mod tests {
         a.send(&PartyCommand::NewTask { id: "nt".into(), dir: "/repo".into(), text: "run".into() }).await;
         assert_eq!(a.wait_joined().await, "fail-1");
         a.until_board(|tasks| tasks.iter().any(|t| t.task == "fail-1" && t.status == "failed")).await;
+    }
+
+    #[tokio::test]
+    async fn everything_coordinator_can_orchestrate_other_party_chats_end_to_end() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let repo = kael_testkit::temp_folder::Dir::new();
+        let modes_seen: Arc<Mutex<Vec<Mode>>> = Arc::new(Mutex::new(Vec::new()));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let make: MakeRunner = {
+            let modes_seen = Arc::clone(&modes_seen);
+            let runs = Arc::clone(&runs);
+            Arc::new(move |_, mode| {
+                let modes_seen = Arc::clone(&modes_seen);
+                let runs = Arc::clone(&runs);
+                Box::pin(async move {
+                    lock(&modes_seen).push(mode);
+                    Box::new(Pieces { gap: Duration::from_millis(5), runs }) as Box<dyn TurnRunner>
+                })
+            })
+        };
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+
+        assert!(host.control("unknown-key", repo.path()).is_none(), "non-party conversations must not get PartyControl");
+
+        let mut term = Terminal::open(port).await;
+        term.send(&PartyCommand::Open { id: "open-e".into(), task: EVERYTHING_KEY.into() }).await;
+        assert_eq!(term.wait_joined().await, EVERYTHING_KEY);
+        term.send(&PartyCommand::SetMode { id: "m1".into(), task: EVERYTHING_KEY.into(), mode: "edit".into() }).await;
+        assert_eq!(answer_to(&mut term, "m1").await, Ok(()));
+
+        assert!(host.control(EVERYTHING_KEY, repo.path()).is_none(), "idle party chat must not grant PartyControl until a turn is actively working");
+        let ev_task = lock(&host.inner.tasks).get(EVERYTHING_KEY).cloned().unwrap();
+        ev_task.working.fetch_add(1, Ordering::SeqCst);
+        let ev_dir = ev_task.dir.clone();
+        assert!(host.control(EVERYTHING_KEY, Path::new("/tmp")).is_none(), "mismatched directory must not grant PartyControl");
+        assert!(host.control(EVERYTHING_KEY, &ev_dir).is_some(), "active turn in matching dir gets PartyControl");
+        ev_task.working.fetch_sub(1, Ordering::SeqCst);
+
+        let ctrl = control::PartyTaskControl::new(host.clone(), EVERYTHING_KEY.into(), repo.path().to_path_buf());
+        use kael_orchestration::application::ports::PartyControl as _;
+
+        let started = ctrl.start("audit authentication".into(), None, Some("Auth Audit".into())).await.unwrap();
+        assert!(started.contains("Auth Audit") && started.contains("edit mode"), "{started}");
+        let child_key = started.split('[').nth(1).and_then(|s| s.split(']').next()).unwrap().to_string();
+        assert_ne!(child_key, EVERYTHING_KEY);
+        assert_eq!(*lock(&modes_seen).last().unwrap(), Mode::Edit, "party_start must inherit caller's permission mode");
+
+        let waited = ctrl.wait(Some(vec![child_key.clone()]), Some(Duration::from_secs(5)), false).await.unwrap();
+        assert!(waited.contains(&child_key) && waited.contains("ready for review"), "{waited}");
+
+        let listed = ctrl.list().await.unwrap();
+        assert!(listed.contains("(this chat)") && listed.contains("edit mode") && listed.contains("Auth Audit") && listed.contains(&child_key), "{listed}");
+
+        let read = ctrl.read(child_key.clone(), 10).await.unwrap();
+        assert!(read.contains("mode: edit") && read.contains("user: audit authentication") && read.contains("assistant: You said: audit authentication."), "{read}");
+
+        let sent = ctrl.send(child_key.clone(), "check rate limits".into()).await.unwrap();
+        assert!(sent.contains(&child_key), "{sent}");
+        let waited2 = ctrl.wait(Some(vec![child_key.clone()]), Some(Duration::from_secs(5)), false).await.unwrap();
+        assert!(waited2.contains("ready for review"), "{waited2}");
+        let read2 = ctrl.read(child_key.clone(), 10).await.unwrap();
+        assert!(read2.contains("check rate limits"), "{read2}");
+
+        let child_ctrl = control::PartyTaskControl::new(host.clone(), child_key.clone(), repo.path().to_path_buf());
+        assert!(child_ctrl.stop(EVERYTHING_KEY.into()).await.is_err(), "other chats must not stop Everything");
+        assert!(child_ctrl.resolve(EVERYTHING_KEY.into()).await.is_err(), "other chats must not resolve Everything");
+
+        let resolved = ctrl.resolve(child_key.clone()).await.unwrap();
+        assert!(resolved.contains("resolved"), "{resolved}");
+        let list_after = ctrl.list().await.unwrap();
+        assert!(list_after.contains("(resolved, resolved, edit mode)"), "{list_after}");
+
+        term.send(&PartyCommand::Resolve { id: "res-e".into(), task: EVERYTHING_KEY.into() }).await;
+        assert_eq!(answer_to(&mut term, "res-e").await, Ok(()));
+        let reopened = host.open_or_create_everything(repo.path(), None, Mode::Ask).await.unwrap();
+        assert_eq!(lock(&reopened.meta).group, "important", "reopening Everything must unresolve it");
+    }
+
+    #[tokio::test]
+    async fn party_control_enforces_self_guard_suggestion_guard_mode_ceiling_dir_safety_and_cap() {
+        use kael_orchestration::application::ports::PartyControl as _;
+
+        let state = kael_testkit::temp_folder::Dir::new();
+        let repo = kael_testkit::temp_folder::Dir::new();
+        let other_repo = kael_testkit::temp_folder::Dir::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let make = made_runner(Duration::from_secs(30), runs);
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()));
+
+        let _ev = host.open_or_create_everything(repo.path(), Some(Mode::Edit), Mode::Edit).await.unwrap();
+        let ctrl = control::PartyTaskControl::new(host.clone(), EVERYTHING_KEY.into(), repo.path().to_path_buf());
+
+        assert!(ctrl.send(EVERYTHING_KEY.into(), "loop".into()).await.is_err());
+        assert!(ctrl.wait(Some(vec![EVERYTHING_KEY.into()]), Some(Duration::from_secs(1)), false).await.is_err());
+        assert!(ctrl.stop(EVERYTHING_KEY.into()).await.is_err());
+        assert!(ctrl.resolve(EVERYTHING_KEY.into()).await.is_err());
+
+        let state_err = ctrl.start("sneak".into(), Some(state.path().display().to_string()), None).await.unwrap_err();
+        assert!(state_err.contains("state directory"), "{state_err}");
+        let root_err = ctrl.start("sneak".into(), Some("/".into()), None).await.unwrap_err();
+        assert!(root_err.contains("root folder"), "{root_err}");
+
+        let outside = ctrl.start("other repo job".into(), Some(other_repo.path().display().to_string()), None).await.unwrap();
+        assert!(outside.contains("ask mode"), "spawning outside caller's folder must clamp Edit down to Ask: {outside}");
+        let outside_key = outside.split('[').nth(1).and_then(|s| s.split(']').next()).unwrap().to_string();
+
+        let auto_task = host.create_task(repo.path().to_path_buf(), Mode::Auto, "privileged").await;
+        let esc_err = ctrl.send(auto_task.key.clone(), "run unattended".into()).await.unwrap_err();
+        assert!(esc_err.contains("higher than this chat's edit mode"), "Edit chat must not steer Auto chat: {esc_err}");
+        assert!(ctrl.resolve(auto_task.key.clone()).await.is_err(), "Edit chat must not resolve Auto chat");
+        host.update_meta(&auto_task, |meta| meta.group = "resolved".into());
+        let _ = ctrl.resolve(outside_key).await;
+
+        task_db::suggest(
+            state.path(),
+            &task_db::NewSuggestion {
+                key: "sug-1".into(),
+                dedup: "sug-1".into(),
+                source: "nightly".into(),
+                dir: repo.path().display().to_string(),
+                title: "Suggested job".into(),
+                prompt: "do nightly".into(),
+                now_ms: 1_000,
+            },
+        )
+        .unwrap();
+        let send_sug = ctrl.send("sug-1".into(), "go".into()).await.unwrap_err();
+        assert!(send_sug.contains("suggestion"), "{send_sug}");
+        let res_sug = ctrl.resolve("sug-1".into()).await.unwrap_err();
+        assert!(res_sug.contains("suggestion"), "{res_sug}");
+        let read_sug = ctrl.read("sug-1".into(), 5).await.unwrap();
+        assert!(read_sug.contains("waiting for user to accept") && read_sug.contains("do nightly"), "{read_sug}");
+
+        let mut keys = Vec::new();
+        for i in 0..10 {
+            let started = ctrl.start(format!("long job {i}"), None, None).await.unwrap();
+            let k = started.split('[').nth(1).and_then(|s| s.split(']').next()).unwrap().to_string();
+            keys.push(k);
+        }
+        let capped = ctrl.start("one too many".into(), None, None).await.unwrap_err();
+        assert!(capped.contains("too many party chats already working"), "{capped}");
+
+        let stopped = ctrl.stop(keys[0].clone()).await.unwrap();
+        assert!(stopped.contains("stopped"), "{stopped}");
+        for k in keys {
+            let _ = ctrl.resolve(k).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn party_wait_returns_immediately_when_target_is_waiting_for_user_permission() {
+        use kael_orchestration::application::ports::PartyControl as _;
+
+        let repo = kael_testkit::temp_folder::Dir::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let make: MakeRunner = Arc::new(move |_, _| {
+            let runs = Arc::clone(&runs);
+            Box::pin(async move { Box::new(Asker { runs }) as Box<dyn TurnRunner> })
+        });
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::new(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)));
+        let _ev = host.open_or_create_everything(repo.path(), Some(Mode::Ask), Mode::Ask).await.unwrap();
+        let ctrl = control::PartyTaskControl::new(host.clone(), EVERYTHING_KEY.into(), repo.path().to_path_buf());
+
+        let started = ctrl.start("ask".into(), None, Some("Needs Permission".into())).await.unwrap();
+        let child_key = started.split('[').nth(1).and_then(|s| s.split(']').next()).unwrap().to_string();
+
+        let t0 = std::time::Instant::now();
+        let waited = ctrl.wait(Some(vec![child_key.clone()]), Some(Duration::from_secs(30)), false).await.unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(5), "party_wait must return immediately on waiting for you, took {:?}", t0.elapsed());
+        assert!(waited.contains("waiting for you") && waited.contains("waiting on user (Bash)"), "{waited}");
+
+        let send_waiting = ctrl.send(child_key.clone(), "keep going".into()).await.unwrap_err();
+        assert!(send_waiting.contains("waiting for the user"), "party_send must refuse task blocked on user question: {send_waiting}");
+
+        let _ = ctrl.resolve(child_key).await;
+    }
+
+    #[tokio::test]
+    async fn party_control_enforces_plan_mode_and_stop_resolve_privilege_and_everything_title_survives_restart() {
+        use kael_orchestration::application::ports::PartyControl as _;
+
+        let state = kael_testkit::temp_folder::Dir::new();
+        let repo = kael_testkit::temp_folder::Dir::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let make = made_runner(Duration::from_millis(5), runs);
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()));
+
+        let ev = host.open_or_create_everything(repo.path(), Some(Mode::Plan), Mode::Plan).await.unwrap();
+        let auto_task = host.create_task(repo.path().to_path_buf(), Mode::Auto, "privileged").await;
+        let ctrl = control::PartyTaskControl::new(host.clone(), EVERYTHING_KEY.into(), repo.path().to_path_buf());
+
+        assert!(ctrl.start("nope".into(), None, None).await.unwrap_err().contains("Plan mode"));
+        assert!(ctrl.send(auto_task.key.clone(), "nope".into()).await.unwrap_err().contains("Plan mode"));
+        assert!(ctrl.stop(auto_task.key.clone()).await.unwrap_err().contains("Plan mode"));
+        assert!(ctrl.resolve(auto_task.key.clone()).await.unwrap_err().contains("Plan mode"));
+
+        ev.change_mode(Mode::Ask);
+        assert!(ctrl.send("does-not-exist".into(), "hi".into()).await.unwrap_err().contains("not found"));
+        assert!(ctrl.stop(auto_task.key.clone()).await.unwrap_err().contains("higher than this chat's ask mode"));
+        assert!(ctrl.resolve(auto_task.key.clone()).await.unwrap_err().contains("higher than this chat's ask mode"));
+        if Path::new("/etc").is_dir() {
+            assert!(ctrl.start("bad".into(), Some("/etc".into()), None).await.unwrap_err().contains("system folder"));
+        }
+
+        struct AutoRenamer;
+        impl TurnRunner for AutoRenamer {
+            fn run<'a>(&'a mut self, _prompt: &'a str, ui: &'a mut dyn Ui, _cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+                Box::pin(async move {
+                    ui.event(&Event::Text("ok".into()));
+                    (TurnStatus::Answered, "ok".into())
+                })
+            }
+            fn wants_session_name(&self) -> bool {
+                true
+            }
+            fn start_naming(&self) -> Option<BoxFut<'static, Box<dyn std::any::Any + Send>>> {
+                Some(Box::pin(async { Box::new("Overwritten".to_string()) as Box<dyn std::any::Any + Send> }))
+            }
+            fn take_naming(&mut self, result: Box<dyn std::any::Any + Send>) -> Option<String> {
+                result.downcast::<String>().ok().map(|s| *s)
+            }
+        }
+        let make2: MakeRunner = Arc::new(|_, _| Box::pin(async { Box::new(AutoRenamer) as Box<dyn TurnRunner> }));
+        let host2 = PartyHost::with_state(make2, Arc::new(|| 2_000), Some(state.path().to_path_buf()));
+        let reopened = host2.open_or_create_everything(repo.path(), None, Mode::Ask).await.unwrap();
+        let _ = reopened.send("check status".into());
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(lock(&reopened.meta).title, "Everything", "auto-rename must never overwrite Everything after daemon restart");
     }
 }

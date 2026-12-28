@@ -104,6 +104,16 @@ use super::*;
                 assert_eq!(approved, matches!(mode, Mode::Edit | Mode::Auto), "{mode}: headless codex refuses MCP tools unless pre-approved, but ask mode asks: {server}");
             }
         }
+        let mut ro = CodexBackend::new("codex", "workspace-write");
+        ro.attach_mcp(&McpAttachment {
+            name: "kael".into(),
+            command: "/bin/delegate_mcp".into(),
+            args: vec!["--dir".into(), "/my repo".into(), "--party-read-only".into()],
+            config_path: "/x.json".into(),
+            quiet: None,
+        });
+        let plan_server = &config(&ro, &TurnRequest { mode: Mode::Plan, ..req(None) })["mcp_servers"]["kael"];
+        assert_eq!(plan_server["default_tools_approval_mode"], "approve", "read-only party MCP must be approved in Plan mode: {plan_server}");
     }
 
     #[test]

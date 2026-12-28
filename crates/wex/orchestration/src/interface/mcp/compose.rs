@@ -47,9 +47,15 @@ pub(super) struct Args {
     pub(super) daemon: bool,
     /// Serve only the messaging tools, as this worker.
     pub(super) worker: Option<String>,
+    /// Connect to the shared party daemon for a `kael party` planner turn (workers + `party_*`).
+    pub(super) wants_party: bool,
+    /// Serve only the `party_*` cross-chat orchestration tools for a `kael party` chat.
+    pub(super) party_only: bool,
+    /// Serve only the read-only `party_list`, `party_read`, and `party_wait` tools (Plan mode).
+    pub(super) party_read_only: bool,
 }
 
-const USAGE: &str = "usage: delegate_mcp [--dir <dir>] [--planner <provider:model>] [--avoid <provider:model>,...] [--asked <words>,...] [--conversation <key>] [--call-back] [--grill <on|off|ask:key>] [--worker <id>] | delegate_mcp --daemon";
+const USAGE: &str = "usage: delegate_mcp [--dir <dir>] [--planner <provider:model>] [--avoid <provider:model>,...] [--asked <words>,...] [--conversation <key>] [--call-back] [--grill <on|off|ask:key>] [--worker <id>] [--party|--party-only|--party-read-only] | delegate_mcp --daemon";
 
 /// `--dir`, `--planner`, `--avoid` and `--conversation` from the command line.
 pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args> {
@@ -62,6 +68,9 @@ pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args>
             "--call-back" => parsed.call_back = true,
             "--grill" => parsed.grill = GrillMode::from_arg(&it.next().context("--grill needs a value")?),
             "--daemon" => parsed.daemon = true,
+            "--party" => parsed.wants_party = true,
+            "--party-only" => parsed.party_only = true,
+            "--party-read-only" => parsed.party_read_only = true,
             "--worker" => parsed.worker = Some(it.next().context("--worker needs a value")?).filter(|s| !s.is_empty()),
             "--conversation" => parsed.conversation = Some(it.next().context("--conversation needs a value")?).filter(|s| !s.is_empty()),
             "--asked" => parsed.asked = it.next().context("--asked needs a value")?.split(',').filter(|w| !w.is_empty()).map(String::from).collect(),
@@ -73,6 +82,9 @@ pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args>
             }
             other => anyhow::bail!("unknown option {other} ({USAGE})"),
         }
+    }
+    if (parsed.party_only || parsed.party_read_only || parsed.wants_party) && parsed.worker.is_some() {
+        anyhow::bail!("--party/--party-only/--party-read-only cannot be combined with --worker");
     }
     Ok(parsed)
 }
@@ -116,7 +128,7 @@ pub async fn run(policy_for: PolicyFor, steps_for: StepsFor) -> Result<()> {
 }
 
 pub async fn run_with_party(policy_for: PolicyFor, steps_for: StepsFor, party: Option<Arc<dyn daemon::PartyDoor>>) -> Result<()> {
-    let Args { dir, planner, avoid, asked, conversation, call_back, grill, daemon, worker } = parse_args(std::env::args().skip(1))?;
+    let Args { dir, planner, avoid, asked, conversation, call_back, grill, daemon, worker, wants_party, party_only, party_read_only } = parse_args(std::env::args().skip(1))?;
     let (policy_for, steps_for) = (Arc::new(policy_for), Arc::new(steps_for));
     let state = log::state_dir();
     if daemon {
@@ -132,18 +144,39 @@ pub async fn run_with_party(policy_for: PolicyFor, steps_for: StepsFor, party: O
         let on = daemon_on(kael_shared::infrastructure::env_file::lookup("JEV_DELEGATE_DAEMON").as_deref());
         let dir = std::fs::canonicalize(&dir).unwrap_or(dir.clone());
         let avoid = avoid.iter().map(|(p, m)| format!("{p}:{m}")).collect();
-        let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, asked: asked.clone(), conversation: conversation.clone(), worker: worker.clone(), called_back: call_back, grill: grill.as_arg(), ..Hello::default() };
-        let linked = if on { proxy::connect(state, &hello, || proxy::start_daemon(state)).await } else { proxy::reach_holder(state, &hello, false).await };
+        let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, asked: asked.clone(), conversation: conversation.clone(), worker: worker.clone(), called_back: call_back, grill: grill.as_arg(), wants_party, party_only, party_read_only, ..Hello::default() };
+        let linked = if (party_only || party_read_only) && worker.is_none() {
+            proxy::reach_party_control(state, &hello).await
+        } else if wants_party && worker.is_none() {
+            match proxy::reach_party_control(state, &hello).await {
+                Some(linked) => Some(linked),
+                None => {
+                    let fallback = Hello { wants_party: false, ..hello.clone() };
+                    if on {
+                        proxy::connect(state, &fallback, || proxy::start_daemon(state)).await
+                    } else {
+                        proxy::reach_holder(state, &fallback, false).await
+                    }
+                }
+            }
+        } else if on {
+            proxy::connect(state, &hello, || proxy::start_daemon(state)).await
+        } else {
+            proxy::reach_holder(state, &hello, false).await
+        };
         if let Some(linked) = linked {
             return proxy::pipe(linked, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
         }
+    }
+    if party_only || party_read_only {
+        anyhow::bail!("could not reach kael party daemon for cross-chat tools");
     }
     let lazy = Arc::new(Lazy { dir, plan: Mutex::new(Plan { planner, avoid, asked, grill, look_again: false }), conversation, cell: OnceCell::new(), policy_for, steps_for, verify_gate: Arc::new(tokio::sync::Semaphore::new(1)) });
     if state.is_some_and(|s| has_leftovers(&s)) {
         warm(&lazy);
     }
     let role = worker.map_or(Role::Planner, Role::Worker);
-    serve_lines(BufReader::new(tokio::io::stdin()), tokio::io::stdout(), Server { api: lazy.clone(), mail: lazy, role, called_back: false, only_collects: false }, Ending::FinishAll).await;
+    serve_lines(BufReader::new(tokio::io::stdin()), tokio::io::stdout(), Server { api: lazy.clone(), mail: lazy, party: None, role, called_back: false, only_collects: false }, Ending::FinishAll).await;
     Ok(())
 }
 
@@ -182,7 +215,8 @@ fn make_lazy(policy_for: Arc<PolicyFor>, steps_for: Arc<StepsFor>) -> Make {
 /// planner can no longer read the result, and finishing it would collect (and may land) the
 /// work, so the next planner of the conversation could never collect it.
 fn is_wait(line: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| v["method"] == "tools/call" && v["params"]["name"] == "wait")
+    serde_json::from_str::<serde_json::Value>(line)
+        .is_ok_and(|v| v["method"] == "tools/call" && matches!(v["params"]["name"].as_str(), Some("wait" | "party_wait")))
 }
 
 /// What becomes of the calls in flight when the planner's input ends.

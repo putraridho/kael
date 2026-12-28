@@ -227,7 +227,7 @@ impl CodexBackend {
             if let Ok(state) = std::env::var("XDG_STATE_HOME") {
                 server["env"] = json!({ "XDG_STATE_HOME": state });
             }
-            if m.quiet.is_some() || matches!(mode, Mode::Edit | Mode::Auto) {
+            if m.allows_in_plan() || matches!(mode, Mode::Edit | Mode::Auto) {
                 server["default_tools_approval_mode"] = json!("approve");
             }
             (m.name.clone(), server)

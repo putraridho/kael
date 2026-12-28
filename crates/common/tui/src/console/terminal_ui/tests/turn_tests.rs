@@ -181,6 +181,12 @@ fn plain_notes_become_warning_lines() {
     assert_eq!(note_line("[jev] unavailable (timeout); routing without its judgment", Style::off()), "  ✗ jev: unavailable (timeout); routing without its judgment");
     assert_eq!(note_line("[chat] goes on in a copy", Style::off()), "  · goes on in a copy", "what happened is no failure");
     assert_eq!(note_line("something else", Style::off()), "  ✗ something else");
+
+    let (mut c, _, err) = console(false, Style::off(), true);
+    c.switch_cost("switching claude opus to codex gpt-6 rebuilds ~60K tokens uncached");
+    let shown = err.text();
+    assert_eq!(shown, "  · switching claude opus to codex gpt-6 rebuilds ~60K tokens uncached\n");
+    assert!(!shown.contains('✗'), "a cache switch cost is an informational aside, not an error: {shown}");
     let (mut c, _, err) = console(false, Style::off(), true);
     c.note("[orchestrate] could not write x\n\nsecond");
     assert_eq!(err.text(), "  ✗ orchestrate: could not write x\n  ✗ second\n");

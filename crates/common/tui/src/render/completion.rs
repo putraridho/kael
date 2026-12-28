@@ -93,6 +93,7 @@ fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
         "/provider" => vec!["auto", "off"],
         "/verify" => vec!["auto", "off"],
         "/thinking" => vec!["on", "off"],
+        "/tools" => vec!["minimal", "detail", "show"],
         "/mode" => vec!["ask", "edit", "plan", "auto"],
         "/effort" => vec!["default", "auto", "low", "medium", "high"],
         "/providers" => ["refresh", "probe"].into_iter().chain(kael_shared::ALL_PROVIDERS.iter().map(|p| p.as_str())).collect(),
@@ -269,6 +270,8 @@ mod tests {
         assert_eq!(replacements("/model SO"), vec!["sonnet"]);
         assert_eq!(replacements("/model a"), vec!["auto", "asks"]);
         assert_eq!(replacements("/provider "), vec!["auto", "off"]);
+        assert_eq!(replacements("/tools "), vec!["minimal", "detail", "show"]);
+        assert_eq!(replacements("/tools d"), vec!["detail"]);
         assert_eq!(replacements("/provider o"), vec!["off"]);
         assert_eq!(replacements("/providers r"), vec!["refresh"]);
         assert_eq!(replacements("/providers "), vec!["refresh", "probe", "claude", "deepseek", "codex", "antigravity", "grok", "opencode-go", "oathbreaker", "nanogpt"]);
@@ -301,6 +304,7 @@ mod tests {
             ("/model ", Some("auto|codex|claude:...")),
             ("/model", Some(" auto|codex|claude:...")),
             ("/provider ", Some("auto|off")),
+            ("/tools ", Some("minimal|detail|show")),
             ("/providers ", Some("[refresh|probe|<name> on|off]")),
             ("/diff ", Some("[--all|--turn N|--review] [file]")),
             ("/mode ", Some("ask|edit|plan|auto")),

@@ -10,6 +10,7 @@ mod input_output;
 mod key_setup;
 mod own_chats;
 mod panels;
+mod party;
 mod prelude;
 mod project_commands;
 mod screen;
@@ -41,6 +42,7 @@ pub(super) fn all() -> Vec<Scenario> {
         info_commands::SCENARIOS,
         ask_question::SCENARIOS,
         key_setup::SCENARIOS,
+        party::SCENARIOS,
     ]
     .concat()
 }

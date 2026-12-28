@@ -64,6 +64,7 @@ fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, gr
         ("Project and connections", "Skills", "Browse and manage skills".into(), "/skill"),
         ("Project and connections", "Plugins", "What each AI has installed".into(), "/plugins"),
         ("Display and files", "Thinking", "Show or hide reasoning".into(), "/thinking"),
+        ("Display and files", "Tool calls", "Minimal summary or full detail".into(), "/tools"),
         ("Display and files", "Side panel", "Pick the side panel".into(), "/panel"),
         ("Display and files", "Terminal setup", "Configure Shift-Enter".into(), "/terminal-setup"),
         ("Display and files", "Current configuration", "Session values and file paths".into(), "/config"),
@@ -598,6 +599,8 @@ mod settings_tests {
             assert!(picker.choices.iter().any(|choice| choice.matches("permission mode")));
             let plugins = picker.choices.iter().find(|choice| choice.name == "Plugins").unwrap();
             assert_eq!(plugins.action(PickKey::Enter), Some(&PickAction::Run("/plugins".into())));
+            let tools = picker.choices.iter().find(|choice| choice.name == "Tool calls").unwrap();
+            assert_eq!(tools.action(PickKey::Enter), Some(&PickAction::Run("/tools".into())));
         }
         let picker = settings_picker("ask", "auto", true, false, Grilling::Always, "glm-5.3-uncensored (NanoGPT)", &[]);
         let row = picker.choices.iter().find(|choice| choice.name == "Uncensored model").unwrap();

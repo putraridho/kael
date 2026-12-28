@@ -12,8 +12,10 @@ use crate::render::width::{clamp_width, display_width, truncate_to_width};
 /// The command of a shell call's summary (`Bash cargo test` → `cargo test`); `None` for any
 /// other tool.
 pub fn command_of(summary: &str) -> Option<&str> {
-    let (tool, rest) = summary.trim().split_once(char::is_whitespace).unwrap_or((summary.trim(), ""));
-    (tool_kind(tool) == ToolKind::Command).then_some(rest.trim())
+    let trimmed = summary.trim();
+    let (tool, rest) = trimmed.split_once(char::is_whitespace).unwrap_or((trimmed, ""));
+    let rest = rest.trim();
+    (!rest.is_empty() && tool_kind(tool) == ToolKind::Command).then_some(rest)
 }
 
 /// Programs that only look: what they do is counted in the run's row instead of a row each.

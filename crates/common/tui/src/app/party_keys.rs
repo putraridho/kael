@@ -5,12 +5,11 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use kael_approval::domain::mode::Mode;
-use kael_turn::domain::party_event::PartyCommand;
+use kael_turn::domain::party_event::{PartyCommand, EVERYTHING_KEY};
 
 use super::party::{BoardTab, Drawer, OpenQuestion, Screen, WEB_LINK_ID};
-use super::party_board::{mode_words, title_of};
+use super::party_board::{self, mode_words, title_of};
 use super::party_chat::{self, ChatEntry};
-use super::party_frame::{ROOMY_COLS, ROOMY_ROWS};
 use crate::input::editor::Editor;
 use crate::render::look::Role;
 
@@ -24,6 +23,7 @@ pub enum Typed {
     Stop,
     Quit,
     Board,
+    Everything,
     Help,
     Agents,
     Web,
@@ -37,17 +37,20 @@ pub enum Typed {
     Dismiss(Option<String>),
     Rename(Option<String>),
     Copy,
+    Skipped(String),
     /// A command that cannot be run as typed, and what to say about it.
     Wrong(String),
     Nothing,
 }
 
 const COMMANDS: &[&str] =
-    &["/stop", "/quit", "/exit", "/board", "/help", "/agents", "/web", "/mode", "/new", "/open", "/resolve", "/reopen", "/accept", "/dismiss", "/answer", "/rename", "/copy"];
+    &["/stop", "/quit", "/exit", "/board", "/everything", "/help", "/agents", "/web", "/mode", "/new", "/open", "/resolve", "/reopen", "/accept", "/dismiss", "/answer", "/rename", "/copy", "/skipped"];
 
 pub(super) const SLASH_HELP: &[(&str, &str)] = &[
     ("/board", "open the task board"),
+    ("/everything", "open Everything coordinator chat"),
     ("/agents", "inspect all sub-agents"),
+    ("/skipped", "show or run calls skipped in auto mode"),
     ("/rename", "rename task (or auto-name)"),
     ("/mode", "set ask, edit, plan, or auto"),
     ("/new", "start a new background task"),
@@ -98,6 +101,7 @@ pub fn typed(line: &str) -> Typed {
         "/stop" => Typed::Stop,
         "/quit" | "/exit" => Typed::Quit,
         "/board" => Typed::Board,
+        "/everything" => Typed::Everything,
         "/help" => Typed::Help,
         "/agents" => Typed::Agents,
         "/web" => Typed::Web,
@@ -111,6 +115,7 @@ pub fn typed(line: &str) -> Typed {
         "/dismiss" => Typed::Dismiss(maybe()),
         "/rename" => Typed::Rename(maybe()),
         "/copy" => Typed::Copy,
+        "/skipped" => Typed::Skipped(line.to_string()),
         _ if looks_like_command(word) => Typed::Wrong(unknown(word)),
         _ => Typed::Send(line.to_string()),
     }
@@ -160,6 +165,10 @@ fn task_target(drawer: &Drawer, target: Option<String>) -> Option<String> {
     }
 }
 
+fn looks_like_question_id(word: &str) -> bool {
+    word.strip_prefix('q').is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+}
+
 fn answer_from(arg: &str, drawer: &Drawer, next_id: &mut u64) -> CommandAction {
     let Some(first_q) = drawer.open_questions.first() else {
         return CommandAction::LocalNote("no open question to answer".into());
@@ -175,7 +184,10 @@ fn answer_from(arg: &str, drawer: &Drawer, next_id: &mut u64) -> CommandAction {
     if first_q.choices.iter().any(|c| c == arg) || first_q.choices.is_empty() {
         return answer(first_q, arg);
     }
-    CommandAction::LocalNote(format!("no open question [{first}]"))
+    if looks_like_question_id(first) {
+        return CommandAction::LocalNote(format!("no open question [{first}]"));
+    }
+    answer(first_q, arg)
 }
 
 /// The command that puts the open task (`here`), or the tasks started from the board, in `mode`.
@@ -202,6 +214,14 @@ pub(super) fn command_from_typed(action: Typed, drawer: &mut Drawer, next_id: &m
         Typed::Quit => CommandAction::Quit,
         Typed::Nothing => CommandAction::Nothing,
         Typed::Board => CommandAction::ShowBoard,
+        Typed::Everything => {
+            let resolved = drawer.board.iter().any(|t| t.task == EVERYTHING_KEY && t.group == "resolved");
+            if drawer.current_task.as_deref() == Some(EVERYTHING_KEY) && !resolved {
+                CommandAction::LocalNote("Already in Everything.".into())
+            } else {
+                CommandAction::Send(PartyCommand::Open { id: next_cmd_id(next_id), task: EVERYTHING_KEY.into() })
+            }
+        }
         Typed::Help => CommandAction::ShowHelp,
         Typed::Agents => CommandAction::ShowAgents,
         Typed::Copy => CommandAction::CopyLast,
@@ -213,6 +233,8 @@ pub(super) fn command_from_typed(action: Typed, drawer: &mut Drawer, next_id: &m
             Ok(mode) => CommandAction::Send(set_mode(drawer, true, mode, next_id)),
             Err(why) => CommandAction::LocalNote(why.to_string()),
         },
+        Typed::Skipped(text) if drawer.current_task.is_some() => CommandAction::Send(PartyCommand::Send { id: next_cmd_id(next_id), text }),
+        Typed::Skipped(_) => CommandAction::LocalNote("no task open".into()),
         Typed::Send(text) if drawer.current_task.is_some() => CommandAction::Send(PartyCommand::Send { id: next_cmd_id(next_id), text }),
         Typed::Send(text) | Typed::New(text) => start(text, next_id, drawer.home_dir.clone()),
         Typed::Open(target) => {
@@ -268,7 +290,7 @@ fn breaks_line(key: &KeyEvent, text: &Editor) -> bool {
 fn edit(text: &mut Editor, key: &KeyEvent) -> bool {
     match key.code {
         _ if breaks_line(key, text) => {
-            if text.before_cursor().ends_with('\\') {
+            if !key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) && text.before_cursor().ends_with('\\') {
                 text.backspace();
             }
             text.insert_char('\n');
@@ -297,7 +319,7 @@ fn edit(text: &mut Editor, key: &KeyEvent) -> bool {
 }
 
 pub(super) fn can_paste(drawer: &Drawer) -> bool {
-    !drawer.show_help && !drawer.show_agents && (drawer.writing_new || drawer.screen == Screen::Chat || (drawer.screen == Screen::Board && drawer.replying))
+    !drawer.show_help && !drawer.show_agents && (drawer.writing_new || drawer.screen == Screen::Chat || (drawer.screen == Screen::Board && (drawer.replying || drawer.filtering)))
 }
 
 pub(super) fn handle_paste(text: &str, drawer: &mut Drawer) {
@@ -309,8 +331,16 @@ pub(super) fn handle_paste(text: &str, drawer: &mut Drawer) {
         drawer.new_task.insert_str(text);
     } else if drawer.screen == Screen::Board && drawer.replying {
         drawer.reply_input.insert_str(text);
+    } else if drawer.screen == Screen::Board && drawer.filtering {
+        for c in text.chars() {
+            if !c.is_control() {
+                drawer.board_filter.push(c);
+            }
+        }
+        drawer.clamp_selection();
     } else if drawer.screen == Screen::Chat {
         drawer.input.insert_str(text);
+        drawer.slash_selected = 0;
     } else {
         drawer.tell(Role::Secondary, "Press n first, then paste the task's message.");
     }
@@ -357,8 +387,10 @@ pub(super) fn handle_key(key: KeyEvent, drawer: &mut Drawer, next_id: &mut u64) 
     }
     if key.code == KeyCode::Tab {
         if drawer.screen == Screen::Chat && drawer.input.text().starts_with('/') && !drawer.input.text().contains(char::is_whitespace) {
-            if let Some((cmd, _)) = slash_matches(drawer.input.text()).first() {
+            let matches = slash_matches(drawer.input.text());
+            if let Some((cmd, _)) = matches.get(drawer.slash_selected.min(matches.len().saturating_sub(1))) {
                 drawer.input.set(cmd);
+                drawer.slash_selected = 0;
                 return KeyOutcome::Continue;
             }
         }
@@ -409,7 +441,8 @@ fn new_task_key(key: KeyEvent, drawer: &mut Drawer, next_id: &mut u64) -> KeyOut
 }
 
 fn open(drawer: &mut Drawer, task: String, next_id: &mut u64) -> KeyOutcome {
-    if drawer.current_task.as_deref() == Some(task.as_str()) {
+    let resolved = drawer.board.iter().any(|t| t.task == task && t.group == "resolved");
+    if drawer.current_task.as_deref() == Some(task.as_str()) && !resolved {
         drawer.screen = Screen::Chat;
         return KeyOutcome::Continue;
     }
@@ -504,7 +537,7 @@ fn board_key(key: KeyEvent, drawer: &mut Drawer, confirming: Option<String>, nex
     let selected = if scheduled { None } else { drawer.selected_task().cloned() };
     let suggestion = selected.as_ref().is_some_and(|t| t.group == "suggested");
     let again = |task: &str| confirming.as_deref() == Some(task);
-    let board_question_visible = drawer.cols == 0 || (drawer.cols >= ROOMY_COLS && drawer.rows >= ROOMY_ROWS);
+    let board_question_visible = party_board::preview_visible(drawer, drawer.cols, drawer.rows);
     let board_card_fresh = drawer.selected_at.is_some_and(|t| t.elapsed() < CARD_GRACE);
     if !scheduled && board_question_visible && !board_card_fresh && !ctrl(&key) && !alt(&key) && key.kind != KeyEventKind::Repeat {
         if let KeyCode::Char(c @ '1'..='9') = key.code {
@@ -552,6 +585,7 @@ fn board_key(key: KeyEvent, drawer: &mut Drawer, confirming: Option<String>, nex
         KeyCode::Home => drawer.move_selection(isize::MIN / 2),
         KeyCode::End => drawer.move_selection(isize::MAX / 2),
         KeyCode::Char('n') => drawer.writing_new = true,
+        KeyCode::Char('e') => return open(drawer, EVERYTHING_KEY.into(), next_id),
         KeyCode::Char('w') => return KeyOutcome::Send(PartyCommand::WebLink { id: WEB_LINK_ID.into() }),
         KeyCode::Char('i') if scheduled => {}
         KeyCode::Char('i') if suggestion => drawer.tell(Role::Secondary, "This one is a suggestion: a starts it, x drops it."),
@@ -652,10 +686,12 @@ fn chat_key(key: KeyEvent, drawer: &mut Drawer, next_id: &mut u64) -> KeyOutcome
     }
     match key.code {
         KeyCode::Char('b') if ctrl(&key) || (alt(&key) && drawer.input.is_empty()) => {
+            drawer.select_current_task();
             drawer.screen = Screen::Board;
             drawer.selected_at = Some(Instant::now());
         }
         KeyCode::Char('g') if ctrl(&key) => {
+            drawer.select_current_task();
             drawer.screen = Screen::Board;
             drawer.selected_at = Some(Instant::now());
         }
@@ -663,7 +699,7 @@ fn chat_key(key: KeyEvent, drawer: &mut Drawer, next_id: &mut u64) -> KeyOutcome
             if drawer.task_sub_agents.is_empty() {
                 drawer.tell(Role::Secondary, "No sub-agents in this task yet.");
             } else {
-                drawer.selected_agent = drawer.selected_agent.min(drawer.task_sub_agents.len() - 1);
+                drawer.selected_agent = 0;
                 drawer.show_agents = true;
             }
         }
@@ -679,6 +715,12 @@ fn chat_key(key: KeyEvent, drawer: &mut Drawer, next_id: &mut u64) -> KeyOutcome
         KeyCode::PageDown => drawer.chat_scroll = drawer.chat_scroll.saturating_sub(drawer.page),
         KeyCode::End if drawer.chat_scroll > 0 => drawer.chat_scroll = 0,
         KeyCode::Esc => {
+            let typed_now = drawer.input.text();
+            if typed_now.starts_with('/') && !typed_now.contains(char::is_whitespace) && !slash_matches(typed_now).is_empty() {
+                drawer.input.take();
+                drawer.slash_selected = 0;
+                return KeyOutcome::Continue;
+            }
             if matches!(party_chat::status_now(drawer), "working" | "waiting for you") {
                 return KeyOutcome::Send(PartyCommand::Stop { id: next_cmd_id(next_id) });
             }
@@ -689,18 +731,54 @@ fn chat_key(key: KeyEvent, drawer: &mut Drawer, next_id: &mut u64) -> KeyOutcome
         KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => drawer.chat_scroll = drawer.chat_scroll.saturating_add(3),
         KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => drawer.chat_scroll = drawer.chat_scroll.saturating_sub(3),
         KeyCode::Up => {
+            let typed_now = drawer.input.text();
+            if typed_now.starts_with('/') && !typed_now.contains(char::is_whitespace) {
+                let matches = slash_matches(typed_now);
+                if !matches.is_empty() {
+                    let cur = drawer.slash_selected.min(matches.len() - 1);
+                    drawer.slash_selected = if cur == 0 { matches.len() - 1 } else { cur - 1 };
+                    return KeyOutcome::Continue;
+                }
+            }
             if !drawer.input.up() {
                 recall(drawer, true);
             }
         }
         KeyCode::Down => {
+            let typed_now = drawer.input.text();
+            if typed_now.starts_with('/') && !typed_now.contains(char::is_whitespace) {
+                let matches = slash_matches(typed_now);
+                if !matches.is_empty() {
+                    let cur = drawer.slash_selected.min(matches.len() - 1);
+                    drawer.slash_selected = (cur + 1) % matches.len();
+                    return KeyOutcome::Continue;
+                }
+            }
             if !drawer.input.down() {
                 recall(drawer, false);
             }
         }
-        KeyCode::Enter if !breaks_line(&key, &drawer.input) => return send_line(drawer, next_id),
+        KeyCode::Enter if !breaks_line(&key, &drawer.input) => {
+            let typed_now = drawer.input.text().trim();
+            if typed_now.starts_with('/') && !typed_now.contains(char::is_whitespace) && !COMMANDS.contains(&typed_now) {
+                let matches = slash_matches(typed_now);
+                if let Some(&(cmd, _)) = matches.get(drawer.slash_selected.min(matches.len().saturating_sub(1))) {
+                    drawer.slash_selected = 0;
+                    if matches!(cmd, "/new" | "/open" | "/answer") {
+                        drawer.input.set(&format!("{cmd} "));
+                        return KeyOutcome::Continue;
+                    }
+                    drawer.input.set(cmd);
+                    return send_line(drawer, next_id);
+                }
+            }
+            drawer.slash_selected = 0;
+            return send_line(drawer, next_id);
+        }
         _ => {
-            edit(&mut drawer.input, &key);
+            if edit(&mut drawer.input, &key) {
+                drawer.slash_selected = 0;
+            }
         }
     }
     KeyOutcome::Continue
@@ -717,6 +795,7 @@ fn send_line(drawer: &mut Drawer, next_id: &mut u64) -> KeyOutcome {
     match action {
         CommandAction::Quit => return KeyOutcome::Quit,
         CommandAction::ShowBoard => {
+            drawer.select_current_task();
             drawer.screen = Screen::Board;
             drawer.selected_at = Some(Instant::now());
         }
@@ -725,7 +804,7 @@ fn send_line(drawer: &mut Drawer, next_id: &mut u64) -> KeyOutcome {
             if drawer.task_sub_agents.is_empty() {
                 drawer.tell(Role::Secondary, "No sub-agents in this task yet.");
             } else {
-                drawer.selected_agent = drawer.selected_agent.min(drawer.task_sub_agents.len() - 1);
+                drawer.selected_agent = 0;
                 drawer.show_agents = true;
             }
         }
@@ -740,7 +819,9 @@ fn send_line(drawer: &mut Drawer, next_id: &mut u64) -> KeyOutcome {
                     drawer.leave_for_chat();
                     drawer.sending.push(text.clone());
                 }
-                PartyCommand::Send { text, .. } => drawer.sending.push(text.clone()),
+                PartyCommand::Send { text, .. } if text.split_whitespace().next() != Some("/skipped") => {
+                    drawer.sending.push(text.clone());
+                }
                 _ => {}
             }
             return KeyOutcome::Send(cmd);

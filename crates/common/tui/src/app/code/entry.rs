@@ -102,9 +102,10 @@ pub async fn run_prepared(startup: Startup) -> i32 {
         Startup::Key { action, no_color } => return crate::app::key_setup::key_command(action, no_color).await,
         Startup::Party { dir, mode, web, no_color } => {
             let saved = log::state_dir().and_then(|d| kael_approval::infrastructure::mode_store::load_saved(&d));
-            let mode = kael_approval::domain::mode::start(mode, saved);
+            let explicit = mode.map(|m| m.name());
+            let default_mode = kael_approval::domain::mode::start(mode, saved);
             if web {
-                return crate::app::party::party_web_command(&dir, mode.name()).await;
+                return crate::app::party::party_web_command(&dir, explicit, default_mode.name()).await;
             }
             let term = Term::detect(no_color);
             let _guard = TerminalGuard::install();
@@ -112,7 +113,7 @@ pub async fn run_prepared(startup: Startup) -> i32 {
             terminal::install_panic_hook(state_dir.as_ref().map(|d| d.join("panic.log")));
             terminal::restore_on_termination();
             crate::tty::background_query::resolve_background(term.interactive() && term.out_style.enabled);
-            return crate::app::party::party_command(&dir, mode.name(), term.out_style).await;
+            return crate::app::party::party_command(&dir, explicit, default_mode.name(), term.out_style).await;
         }
         Startup::Run(run) => *run,
     };

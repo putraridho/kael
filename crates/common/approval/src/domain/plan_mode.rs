@@ -59,6 +59,7 @@ fn in_plan_impl(tool: &str, command: Option<&str>, file: Option<&str>, project: 
             }
         }
         ("Write" | "Edit", _) if file.zip(plans).is_some_and(|(file, plans)| is_plan_file(Path::new(file), plans, facts)) => InPlan::Allow,
+        ("mcp__kael__party_list" | "mcp__kael__party_read" | "mcp__kael__party_wait", _) => InPlan::Allow,
         _ if looks(tool) || tool == SHOWS_THE_PLAN => InPlan::Ask,
         _ => InPlan::Refuse,
     }
@@ -136,8 +137,11 @@ mod tests {
         for tool in ["Read", "Grep", "WebFetch", "ExitPlanMode", "acp_ViewFile", "read_file", "ToolSearch", "LSP", "NotebookRead", "TodoWrite"] {
             assert_eq!(judge(tool), InPlan::Ask, "{tool}");
         }
-        for tool in ["Write", "Edit", "NotebookEdit", "mcp__db__query", "acp_Write", "Agent", "Bash"] {
+        for tool in ["Write", "Edit", "NotebookEdit", "mcp__db__query", "acp_Write", "Agent", "Bash", "party_list", "party_read", "party_wait", "mcp__kael__party_start", "mcp__kael__party_send", "mcp__kael__party_stop", "mcp__kael__party_resolve"] {
             assert_eq!(judge(tool), InPlan::Refuse, "{tool}");
+        }
+        for tool in ["mcp__kael__party_list", "mcp__kael__party_read", "mcp__kael__party_wait"] {
+            assert_eq!(judge(tool), InPlan::Allow, "{tool}");
         }
     }
 

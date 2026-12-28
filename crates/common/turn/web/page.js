@@ -82,7 +82,8 @@ function connect() {
   if (screen === "task") query.push(`task=${encodeURIComponent(taskKey)}`);
   query.push(`after=${state.last}`);
   if (state.epoch) query.push(`epoch=${encodeURIComponent(state.epoch)}`);
-  const ws = new WebSocket(`ws://${location.host}/ws?${query.join("&")}`, ["kael", `kael.${token}`]);
+  const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${wsProto}//${location.host}/ws?${query.join("&")}`, ["kael", `kael.${token}`]);
   socket = ws;
   ws.addEventListener("open", () => {
     if (ws !== socket) return;
@@ -175,7 +176,8 @@ function taskRow() {
 }
 
 function titleOf(row) {
-  return cleanKeepTabs(row.title) || row.task;
+  const base = cleanKeepTabs(row.title) || (row.task === "everything" ? "Everything" : row.task);
+  return row.task === "everything" ? `★ ${base}` : base;
 }
 
 function updateTitle() {
@@ -245,7 +247,14 @@ function renderBoard() {
   const groups = $("groups");
   const focused = document.activeElement?.dataset.key;
   const known = new Set(GROUPS.map(([group]) => group));
-  const sections = GROUPS.map(([group, label]) => [label, state.board.filter((row) => row.group === group)]);
+  const urgency = (status) => ({ "waiting for you": 0, failed: 1, "ready for review": 2, stopped: 3 }[status] ?? 4);
+  const sections = GROUPS.map(([group, label]) => {
+    const rows = state.board.filter((row) => row.group === group);
+    if (group === "important") {
+      rows.sort((a, b) => (Number(a.task !== "everything") - Number(b.task !== "everything")) || (urgency(a.status) - urgency(b.status)));
+    }
+    return [label, rows];
+  });
   sections.push(["Other", state.board.filter((row) => !known.has(row.group))]);
 
   const nodes = [];

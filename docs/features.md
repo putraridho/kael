@@ -20,6 +20,7 @@ not-yet-asserted proof).
 | `/effort` | How hard the model thinks | `workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session` |
 | `/persistent` | Let Codex work for hours | `persistent_starts_off_and_turns_on_for_the_session` |
 | `/thinking` | Show the model's reasoning as it works | `thinking_shows_the_whole_reasoning_when_turned_on_and_the_choice_is_kept` |
+| `/tools` | Fold tool calls into one minimal summary row (`minimal`, default), show full details (`detail`), or inspect the last turn's calls (`show`) | `cargo xtask drive "/tools"` |
 | `/why` | Why the router picked the model | `a_sheet_opens_over_the_full_screen_and_esc_or_q_closes_it` |
 
 ## Session

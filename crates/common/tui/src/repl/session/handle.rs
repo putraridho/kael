@@ -83,6 +83,20 @@ impl Repl {
                 self.console.out(&format!("  thinking: {}{then}", on_off(on)));
             }
             Command::ShowThinking => self.show_thinking(),
+            Command::SetTools(detail) => {
+                self.console.set_show_tools(detail);
+                self.remember_flag(crate::app::preferences::Flag::Tools, detail, "tools");
+                self.console.out(&format!("  tools: {}", if detail { "detail" } else { "minimal" }));
+            }
+            Command::ShowTools => self.show_tools(),
+            Command::ShowToolsLog => {
+                let log = self.console.turn_tool_log();
+                if log.is_empty() {
+                    self.console.out("  tools: no tool calls recorded in the last turn");
+                } else {
+                    self.page_out(&log.join("\n"));
+                }
+            }
             Command::Panel(name) => self.panel(name),
             Command::Trust(cmd) => self.trust(cmd),
             Command::SetMode(mode) => {

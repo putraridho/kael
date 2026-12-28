@@ -38,7 +38,7 @@ pub struct Cmd {
     pub hint: &'static str,
 }
 
-pub const COMMANDS: [Cmd; 60] = [
+pub const COMMANDS: [Cmd; 61] = [
     Cmd { name: "/model", args: "[target]", group: Group::Model, about: "Pin a model or provider, or `auto` to let the router choose", short: "Pin a model or provider", example: "/model codex:gpt-6.1-sol", hint: "auto|codex|claude:..." },
     Cmd { name: "/provider", args: "auto|off", group: Group::Model, about: "Route by task (auto), or by tier only (off)", short: "Route by task or by tier only", example: "/provider off", hint: "auto|off" },
     Cmd { name: "/agents", args: "", group: Group::Model, about: "Your workers on one screen: who is working, who needs you, what each one did, and the switch that lets Kael split big tasks across them. `/agents on|off` sets it without the screen, and `/agents w1` goes to one worker", short: "Your workers, and the on/off switch", example: "", hint: "" },
@@ -46,6 +46,7 @@ pub const COMMANDS: [Cmd; 60] = [
     Cmd { name: "/effort", args: "[default|auto|low|medium|high]", group: Group::Model, about: "Set how hard the model thinks (a thinking budget or reasoning effort)", short: "How hard the model thinks", example: "/effort high", hint: "default|auto|low|medium|high" },
     Cmd { name: "/persistent", args: "[on|off]", group: Group::Model, about: "Codex persistent mode: let Codex work on one request for hours (`CODEX_PERSISTENT` sets the default)", short: "Let Codex work for hours", example: "/persistent on", hint: "on|off" },
     Cmd { name: "/thinking", args: "[on|off]", group: Group::Model, about: "Show the model's reasoning as it works (Claude and Codex send a summary); kept for the next session", short: "Show the model's reasoning", example: "/thinking on", hint: "on|off" },
+    Cmd { name: "/tools", args: "[minimal|detail|show]", group: Group::Model, about: "Fold tool calls into one minimal summary row per run (`minimal`, default), show every call, diff, and result (`detail`), or inspect the last turn's calls (`show`); kept for the next session", short: "Minimal or detailed tool calls", example: "/tools show", hint: "minimal|detail|show" },
     Cmd { name: "/why", args: "", group: Group::Model, about: "Explain why the router picked the last turn's model", short: "Why the router picked the model", example: "", hint: "" },
     Cmd { name: "/new", args: "", group: Group::Session, about: "Start a fresh session on every provider", short: "New session", example: "", hint: "" },
     Cmd { name: "/clear", args: "", group: Group::Session, about: "Clear the screen and start a fresh session", short: "Clear the screen, new session", example: "", hint: "" },

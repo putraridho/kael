@@ -31,6 +31,7 @@ fn main() -> anyhow::Result<()> {
                 Some(party),
             )
             .await;
+            kael::backend::end_all();
             kael::backend::stops_ended().await;
             served
         })

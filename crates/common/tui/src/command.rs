@@ -76,6 +76,12 @@ pub enum Command {
     SetThinking(bool),
     /// `/thinking` with no argument: show whether it is on.
     ShowThinking,
+    /// `/tools minimal|detail`: fold tool calls into one summary row or show every call.
+    SetTools(bool),
+    /// `/tools` with no argument: choose minimal or detailed tool call output.
+    ShowTools,
+    /// `/tools show`: inspect the detailed tool calls, diffs, and results from the latest turn.
+    ShowToolsLog,
     /// `/panel`: list the panels; `/panel <name>` picks one, `/panel default` the built-in.
     Panel(Option<String>),
     /// `/mode` with no argument: show the mode.
@@ -393,6 +399,13 @@ pub fn parse(line: &str) -> Command {
             (Some("on"), false) => Command::SetThinking(true),
             (Some("off"), false) => Command::SetThinking(false),
             _ => invalid("usage: /thinking on|off"),
+        },
+        "/tools" => match (arg.map(str::to_ascii_lowercase).as_deref(), extra) {
+            (None, _) => Command::ShowTools,
+            (Some("detail" | "all" | "on"), false) => Command::SetTools(true),
+            (Some("minimal" | "fold" | "off"), false) => Command::SetTools(false),
+            (Some("show" | "last"), false) => Command::ShowToolsLog,
+            _ => invalid("usage: /tools minimal|detail|show"),
         },
         "/panel" => match (arg, extra) {
             (None, _) => Command::Panel(None),

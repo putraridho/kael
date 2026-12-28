@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use kael_turn::domain::party_event::PartyEvent;
+use kael_turn::domain::party_event::{PartyEvent, EVERYTHING_KEY};
 
 use super::party::{Drawer, SubAgentEntry};
 use super::party_board::{self, mode_words, status_label, status_role};
@@ -54,8 +54,10 @@ pub(super) enum ChatEntry {
         started_ms: Option<u64>,
         done: Option<ShellDone>,
     },
-    /// A non-folded tool call (`delegate`, `edit_file` without diff).
-    Tool(String),
+    /// A non-folded tool call (`delegate`, `party_*`, `edit_file` without diff).
+    Tool { call: Option<String>, text: String },
+    /// A failed non-folded tool result rendered in alert colour under its step.
+    ToolError(String),
     Edit { path: String, removed: Vec<String>, added: Vec<String> },
     /// A verification check note (`[verify] ...`), painted cleanly.
     Verify { text: String, ok: Option<bool> },
@@ -64,6 +66,30 @@ pub(super) enum ChatEntry {
     Meta(String),
     Warn(String),
     Error(String),
+}
+
+fn is_party_tool_call(text: &str) -> bool {
+    let name = role_tool::tool_name(text);
+    let bare = name
+        .strip_prefix("mcp__kael__")
+        .or_else(|| name.strip_prefix("mcp__jev__"))
+        .or_else(|| name.strip_prefix("kael__"))
+        .or_else(|| name.strip_prefix("jev__"))
+        .unwrap_or(name);
+    if matches!(
+        bare,
+        "party_list" | "party_read" | "party_start" | "party_send" | "party_wait" | "party_stop" | "party_resolve"
+    ) {
+        return true;
+    }
+    if name == "call_mcp_tool" {
+        let mut parts = text.split_whitespace();
+        let _ = parts.next();
+        if matches!(parts.next(), Some("kael" | "jev")) {
+            return parts.next().is_some_and(|t| t.starts_with("party_"));
+        }
+    }
+    false
 }
 
 fn short_speaker(model: Option<&str>, provider: Option<&str>) -> String {
@@ -107,6 +133,13 @@ pub(super) fn record_event(drawer: &mut Drawer, event: &PartyEvent, at_ms: u64) 
         PartyEvent::User { text } => {
             drawer.chat_scroll = 0;
             drawer.live_thought = None;
+            drawer.task_sub_agents.retain(|a| matches!(a.state.as_str(), "spawned" | "running"));
+            if drawer.task_sub_agents.is_empty() {
+                drawer.show_agents = false;
+                drawer.selected_agent = 0;
+            } else if drawer.selected_agent >= drawer.task_sub_agents.len() {
+                drawer.selected_agent = drawer.task_sub_agents.len() - 1;
+            }
             drawer.sending.retain(|sent| sent != text);
             drawer.chat_entries.push(ChatEntry::User { text: text.clone(), at_ms });
         }
@@ -161,11 +194,11 @@ pub(super) fn record_event(drawer: &mut Drawer, event: &PartyEvent, at_ms: u64) 
             } else {
                 let name = role_tool::tool_name(text);
                 let kind = role_group::tool_kind(name);
-                let is_delegate = role_tool::display_tool(name) == "Delegate";
-                if !is_delegate && kind != role_group::ToolKind::Edit {
+                let is_delegate = role_tool::is_delegate_call(text);
+                if !is_delegate && !is_party_tool_call(text) && kind != role_group::ToolKind::Edit {
                     push_tool_run(drawer, kind, tool_hint(text));
                 } else {
-                    drawer.chat_entries.push(ChatEntry::Tool(text.clone()));
+                    drawer.chat_entries.push(ChatEntry::Tool { call: call.clone(), text: text.clone() });
                 }
             }
         }
@@ -173,7 +206,7 @@ pub(super) fn record_event(drawer: &mut Drawer, event: &PartyEvent, at_ms: u64) 
             if removed.is_empty() && added.is_empty() {
                 return;
             }
-            if matches!(drawer.chat_entries.last(), Some(ChatEntry::Tool(t)) if role_group::tool_kind(role_tool::tool_name(t)) == role_group::ToolKind::Edit) {
+            if matches!(drawer.chat_entries.last(), Some(ChatEntry::Tool { text: t, .. }) if role_group::tool_kind(role_tool::tool_name(t)) == role_group::ToolKind::Edit) {
                 drawer.chat_entries.pop();
             }
             drawer.chat_entries.push(ChatEntry::Edit { path: path.clone(), removed: removed.clone(), added: added.clone() });
@@ -189,12 +222,16 @@ pub(super) fn record_event(drawer: &mut Drawer, event: &PartyEvent, at_ms: u64) 
                 return;
             }
             if !ok {
-                if let Some(ChatEntry::ToolRun { group, .. }) = drawer.chat_entries.last_mut() {
-                    group.failed();
-                } else {
-                    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("it failed");
-                    step(drawer, format!("✗ {first}"));
+                let matches_tool = call.is_some()
+                    && drawer.chat_entries.iter().rev().any(|e| matches!(e, ChatEntry::Tool { call: c, .. } if c == call));
+                if !matches_tool {
+                    if let Some(ChatEntry::ToolRun { group, .. }) = drawer.chat_entries.last_mut() {
+                        group.failed();
+                        return;
+                    }
                 }
+                let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed");
+                drawer.chat_entries.push(ChatEntry::ToolError(format!("✗ {first}")));
             }
         }
         PartyEvent::Hint { text } | PartyEvent::Note { text } => {
@@ -264,9 +301,19 @@ pub(super) fn record_event(drawer: &mut Drawer, event: &PartyEvent, at_ms: u64) 
         PartyEvent::Steered { text } => drawer.chat_entries.push(ChatEntry::Meta(format!("added to the turn: {text}"))),
         PartyEvent::TurnEnded { status, .. } if status == "answered" => {
             drawer.live_thought = None;
+            for a in &mut drawer.task_sub_agents {
+                if matches!(a.state.as_str(), "spawned" | "running") {
+                    a.state = "done".into();
+                }
+            }
         }
         PartyEvent::TurnEnded { status, text, .. } => {
             drawer.live_thought = None;
+            for a in &mut drawer.task_sub_agents {
+                if matches!(a.state.as_str(), "spawned" | "running") {
+                    a.state = "stopped".into();
+                }
+            }
             let failed = matches!(status.as_str(), "failed" | "no_route");
             let head = if failed { "✗ The turn failed" } else { "■ Stopped" };
             let said = text.trim();
@@ -312,7 +359,12 @@ fn task_title(drawer: &Drawer) -> String {
     let Some(key) = drawer.current_task.as_deref() else {
         return if drawer.opening { "Opening…" } else { "New task" }.into();
     };
-    drawer.board.iter().find(|t| t.task == key).map_or_else(|| "Task".into(), party_board::title_of)
+    let name = drawer
+        .board
+        .iter()
+        .find(|t| t.task == key)
+        .map_or_else(|| if key == EVERYTHING_KEY { "Everything".into() } else { "Task".into() }, party_board::title_of);
+    if key == EVERYTHING_KEY { format!("★ {name}") } else { name }
 }
 
 pub(super) fn status_now(drawer: &Drawer) -> &str {
@@ -400,7 +452,8 @@ fn is_step_like(entry: &ChatEntry) -> bool {
         ChatEntry::Route(_)
             | ChatEntry::ToolRun { .. }
             | ChatEntry::Shell { .. }
-            | ChatEntry::Tool(_)
+            | ChatEntry::Tool { .. }
+            | ChatEntry::ToolError(_)
             | ChatEntry::Edit { .. }
             | ChatEntry::Verify { .. }
             | ChatEntry::Step(_)
@@ -483,7 +536,8 @@ fn entry_rows(entries: &[ChatEntry], at: usize, task_dir: &Path, width: usize, l
             }
             out
         }
-        ChatEntry::Tool(text) => vec![fit_step(role_tool::tool_row_in(text, task_dir, lk, chat_w))],
+        ChatEntry::Tool { text, .. } => vec![fit_step(role_tool::tool_row_in(text, task_dir, lk, chat_w))],
+        ChatEntry::ToolError(text) => vec![fit_step(role_tool::under_detail(&lk.alert(&clean(text).replace('\n', " ")), chat_w))],
         ChatEntry::Edit { path, removed, added } => {
             let mut out = vec![fit_step(role_tool::tool_row_in(&format!("edit {path}"), task_dir, lk, chat_w))];
             out.extend(role_edit::edit_preview_in(removed, added, None, lk, chat_w).lines().map(|l| fit_step(l.to_string())));
@@ -612,6 +666,11 @@ fn nothing_yet(drawer: &Drawer, width: usize, lk: &Look) -> Vec<String> {
     let wide = width.saturating_sub(4);
     let said = if drawer.opening {
         "Opening the task…".to_string()
+    } else if drawer.current_task.as_deref() == Some(EVERYTHING_KEY) {
+        format!(
+            "★ Everything coordinator — ask it to check, start, steer, wait on, or resolve your other chats. It runs in {}.",
+            mode_words(mode_here(drawer))
+        )
     } else {
         format!("Write what the task should do. It runs in {}.", mode_words(mode_here(drawer)))
     };
@@ -647,8 +706,13 @@ fn transcript(drawer: &Drawer, width: usize, most: usize, now: Instant, lk: &Loo
     let show_below = below > 0 && most > 3;
     let content_room = most.saturating_sub(usize::from(show_above) + usize::from(show_below));
     if rows.len() > content_room {
-        let drop_top = rows.len() - content_room;
-        rows.drain(..drop_top);
+        let excess = rows.len() - content_room;
+        if !above && show_below {
+            rows.truncate(content_room);
+            below += excess;
+        } else {
+            rows.drain(..excess);
+        }
     }
     let mut out = Vec::with_capacity(most);
     if show_above {
@@ -719,11 +783,14 @@ fn slash_menu_rows(drawer: &Drawer, width: usize, max_rows: usize, lk: &Look) ->
         return Vec::new();
     }
     let show = matches.len().min(max_rows.saturating_sub(1).min(7));
-    let mut rows = vec![look::section("Commands", "Tab complete", width, lk)];
-    for (i, (cmd, desc)) in matches.iter().take(show).enumerate() {
-        let lead = if i == 0 { lk.decide("▸") } else { " ".into() };
-        let line = format!("{lead} {}  {}", lk.strong(&format!("{cmd:<10}")), lk.faint(desc));
-        rows.push(truncate_to_width(&line, width));
+    let sel = drawer.slash_selected.min(matches.len() - 1);
+    let start = sel.saturating_sub(show / 2).min(matches.len().saturating_sub(show));
+    let mut rows = vec![look::section("Commands", "↑↓ pick · Tab/Enter · Esc", width, lk)];
+    for (offset, (cmd, desc)) in matches.iter().skip(start).take(show).enumerate() {
+        let active = start + offset == sel;
+        let lead = if active { lk.decide("▸") } else { " ".into() };
+        let line = truncate_to_width(&format!("{lead} {}  {}", lk.strong(&format!("{cmd:<12}")), lk.faint(desc)), width);
+        rows.push(if active { lk.band(&line, width, lk.palette.raised) } else { line });
     }
     rows
 }
@@ -768,7 +835,7 @@ pub(super) fn clamp_scroll(drawer: &mut Drawer, width: usize, height: usize) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SidebarHit {
     Task { key: String, suggested: bool },
-    Agent(usize),
+    Agent(String),
     AllAgents,
 }
 
@@ -811,30 +878,37 @@ fn panel_rows(drawer: &Drawer, width: usize, height: usize, now: Instant, lk: &L
             }
         }
     }
-    if !drawer.task_sub_agents.is_empty() {
-        let ordered = drawer.ordered_agents();
-        let total = ordered.len();
-        let live = drawer.task_sub_agents.iter().filter(|a| matches!(a.state.as_str(), "spawned" | "running")).count();
-        let tag = if live > 0 { format!("{live}/{total} live") } else { format!("{total} total") };
+    let live_agents: Vec<(usize, usize)> = drawer
+        .ordered_agents()
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, idx)| matches!(drawer.task_sub_agents[idx].state.as_str(), "spawned" | "running"))
+        .collect();
+    if !live_agents.is_empty() {
+        let total = drawer.task_sub_agents.len();
+        let live = live_agents.len();
+        let done = total.saturating_sub(live);
+        let tag = if done > 0 { format!("{live}/{total} live") } else { format!("{live} live") };
         top.push((String::new(), None));
         top.push((look::section("Agents", &tag, width, lk), Some(SidebarHit::AllAgents)));
         let limit = (height / 3).clamp(4, 8);
-        let show = if total > limit { limit.saturating_sub(1).max(1) } else { total };
-        for (ord_idx, &idx) in ordered.iter().take(show).enumerate() {
+        let reserve_more = usize::from(done > 0 || live > limit);
+        let show = live.min(limit.saturating_sub(reserve_more).max(1));
+        for &(_, idx) in live_agents.iter().take(show) {
             let a = &drawer.task_sub_agents[idx];
-            let (glyph, role) = match a.state.as_str() {
-                "spawned" | "running" => ("●", Role::Ink),
-                "done" => ("✓", Role::Added),
-                _ => ("■", Role::Faint),
-            };
             let right = lk.faint(&clean(&a.state).replace('\n', " "));
             let title = truncate_to_width(&clean(&a.name).replace('\n', " "), width.saturating_sub(3 + display_width(&right)));
-            let left = format!("{} {}", lk.paint(role, glyph), if matches!(a.state.as_str(), "spawned" | "running") { lk.ink(&title) } else { lk.secondary(&title) });
-            top.push((crate::render::width::spread(&left, &right, width), Some(SidebarHit::Agent(ord_idx))));
+            let left = format!("{} {}", lk.paint(Role::Ink, "●"), lk.ink(&title));
+            top.push((crate::render::width::spread(&left, &right, width), Some(SidebarHit::Agent(a.id.clone()))));
         }
-        if total > show {
-            let hidden = total - show;
-            top.push((lk.decide(&truncate_to_width(&format!("  … +{hidden} more · Alt-A /agents"), width)), Some(SidebarHit::AllAgents)));
+        let hidden_live = live.saturating_sub(show);
+        if hidden_live > 0 || done > 0 {
+            let more_text = match (hidden_live, done) {
+                (l, 0) => format!("  … +{l} live · Alt-A /agents"),
+                (0, d) => format!("  … +{d} done · Alt-A /agents"),
+                (l, d) => format!("  … +{l} live, {d} done · Alt-A /agents"),
+            };
+            top.push((lk.decide(&truncate_to_width(&more_text, width)), Some(SidebarHit::AllAgents)));
         }
     }
     top.push((String::new(), None));
@@ -870,7 +944,12 @@ fn panel_rows(drawer: &Drawer, width: usize, height: usize, now: Instant, lk: &L
             let when = party_board::age(task.updated_ms, now_ms);
             let right = if when.is_empty() { String::new() } else { lk.faint(&when) };
             let right_w = if right.is_empty() { 0 } else { display_width(&right) + 1 };
-            let title = truncate_to_width(&party_board::title_of(task), width.saturating_sub(5 + right_w));
+            let raw_title = if task.task == EVERYTHING_KEY {
+                format!("★ {}", party_board::title_of(task))
+            } else {
+                party_board::title_of(task)
+            };
+            let title = truncate_to_width(&raw_title, width.saturating_sub(5 + right_w));
             let title = if active { lk.strong(&title) } else { lk.secondary(&title) };
             let left = format!("{}{} {title}", look::marker(active), lk.paint(status_role(&task.status), mark));
             let row = crate::render::width::spread(&left, &right, width);
@@ -1383,9 +1462,11 @@ mod tests {
         }
 
         let wide = drawer.frame(125, 34).text();
-        assert!(wide.contains("1/12 LIVE"), "header should show live/total count:\n{wide}");
-        assert!(wide.contains("Agent 11"), "live agent should sort to the top:\n{wide}");
-        assert!(wide.contains("more · Alt-A /agents"), "overflow hint must be shown instead of silently dropping agents:\n{wide}");
+        let left_rail: String = wide.lines().map(|l| l.split('┊').next().unwrap_or(l)).collect::<Vec<_>>().join("\n");
+        assert!(left_rail.contains("1/12 LIVE"), "header should show live/total count:\n{left_rail}");
+        assert!(left_rail.contains("Agent 11"), "live agent should sort to the top:\n{left_rail}");
+        assert!(!left_rail.contains("Agent 1 "), "finished agents must not clog the live sidebar:\n{left_rail}");
+        assert!(left_rail.contains("+11 done · Alt-A /agents"), "finished overflow hint must point to /agents:\n{left_rail}");
 
         drawer.show_agents = true;
         drawer.selected_agent = 0;
@@ -1397,6 +1478,15 @@ mod tests {
         assert_eq!(drawer.selected_agent, 11);
         let modal_last = drawer.frame(125, 34).text();
         assert!(modal_last.contains("Agent 1") && modal_last.contains("Completed audit 1"), "{modal_last}");
+
+        drawer.show_agents = false;
+        record_event(&mut drawer, &PartyEvent::TurnEnded { turn: 1, status: "answered".into(), text: "done".into() }, 20_000);
+        let after_end = drawer.frame(125, 34).text();
+        assert!(!after_end.contains("AGENTS ──"), "sidebar must hide AGENTS once all agents finish:\n{after_end}");
+        assert!(drawer.task_sub_agents.iter().all(|a| a.state == "done"), "TurnEnded must settle still-running agents to done");
+
+        record_event(&mut drawer, &PartyEvent::User { text: "next turn".into() }, 21_000);
+        assert!(drawer.task_sub_agents.is_empty(), "finished sub-agents must clear when the next turn starts");
     }
 
     #[test]
@@ -1421,5 +1511,92 @@ mod tests {
         let mut next_id = 1;
         handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &mut drawer, &mut next_id);
         assert_eq!(drawer.input.text(), "/rename");
+    }
+
+    #[test]
+    fn everything_pins_first_opens_via_e_and_slash_and_renders_party_tools_visibly() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use kael_turn::domain::party_event::{BoardTask, PartyCommand, PartyLine};
+        use super::super::party::Screen;
+        use super::super::party_keys::{handle_key, KeyOutcome};
+
+        let mut drawer = Drawer::new(Style::off());
+        drawer.task_dir = "/repo".into();
+        drawer.screen = Screen::Board;
+        drawer.draw(&PartyLine::Board {
+            tasks: vec![
+                BoardTask {
+                    task: "t-urgent".into(),
+                    title: "Urgent waiting".into(),
+                    dir: "/repo".into(),
+                    status: "waiting for you".into(),
+                    group: "important".into(),
+                    updated_ms: 200,
+                    prompt: None,
+                    summary: None,
+                    question: None,
+                    todos: Vec::new(),
+                    workers: Vec::new(),
+                    grill: None,
+                },
+                BoardTask {
+                    task: EVERYTHING_KEY.into(),
+                    title: "Everything".into(),
+                    dir: "/repo".into(),
+                    status: "ready for review".into(),
+                    group: "important".into(),
+                    updated_ms: 100,
+                    prompt: None,
+                    summary: None,
+                    question: None,
+                    todos: Vec::new(),
+                    workers: Vec::new(),
+                    grill: None,
+                },
+            ],
+        });
+
+        let ordered = drawer.ordered_tasks();
+        assert_eq!(ordered[0].task, EVERYTHING_KEY, "Everything must pin above urgent tasks");
+        let board = drawer.frame(120, 30).text();
+        assert!(board.contains("★ Everything"), "board should mark Everything:\n{board}");
+
+        let mut next_id = 1;
+        let out = handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE), &mut drawer, &mut next_id);
+        assert_eq!(out, KeyOutcome::Send(PartyCommand::Open { id: "c1".into(), task: EVERYTHING_KEY.into() }));
+
+        drawer.screen = Screen::Chat;
+        drawer.current_task = Some("t-urgent".into());
+        drawer.input.set("/everything");
+        let out2 = handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &mut drawer, &mut next_id);
+        assert_eq!(out2, KeyOutcome::Send(PartyCommand::Open { id: "c2".into(), task: EVERYTHING_KEY.into() }));
+
+        record_event(&mut drawer, &PartyEvent::Tool { call: Some("c1".into()), text: "mcp__kael__party_start audit auth".into() }, 100);
+        record_event(&mut drawer, &PartyEvent::ToolResult { call: Some("c1".into()), ok: false, exit: None, text: "cannot start another chat in Plan mode".into() }, 105);
+        record_event(&mut drawer, &PartyEvent::Tool { call: None, text: "call_mcp_tool kael party_list".into() }, 110);
+        assert!(
+            !drawer.chat_entries.iter().any(|e| matches!(e, ChatEntry::ToolRun { .. })),
+            "party_* tools must render as distinct tool steps, never folded into ToolRun: {:?}",
+            drawer.chat_entries
+        );
+        assert!(
+            drawer.chat_entries.iter().any(|e| matches!(e, ChatEntry::ToolError(text) if text.contains("Plan mode"))),
+            "failed party_* tool call must render an error entry: {:?}",
+            drawer.chat_entries
+        );
+        let lk = Look::new(Style::off());
+        let (rows, _) = tail(&drawer.chat_entries, 100, 10, &lk);
+        let rendered = rows.join("\n");
+        assert!(rendered.contains("party start") && rendered.contains("party list") && rendered.contains("Plan mode"), "{rendered}");
+
+        let mut empty_drawer = Drawer::new(Style::off());
+        empty_drawer.screen = Screen::Board;
+        let tiny = empty_drawer.frame(40, 10);
+        assert_eq!(tiny.rows.len(), 10);
+        for row in &tiny.rows {
+            assert!(display_width(row) <= 40, "empty board overflowed 40 cols: {row:?}");
+        }
+        assert!(!super::super::party_board::preview_visible(&drawer, 60, 14), "no preview pane at 60x14");
+        assert!(super::super::party_board::preview_visible(&drawer, 120, 30), "preview pane visible at 120x30");
     }
 }

@@ -25,6 +25,7 @@ impl Repl {
             row("model", self.engine.pin().to_string(), "/model"),
             row("routing", on_off(self.engine.enabled()), "/provider auto|off"),
             row("workers", on_off(self.engine.orchestrate()), "/agents"),
+            row("tools", if self.console.show_tools() { "detail" } else { "minimal" }.into(), "/tools minimal|detail|show"),
             row("grilling", self.engine.grilling().as_str().into(), "/settings grilling"),
             row("uncensored model", crate::repl::session_cmds::uncensored::setting_name(self.engine.uncensored_model()), "/settings uncensored"),
         ];

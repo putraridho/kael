@@ -12,7 +12,7 @@ use kael_approval::domain::mode::Mode;
 use kael_backend::Todo;
 use kael_orchestration::interface::mcp::daemon::PartyHello;
 use kael_orchestration::interface::mcp::proxy::connect_party;
-use kael_turn::domain::party_event::{BoardSchedule, BoardTask, Numbered, PartyCommand, PartyEvent, PartyLine};
+use kael_turn::domain::party_event::{BoardSchedule, BoardTask, Numbered, PartyCommand, PartyEvent, PartyLine, EVERYTHING_KEY};
 use kael_turn::infrastructure::party_wire::{parse_line, write_command};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Interval, MissedTickBehavior};
@@ -142,6 +142,8 @@ pub struct Drawer {
     /// Mode changes asked for and not yet answered: command, task (empty: new tasks), mode.
     pub(super) pending_modes: Vec<(String, String, Mode)>,
     pub(super) input: Editor,
+    /// Highlighted item in the `/` slash-command menu.
+    pub(super) slash_selected: usize,
     /// What was being written to each task when another one was opened.
     drafts: HashMap<String, String>,
     pub(super) new_task: Editor,
@@ -211,6 +213,7 @@ impl Drawer {
             board_mode: Mode::default().name().into(),
             pending_modes: Vec::new(),
             input: Editor::default(),
+            slash_selected: 0,
             drafts: HashMap::new(),
             new_task: Editor::default(),
             writing_new: false,
@@ -245,7 +248,7 @@ impl Drawer {
             let from = out.len();
             out.extend(self.board.iter().filter(|t| t.group == group));
             if group == "important" {
-                out[from..].sort_by_key(|t| party_board::urgency(&t.status));
+                out[from..].sort_by_key(|t| (t.task != EVERYTHING_KEY, party_board::urgency(&t.status)));
             }
         }
         out.extend(self.board.iter().filter(|t| !matches!(t.group.as_str(), "important" | "suggested" | "resolved")));
@@ -368,10 +371,21 @@ impl Drawer {
 
     pub fn toggle_screen(&mut self) -> Screen {
         self.screen = match self.screen {
-            Screen::Chat => Screen::Board,
+            Screen::Chat => {
+                self.select_current_task();
+                Screen::Board
+            }
             Screen::Board => Screen::Chat,
         };
         self.screen
+    }
+
+    /// Selects the currently open chat on the board when switching from Chat to Board.
+    pub(super) fn select_current_task(&mut self) {
+        let Some(cur) = self.current_task.as_deref() else { return };
+        if let Some(at) = self.visible_tasks().iter().position(|t| t.task == cur) {
+            self.selected = at;
+        }
     }
 
     pub fn find_task<'a>(&'a self, key_or_index: &str) -> Option<&'a BoardTask> {
@@ -383,7 +397,9 @@ impl Drawer {
                 }
             }
         }
-        ordered.into_iter().find(|t| t.task == key_or_index)
+        ordered
+            .into_iter()
+            .find(|t| t.task == key_or_index || (key_or_index.eq_ignore_ascii_case(EVERYTHING_KEY) && t.task == EVERYTHING_KEY))
     }
 
     pub fn resolve_or_reopen_command(&self, id: String, target: Option<&str>) -> Option<PartyCommand> {
@@ -1109,8 +1125,8 @@ fn open_browser(url: &str) {
         .spawn();
 }
 
-/// `mode`: the name of the one given with `--mode`, or empty.
-pub async fn party_web_command(dir: &Path, mode: &str) -> i32 {
+/// `explicit_mode`: the mode given with `--mode`, or `None`. `default_mode`: mode for new tasks.
+pub async fn party_web_command(dir: &Path, explicit_mode: Option<&str>, default_mode: &str) -> i32 {
     let Some(state) = kael_shared::infrastructure::jsonl_log::state_dir() else {
         eprintln!("kael party: no state folder (HOME is not set)");
         return 1;
@@ -1120,7 +1136,12 @@ pub async fn party_web_command(dir: &Path, mode: &str) -> i32 {
         return 1;
     };
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let hello = PartyHello { after: 0, mode: mode.to_string(), epoch: String::new() };
+    let hello = PartyHello {
+        after: 0,
+        mode: explicit_mode.unwrap_or_default().to_string(),
+        default_mode: default_mode.to_string(),
+        epoch: String::new(),
+    };
     let Some((read, write)) = connect_party(&state, &dir, None, hello, &bin).await else {
         eprintln!("kael party: the daemon cannot be reached");
         return 1;
@@ -1171,8 +1192,9 @@ enum Ended {
     Lost,
 }
 
-/// `mode`: the name of the one given with `--mode`, or saved default.
-pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
+/// `explicit_mode`: `--mode` if given on CLI (overrides opened tasks); `default_mode`: saved
+/// default for new tasks only.
+pub async fn party_command(dir: &Path, explicit_mode: Option<&str>, default_mode: &str, style: Style) -> i32 {
     if kael_backend::is_in_a_turn() {
         eprintln!("kael party: {}", crate::repl::session::IN_A_TURN);
         return 1;
@@ -1194,7 +1216,7 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
     let mut drawer = Drawer::new(style);
     drawer.home_dir = dir.display().to_string();
     drawer.state_dir = Some(state.clone());
-    drawer.board_mode = mode.to_string();
+    drawer.board_mode = default_mode.to_string();
     if shown.on {
         drawer.motion = Motion::for_style(style);
         drawer.screen = Screen::Board;
@@ -1202,11 +1224,17 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
         shown.draw(&mut drawer);
     }
     let (mut next_id, mut tries) = (0u64, 0);
+    let mut first_connect = true;
     loop {
         let task = drawer.current_task.clone();
         let board_mode = drawer.board_mode.clone();
-        let asked = if task.is_some() { drawer.task_mode.clone() } else { board_mode.clone() };
-        let hello = PartyHello { after: drawer.last, mode: asked.clone(), epoch: drawer.epoch.clone() };
+        let send_explicit = first_connect && task.is_none() && explicit_mode == Some(board_mode.as_str());
+        let hello = PartyHello {
+            after: drawer.last,
+            mode: if send_explicit { explicit_mode.unwrap_or_default().to_string() } else { String::new() },
+            default_mode: board_mode.clone(),
+            epoch: drawer.epoch.clone(),
+        };
         let joined = tokio::select! {
             joined = connect_party(&state, &dir, task.clone(), hello, &bin) => joined,
             () = left(&mut tty) => return 0,
@@ -1226,13 +1254,10 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
             }
             continue;
         };
+        first_connect = false;
         tries = 0;
         drawer.notice = None;
         drawer.pending_modes.clear();
-        if task.is_some() && asked != board_mode {
-            let keep = PartyCommand::SetMode { id: "mode".into(), task: String::new(), mode: board_mode };
-            let _ = write.write_all(format!("{}\n", write_command(&keep)).as_bytes()).await;
-        }
         match attend(&mut drawer, &mut shown, read, &mut write, &mut tty, &mut piped, &mut next_id).await {
             Ended::Left => {
                 drop(full.take());
@@ -1383,10 +1408,14 @@ where
                             if drawer.screen == Screen::Chat {
                                 let (w, h) = shown.last_size;
                                 match party_chat::sidebar_hit_at(drawer, w, h, cell.0, cell.1) {
-                                    Some(party_chat::SidebarHit::Agent(ord_idx)) => {
+                                    Some(party_chat::SidebarHit::Agent(agent_id)) => {
                                         drawer.selection = None;
-                                        drawer.selected_agent = ord_idx.min(drawer.task_sub_agents.len().saturating_sub(1));
-                                        drawer.show_agents = true;
+                                        let ordered = drawer.ordered_agents();
+                                        drawer.selected_agent = ordered
+                                            .iter()
+                                            .position(|&idx| drawer.task_sub_agents[idx].id == agent_id)
+                                            .unwrap_or(0);
+                                        drawer.show_agents = !drawer.task_sub_agents.is_empty();
                                         None
                                     }
                                     Some(party_chat::SidebarHit::AllAgents) => {
@@ -1406,7 +1435,9 @@ where
                                             }
                                             drawer.screen = Screen::Board;
                                             return_none_cmd()
-                                        } else if drawer.current_task.as_deref() != Some(key.as_str()) {
+                                        } else if drawer.current_task.as_deref() != Some(key.as_str())
+                                            || drawer.board.iter().any(|t| t.task == key && t.group == "resolved")
+                                        {
                                             drawer.leave_for_chat();
                                             let id = format!("c{}", *next_id);
                                             *next_id += 1;
@@ -1431,7 +1462,8 @@ where
                                     } else if drawer.selected == idx {
                                         let clicked = drawer.visible_tasks().get(idx).map(|t| (t.task.clone(), t.group == "suggested"));
                                         if let Some((key, false)) = clicked {
-                                            if drawer.current_task.as_deref() == Some(key.as_str()) {
+                                            let resolved = drawer.board.iter().any(|t| t.task == key && t.group == "resolved");
+                                            if drawer.current_task.as_deref() == Some(key.as_str()) && !resolved {
                                                 drawer.screen = Screen::Chat;
                                                 return_none_cmd()
                                             } else {
@@ -1464,9 +1496,9 @@ where
                             if let Some(sel) = drawer.selection.take().filter(|s| !s.is_click()) {
                                 let text = screen_selection::selected_text(&shown.last_rows, &sel);
                                 if !text.trim().is_empty() {
-                                    let lines = text.lines().count().max(1);
+                                    let chars = text.chars().count();
                                     let stderr_tty = std::io::stderr().is_terminal() && drawer.style.enabled;
-                                    let copied = crate::app::host::clipboard::copy_to_clipboard(&text, stderr_tty).map(|by| (by, lines));
+                                    let copied = crate::app::host::clipboard::copy_to_clipboard(&text, stderr_tty).map(|by| (by, chars));
                                     let ok = copied.is_ok();
                                     let msg = screen_selection::copy_notice(copied);
                                     drawer.tell(if ok { Role::Added } else { Role::Alert }, &msg);
@@ -1548,9 +1580,9 @@ fn copy_last_answer(drawer: &mut Drawer) {
         drawer.tell(Role::Secondary, "Nothing to copy yet.");
         return;
     };
-    let lines = text.lines().count().max(1);
+    let chars = text.chars().count();
     let stderr_tty = std::io::stderr().is_terminal() && drawer.style.enabled;
-    let copied = crate::app::host::clipboard::copy_to_clipboard(&text, stderr_tty).map(|by| (by, lines));
+    let copied = crate::app::host::clipboard::copy_to_clipboard(&text, stderr_tty).map(|by| (by, chars));
     let ok = copied.is_ok();
     let msg = screen_selection::copy_notice(copied);
     drawer.tell(if ok { Role::Added } else { Role::Alert }, &msg);

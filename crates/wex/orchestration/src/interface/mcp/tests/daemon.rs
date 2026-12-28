@@ -447,7 +447,7 @@ async fn start_with_door(state: &Path, idle: IdleRule, door: Option<Arc<dyn daem
 }
 
 async fn party_first_line(state: &Path, task: Option<&str>) -> Option<Value> {
-    let party = daemon::PartyHello { after: 7, mode: "auto".into(), epoch: String::new() };
+    let party = daemon::PartyHello { after: 7, mode: "auto".into(), ..Default::default() };
     let never_start = std::path::Path::new("/nonexistent/delegate_mcp");
     let (mut read, _write) = proxy::connect_party_as(state, "", Path::new("/repo"), task.map(String::from), party, never_start).await?;
     let mut line = String::new();
@@ -496,7 +496,7 @@ async fn a_party_terminal_with_different_env_is_admitted_while_a_planner_is_refu
         (address.token.as_str(), VERSION, None, false, Some("other settings or keys")),
         ("guess", VERSION, Some(daemon::PartyHello::default()), false, Some("wrong token")),
         (address.token.as_str(), "0.0.1", Some(daemon::PartyHello::default()), false, Some("not 0.0.1")),
-        (address.token.as_str(), VERSION, Some(daemon::PartyHello { after: 3, mode: "auto".into(), epoch: String::new() }), true, None),
+        (address.token.as_str(), VERSION, Some(daemon::PartyHello { after: 3, mode: "auto".into(), ..Default::default() }), true, None),
     ] {
         let stream = tokio::net::TcpStream::connect(("127.0.0.1", address.port)).await.unwrap();
         let (read, mut write) = stream.into_split();
@@ -523,7 +523,7 @@ async fn party_terminals_with_different_envs_reach_the_same_daemon() {
 
     let never_start = Path::new("/nonexistent/delegate_mcp");
     for (env, task, after) in [("env-one", "t1", 1), ("env-two", "t2", 2)] {
-        let party = daemon::PartyHello { after, mode: "auto".into(), epoch: String::new() };
+        let party = daemon::PartyHello { after, mode: "auto".into(), ..Default::default() };
         let (mut read, _write) = proxy::connect_party_as(&state, env, Path::new("/repo"), Some(task.into()), party, never_start).await.expect("reaches the shared daemon");
         let mut line = String::new();
         tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
@@ -543,7 +543,7 @@ async fn two_existing_daemons_route_all_party_terminals_to_one_shared_board() {
     let never_start = Path::new("/nonexistent/delegate_mcp");
     let mut tags = Vec::new();
     for env in ["env-b", "env-a", "env-c"] {
-        let party = daemon::PartyHello { after: 0, mode: "auto".into(), epoch: String::new() };
+        let party = daemon::PartyHello { after: 0, mode: "auto".into(), ..Default::default() };
         let (mut read, _write) = proxy::connect_party_as(&state, env, Path::new("/repo"), Some("t1".into()), party, never_start).await.expect("connects");
         let mut line = String::new();
         tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
@@ -564,7 +564,7 @@ async fn active_party_daemon_stays_pinned_when_another_env_daemon_starts_later()
         let state = state.clone();
         let env = env.to_string();
         async move {
-            let party = daemon::PartyHello { after: 0, mode: "auto".into(), epoch: String::new() };
+            let party = daemon::PartyHello { after: 0, mode: "auto".into(), ..Default::default() };
             let (mut read, _write) = proxy::connect_party_as(&state, &env, Path::new("/repo"), Some("t1".into()), party, never_start).await.expect("connects");
             let mut line = String::new();
             tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
@@ -618,7 +618,7 @@ async fn a_silent_stale_port_is_skipped_and_does_not_block_reaching_a_live_party
     let (_d, _m) = start_with_door_as(&state, "zzz-real", rule(never), Some(door)).await;
 
     let never_start = Path::new("/nonexistent/delegate_mcp");
-    let party = daemon::PartyHello { after: 0, mode: "auto".into(), epoch: String::new() };
+    let party = daemon::PartyHello { after: 0, mode: "auto".into(), ..Default::default() };
     let (mut read, _write) = proxy::connect_party_as(&state, "any", Path::new("/repo"), Some("t1".into()), party, never_start).await.expect("reaches real daemon past silent stale port");
     let mut line = String::new();
     tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
@@ -658,4 +658,59 @@ async fn hung_close_watchers_times_out_and_lets_daemon_exit() {
     assert!(started.elapsed() >= Duration::from_secs(1), "waited up to the 1s close timeout");
     assert_eq!(*door.closed.lock().unwrap(), vec!["idle"]);
     assert!(!door.watcher_closed.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn wants_party_planner_and_party_read_only_reach_owning_daemon_across_env_changes() {
+    struct OwnedDoor {
+        owned: String,
+    }
+    impl daemon::PartyDoor for OwnedDoor {
+        fn serve(&self, _dir: PathBuf, _task: Option<String>, _hello: daemon::PartyHello, _read: daemon::PartyRead, _write: daemon::PartyWrite) -> crate::application::ports::BoxFut<'static, ()> {
+            Box::pin(async {})
+        }
+        fn busy(&self) -> usize {
+            0
+        }
+        fn control(&self, conversation: &str, _dir: &Path) -> Option<Arc<dyn crate::application::ports::PartyControl>> {
+            (conversation == self.owned).then(|| Arc::new(super::FakeParty::default()) as Arc<dyn crate::application::ports::PartyControl>)
+        }
+    }
+
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-wants");
+    let (_non_party, _m0) = start_with_door_as(&state, "aaa-non-party-env", rule(never), None).await;
+    let door = Arc::new(OwnedDoor { owned: "party-live".into() });
+    let (_d, _m) = start_with_door_as(&state, "daemon-env", rule(never), Some(door)).await;
+
+    let planner_matching_non_party_env = Hello { env: "aaa-non-party-env".into(), wants_party: true, ..hello(Some("party-live")) };
+    let linked = proxy::reach_party_control(&state, &planner_matching_non_party_env).await.expect("owned party planner skips non-party daemon with matching env and reaches party daemon");
+    let (mut to_d, input) = tokio::io::duplex(1 << 16);
+    let (output, from_d) = tokio::io::duplex(1 << 16);
+    let pipe = tokio::spawn(proxy::pipe(linked, BufReader::new(input), output));
+    to_d.write_all(format!("{}\n", rpc(1, "tools/list", json!({}))).as_bytes()).await.unwrap();
+    drop(to_d);
+    pipe.await.unwrap().unwrap();
+    let mut lines = BufReader::new(from_d).lines();
+    let first: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    let names: Vec<&str> = first["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"delegate") && names.contains(&"party_start"), "planner gets both delegate and party tools: {names:?}");
+
+    let planner_foreign = Hello { env: "stripped-codex-env".into(), wants_party: true, ..hello(Some("not-owned")) };
+    assert!(proxy::reach_party_control(&state, &planner_foreign).await.is_none(), "non-owned conversation with different env must be refused");
+
+    let worker_party = Hello { env: "daemon-env".into(), wants_party: true, worker: Some("w1".into()), ..hello(Some("party-live")) };
+    assert!(proxy::reach_party_control(&state, &worker_party).await.is_none(), "worker cannot combine with wants_party");
+
+    let ro = Hello { env: "other-env".into(), party_read_only: true, ..hello(Some("party-live")) };
+    let linked_ro = proxy::reach_party_control(&state, &ro).await.expect("party_read_only admitted for owned chat");
+    let (mut to_ro, in_ro) = tokio::io::duplex(1 << 16);
+    let (out_ro, from_ro) = tokio::io::duplex(1 << 16);
+    let pipe_ro = tokio::spawn(proxy::pipe(linked_ro, BufReader::new(in_ro), out_ro));
+    to_ro.write_all(format!("{}\n", rpc(2, "tools/list", json!({}))).as_bytes()).await.unwrap();
+    drop(to_ro);
+    pipe_ro.await.unwrap().unwrap();
+    let mut lines_ro = BufReader::new(from_ro).lines();
+    let first_ro: Value = serde_json::from_str(&lines_ro.next_line().await.unwrap().unwrap()).unwrap();
+    let ro_names: Vec<&str> = first_ro["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(ro_names, ["party_list", "party_read", "party_wait"]);
 }

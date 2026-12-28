@@ -162,6 +162,13 @@ fn attached_mcp_config_is_passed_and_its_tools_allowed() {
     let a = args(&b.command(&TurnRequest { mode: kael_approval::domain::mode::Mode::Auto, ..req(None) }));
     assert_eq!(a[a.iter().position(|x| x == "--allowedTools").unwrap() + 1], "Bash(cargo *) mcp__kael");
     assert!(!args(&backend().command(&req(None))).iter().any(|x| x.contains("mcp")));
+
+    let mut ro = backend();
+    let mut party_ro = attachment();
+    party_ro.args.push("--party-read-only".into());
+    ro.attach_mcp(&party_ro);
+    let plan_args = args(&ro.command(&TurnRequest { mode: kael_approval::domain::mode::Mode::Plan, ..req(None) }));
+    assert!(plan_args.iter().any(|x| x == "--mcp-config"), "read-only party MCP must mount in Plan mode: {plan_args:?}");
 }
 
 #[test]

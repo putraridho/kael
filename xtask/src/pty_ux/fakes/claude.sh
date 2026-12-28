@@ -185,6 +185,18 @@ case "$last" in
     case "$last" in *lingeron*) sleep 20 ;; esac
     answer="FAKE HANDED OUT"
     ;;
+  *party_orchestrate*)
+    bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" party-orchestrate
+    answer="PARTY ORCHESTRATED OK"
+    ;;
+  *party_plan_check*)
+    bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" party-plan-check
+    answer="PARTY PLAN CHECKED"
+    ;;
+  *party_steer_stop*)
+    bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" party-steer-stop
+    answer="PARTY STEER STOP OK"
+    ;;
   *elicitation*)
     emit '{"type":"control_request","request_id":"elicit-1","request":{"subtype":"elicitation","mcp_server_name":"lunagraph","message":"Run pnpm install?","requested_schema":{"type":"object","properties":{"approve":{"type":"boolean","title":"Approve","description":"Let the agent do this.","default":false}},"required":["approve"]}}}'
     case "$last" in

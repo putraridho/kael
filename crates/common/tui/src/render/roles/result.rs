@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::tool::{is_delegate, plural, step_body, step_line, step_verb, tool_name, under_detail};
+use super::tool::{display_tool, is_delegate, parse_tool_call, plural, step_body, step_line, step_verb, under_detail};
 use crate::render::width::clean;
 use crate::render::changes::relativize_paths;
 use crate::render::look::Look;
@@ -72,14 +72,13 @@ pub fn tool_failure_rows(summary: &str, ok: bool, text: &str, project: &Path, st
 }
 
 pub(crate) fn tool_failure_rows_in(summary: &str, ok: bool, text: &str, project: &Path, lk: &Look, width: usize) -> Vec<String> {
-    let tool = tool_name(summary);
     let body = relativize_paths(&one_line(summary), project);
-    let (verb, detail) = body.split_once(' ').unwrap_or((&body, ""));
-    let mut rows = vec![step_line(&lk.alert("✗"), &step_body(&step_verb(verb), detail, lk), width)];
-    if let Some(said) = result_said(tool, ok, text, lk) {
+    let parsed = parse_tool_call(&body);
+    let mut rows = vec![step_line(&lk.alert("✗"), &step_body(&step_verb(&parsed.tool), &parsed.detail, lk), width)];
+    if let Some(said) = result_said(&parsed.tool, ok, text, lk) {
         rows.push(under_detail(&said.text, width));
     }
-    rows.extend(tool_output_fold_in(tool, ok, text, lk, width).into_iter().flat_map(|f| f.lines().map(str::to_string).collect::<Vec<_>>()));
+    rows.extend(tool_output_fold_in(&parsed.tool, ok, text, lk, width).into_iter().flat_map(|f| f.lines().map(str::to_string).collect::<Vec<_>>()));
     rows
 }
 
@@ -92,21 +91,21 @@ pub(super) struct Said {
 /// What a result row says. `None` when an edit's own diff says it.
 pub(super) fn result_said(tool: &str, ok: bool, text: &str, lk: &Look) -> Option<Said> {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let tool_lc = tool.to_ascii_lowercase();
+    let tool_lc = display_tool(tool).to_ascii_lowercase();
     let failed = !ok;
     let more = |n: usize| if n > 1 { format!("  (+{} lines)", n - 1) } else { String::new() };
-    let words = if is_delegate(&tool_lc) {
+    let words = if is_delegate(tool) {
         return Some(Said { text: worker_result(ok, text, lk), failed: !ok });
     } else if !ok {
         one_line(lines.first().map_or("failed", |l| l.trim()))
     } else {
         match tool_lc.as_str() {
-            "edit" | "multiedit" | "write" | "notebookedit" | "todowrite" => return None,
-            "read" => plural(lines.len(), "line", "lines"),
-            "grep" => if lines.is_empty() { "no matches".to_string() } else { plural(lines.len(), "match", "matches") },
-            "glob" | "ls" => if lines.is_empty() { "nothing found".to_string() } else { plural(lines.len(), "path", "paths") },
+            "edit" | "multiedit" | "write" | "notebookedit" | "todowrite" | "edit_file" | "write_file" | "write_to_file" | "replace_file_content" | "multi_replace_file_content" | "apply_patch" | "replace" => return None,
+            "read" | "read_file" | "view" | "view_file" | "read_many_files" => plural(lines.len(), "line", "lines"),
+            "grep" | "grep_search" | "search" | "search_file_content" => if lines.is_empty() { "no matches".to_string() } else { plural(lines.len(), "match", "matches") },
+            "glob" | "ls" | "list" | "list_directory" | "list_dir" | "find" | "find_by_name" => if lines.is_empty() { "nothing found".to_string() } else { plural(lines.len(), "path", "paths") },
             _ if lines.is_empty() => "done, no output".to_string(),
-            "bash" | "shell" => format!("{}{}", one_line(lines.last().map_or("", |l| l.trim())), more(lines.len())),
+            "bash" | "shell" | "exec" | "run_shell_command" | "run_command" | "exec_command" => format!("{}{}", one_line(lines.last().map_or("", |l| l.trim())), more(lines.len())),
             _ => format!("{}{}", one_line(lines.first().map_or("", |l| l.trim())), more(lines.len())),
         }
     };

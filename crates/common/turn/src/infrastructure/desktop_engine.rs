@@ -17,7 +17,7 @@ use kael_orchestration::domain::orchestration_gate::{self, Setup};
 use kael_orchestration::infrastructure::worker_check::ProjectChecks;
 use kael_providers::application::provider_registry::{ProbeCache, Runtime};
 use kael_providers::domain::availability::State as ProviderState;
-use kael_providers::infrastructure::backend_factory::run_backends;
+use kael_providers::infrastructure::backend_factory::run_backends_with_questions;
 use kael_providers::infrastructure::probe_cache as probecache;
 use kael_providers::infrastructure::probe_facts::SystemProbes;
 use kael_routing::domain::decide::Pin;
@@ -94,9 +94,15 @@ pub async fn build_desktop_engine(
     .map(|s| s.with_gate(kael_orchestration::infrastructure::gate_settings::from_env()));
     let downgrade_after = envfile::lookup_f64("DOWNGRADE_AFTER", 2.0).max(0.0) as u32;
 
+    let mode = match crate::application::team_rules::Team::load_cap(&dir) {
+        Ok(cap) => kael_approval::domain::profile::Profile::of_mode(mode).capped_by(cap).mode(),
+        Err(_) => kael_approval::domain::profile::Profile::of_mode(mode)
+            .capped_by(Some(kael_approval::domain::profile::Profile::Locked))
+            .mode(),
+    };
     let mut engine = Engine::new(runtime, router, dir, engine_adapters::real())
         .with_working_tree(Arc::new(GitWorkingTree))
-        .with_backend_factory(Box::new(run_backends(true)))
+        .with_backend_factory(Box::new(run_backends_with_questions(true, true)))
         .with_streaming()
         .with_enabled(routing_enabled)
         .with_mode(mode)

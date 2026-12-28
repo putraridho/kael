@@ -328,6 +328,25 @@ impl Setup {
         }
         Some(attached)
     }
+
+    /// Attachment exposing only the `party_*` cross-chat orchestration tools for a `kael party`
+    /// turn whose normal delegation gate did not open (or read-only inspection in Plan mode).
+    pub fn party_attachment(&self, project: &Path, conversation: &str, pid: u32, read_only: bool) -> Option<McpAttachment> {
+        let bin = self.bin.as_ref()?;
+        if conversation.is_empty() {
+            return None;
+        }
+        let config_name = format!("mcp-delegate-{pid}-party-{}.json", super::leave::conversation_file_name(conversation));
+        let flag = if read_only { PARTY_READ_ONLY_FLAG } else { PARTY_ONLY_FLAG };
+        let args = vec![
+            "--dir".into(),
+            project.to_string_lossy().into_owned(),
+            "--conversation".into(),
+            conversation.to_string(),
+            flag.into(),
+        ];
+        Some(McpAttachment { name: MCP_NAME.to_string(), command: bin.to_path_buf(), args, config_path: self.config_dir.join(config_name), quiet: None })
+    }
 }
 
 /// Whether the planner `attached` serves is called back when its workers have ended.
@@ -335,7 +354,32 @@ pub fn calls_back(attached: &McpAttachment) -> bool {
     attached.args.iter().any(|a| a == CALL_BACK_FLAG)
 }
 
+/// Marks a planner attachment as originating from a `kael party` turn so its MCP proxy reaches
+/// the shared party daemon even when a provider CLI strips or overrides environment variables.
+pub fn with_party(mut attached: McpAttachment) -> McpAttachment {
+    if !attached.args.iter().any(|a| a == PARTY_FLAG) {
+        attached.args.push(PARTY_FLAG.into());
+    }
+    attached
+}
+
 const CALL_BACK_FLAG: &str = "--call-back";
+const PARTY_FLAG: &str = "--party";
+const PARTY_ONLY_FLAG: &str = "--party-only";
+const PARTY_READ_ONLY_FLAG: &str = "--party-read-only";
+
+/// Appended to a `kael party` turn's prompt when cross-chat `party_*` tools are attached,
+/// so one chat can act as a coordinator and run, read, steer, and wait on the other chats.
+pub const PARTY_ORCHESTRATE_NOTE: &str = "(kael party: You have cross-chat tools on the `kael` MCP server: \
+`party_list`, `party_read`, `party_start`, `party_send`, `party_wait`, `party_stop`, and `party_resolve`. \
+When the user asks you to check, start, run, steer, or coordinate other chats/tasks, use these tools directly. \
+Tasks you start run in parallel on the party board and inherit your permission mode (clamped to ask in another folder); \
+you can only steer chats whose permission mode is no higher than yours, and only the user can answer permission prompts.)";
+
+/// Plan-mode variant of [`PARTY_ORCHESTRATE_NOTE`]: read-only inspection across party chats.
+pub const PARTY_PLAN_NOTE: &str = "(kael party: You are in Plan mode. You can inspect other chats read-only with \
+`party_list`, `party_read`, and `party_wait` on the `kael` MCP server. \
+Starting, steering, stopping, or resolving other chats changes state and requires leaving Plan mode first.)";
 
 /// Put with the prompt of a planner that is called back: it overrules what every model is told
 /// about waiting for commands and never promising to come back

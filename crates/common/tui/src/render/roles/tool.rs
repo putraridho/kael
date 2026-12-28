@@ -14,7 +14,7 @@ use crate::render::width::{clamp_width, display_width, truncate_to_width};
 pub fn display_tool(name: &str) -> String {
     let unadorned = name.strip_prefix("mcp__").unwrap_or(name);
     let (server, tool) = unadorned.split_once("__").unwrap_or(("", unadorned));
-    if server == "kael" || server == "jev" || tool == "delegate" {
+    if server == "kael" || server == "jev" || tool == "delegate" || (server.is_empty() && tool.starts_with("party_")) {
         let mut c = tool.chars();
         return c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default().replace('_', " ");
     }
@@ -86,9 +86,21 @@ pub(crate) fn under_detail(text: &str, width: usize) -> String {
     truncate_to_width(&format!("{}{text}", " ".repeat(DETAIL_COLUMN)), clamp_width(width))
 }
 
-/// A tool's verb as a step names it: lower case (`Read` → `read`, `github·create_issue`).
+/// A tool's verb as a step names it: lower case (`Read` → `read`, `read_file` → `read`,
+/// `github·create_issue`).
 pub(crate) fn step_verb(tool: &str) -> String {
-    display_tool(tool).to_lowercase()
+    match display_tool(tool).to_ascii_lowercase().as_str() {
+        "read_file" | "view" | "view_file" | "read_many_files" => "read".to_string(),
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" | "apply_patch" | "replace" => "edit".to_string(),
+        "write_file" | "write_to_file" => "write".to_string(),
+        "exec" | "run_shell_command" | "run_command" | "exec_command" => "run".to_string(),
+        "list" | "list_directory" | "list_dir" => "ls".to_string(),
+        "search_file_content" | "grep_search" => "grep".to_string(),
+        "find_by_name" => "find".to_string(),
+        "web_fetch" => "fetch".to_string(),
+        "web_search" | "google_web_search" | "search_web" => "search".to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// One tool call as a step: `       → read   src/importer.rs` under an empty gutter, a faint
@@ -99,14 +111,56 @@ pub fn tool_row(summary: &str, project: &Path, style: Style, width: usize) -> St
     tool_row_in(summary, project, &Look::new(style), width)
 }
 
+/// A parsed tool call summary: canonical tool name (`call_mcp_tool linear list_issues` →
+/// `mcp__linear__list_issues`, `call_mcp_tool kael delegate ...` → `delegate`) and its
+/// trimmed detail argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedTool {
+    pub tool: String,
+    pub detail: String,
+}
+
+/// Parse a raw tool summary after sanitising control chars/newlines to one line.
+pub fn parse_tool_call(summary: &str) -> ParsedTool {
+    let body = one_line(summary);
+    let body = body.trim();
+    let (verb, rest) = body.split_once(char::is_whitespace).map_or((body, ""), |(v, r)| (v, r.trim_start()));
+    if verb.eq_ignore_ascii_case("call_mcp_tool") && !rest.is_empty() {
+        if let Some((server, after_server)) = rest.split_once(char::is_whitespace) {
+            let after_server = after_server.trim_start();
+            let (inner_tool, args) = after_server.split_once(char::is_whitespace).map_or((after_server, ""), |(t, a)| (t, a.trim_start()));
+            if !server.is_empty() && !inner_tool.is_empty() {
+                let inner_lc = inner_tool.to_ascii_lowercase();
+                if (server.eq_ignore_ascii_case("kael") || server.eq_ignore_ascii_case("jev"))
+                    && (inner_lc == "delegate" || inner_lc.starts_with("party_"))
+                {
+                    return ParsedTool { tool: inner_tool.to_string(), detail: args.to_string() };
+                }
+                return ParsedTool { tool: format!("mcp__{server}__{inner_tool}"), detail: args.to_string() };
+            }
+        }
+    }
+    ParsedTool { tool: verb.to_string(), detail: rest.to_string() }
+}
+
+/// Whether `summary` is a worker delegation call, including `call_mcp_tool kael delegate ...`.
+pub fn is_delegate_call(summary: &str) -> bool {
+    is_delegate(&parse_tool_call(summary).tool)
+}
+
+/// Canonical tool name of a summary (unwrapping `call_mcp_tool <server> <tool>`).
+pub fn canonical_tool_name(summary: &str) -> String {
+    parse_tool_call(summary).tool
+}
+
 pub(crate) fn tool_row_in(summary: &str, project: &Path, lk: &Look, width: usize) -> String {
     let body = relativize_paths(&one_line(summary), project);
-    let (verb, detail) = body.split_once(' ').unwrap_or((&body, ""));
-    if is_delegate(verb) {
-        let brief = if detail.is_empty() { "delegate" } else { detail };
+    let parsed = parse_tool_call(&body);
+    if is_delegate(&parsed.tool) {
+        let brief = if parsed.detail.is_empty() { "delegate" } else { &parsed.detail };
         return step_line(&lk.ink("⇉"), &lk.ink(brief), width);
     }
-    step_line(&lk.faint("→"), &step_body(&step_verb(verb), detail, lk), width)
+    step_line(&lk.faint("→"), &step_body(&step_verb(&parsed.tool), &parsed.detail, lk), width)
 }
 
 /// The tool's name: the first word of its summary (`Bash cargo test` → `Bash`).

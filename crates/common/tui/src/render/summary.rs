@@ -27,6 +27,9 @@ pub struct SummaryFacts {
     /// The model's thoughts this turn that the chat left out (`/thinking` is off);
     /// 0 when there were none or they were shown in full.
     pub thoughts: usize,
+    /// Tool calls folded in minimal mode (`/tools` is minimal); 0 when none were folded
+    /// or `/tools detail` is active.
+    pub folded_tools: usize,
 }
 
 /// The turn's mark: `✓` answered in added (done); `✗` failed and `■` stopped in alert. The
@@ -123,6 +126,9 @@ fn turn_closing_in(f: &SummaryFacts, lk: &Look) -> String {
     }
     if f.thoughts > 0 {
         parts.push(lk.faint(&format!("{} hidden by /thinking off", plural(f.thoughts, "thought", "thoughts"))));
+    }
+    if f.folded_tools > 0 {
+        parts.push(lk.faint(&format!("{} folded (/tools show)", plural(f.folded_tools, "tool call", "tool calls"))));
     }
     format!("{}{}", " ".repeat(GUTTER), parts.join(&lk.faint(" · ")))
 }

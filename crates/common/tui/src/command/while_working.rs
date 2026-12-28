@@ -67,6 +67,7 @@ pub fn leaves_a_mark(cmd: &Command) -> bool {
         | Command::Grilling(Some(_))
         | Command::Verify(Some(_))
         | Command::SetThinking(_)
+        | Command::SetTools(_)
         | Command::Effort(Some(_))
         | Command::Persistent(Some(_))
         | Command::SetMode(_)
@@ -113,11 +114,11 @@ mod tests {
         for line in ["/status", "/usage", "/model", "/effort", "/mode", "/settings", "/doctor", "/sessions", "/diff", "/diff --all", "/diff --review", "/undo", "/rewind 2", "/resume 2", "/fork", "/fork 2", "/export", "/providers refresh", "/resume", "/rewind", "/skipped", "/skipped 2", "/skipped clear", "/edit", "/init edit", "/memory", "/mcp", "/update"] {
             assert_eq!(typed(line), WhileWorking::Now, "{line}");
         }
-        for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/provider off", "/failover paid-fallback off", "/rename parser fix", "/permissions allow Bash(ls:*)", "/providers codex off", "/project map", "/hooks trust"] {
+        for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/tools detail", "/provider off", "/failover paid-fallback off", "/rename parser fix", "/permissions allow Bash(ls:*)", "/providers codex off", "/project map", "/hooks trust"] {
             assert_eq!(typed(line), WhileWorking::Now, "{line}");
             assert!(leaves_a_mark(&parse(line)), "{line}");
         }
-        for line in ["/doctor", "/model", "/effort", "/diff", "/providers refresh", "/project check test"] {
+        for line in ["/doctor", "/model", "/effort", "/tools", "/tools show", "/diff", "/providers refresh", "/project check test"] {
             assert!(!leaves_a_mark(&parse(line)), "{line}");
         }
     }

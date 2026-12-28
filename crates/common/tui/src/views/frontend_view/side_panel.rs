@@ -177,7 +177,7 @@ fn built_in_rows(app: &App, now: Instant, height: usize, pw: usize, lk: &Look) -
     let budget = height.saturating_sub(rows.len() + below.len());
     let (name, mut block) = if !app.workers.is_empty() {
         ("team", team(app, now, budget, pw, lk))
-    } else if !app.sub_agents.is_empty() {
+    } else if app.sub_agents.iter().any(is_live_sub_agent) {
         ("agents", sub_agents_panel(app, pw, lk))
     } else {
         ("this turn", this_turn(app, now, pw, lk))
@@ -484,13 +484,18 @@ fn grill_badge(app: &App) -> Option<String> {
     app.open_tasks.as_ref().is_some_and(|o| matches!(o.grill, GrillMode::On)).then(|| "grill on".into())
 }
 
+fn is_live_sub_agent(c: &crate::app::screen_state::SubAgentChip) -> bool {
+    matches!(c.kind, kael_backend::SubAgentKind::Spawned | kael_backend::SubAgentKind::Running)
+}
+
 fn sub_agents_panel(app: &App, pw: usize, lk: &Look) -> Vec<String> {
-    let mut header = vec![format!("{} sub-agents", app.sub_agents.len())];
+    let live: Vec<_> = app.sub_agents.iter().filter(|c| is_live_sub_agent(c)).collect();
+    let mut header = vec![format!("{} live", live.len())];
     if let Some(grill) = grill_badge(app) {
         header.push(grill);
     }
     let mut rows = vec![section("agents", &header.join(" · "), pw, lk)];
-    for c in app.sub_agents.iter().take(WORKER_ROWS) {
+    for c in live.iter().take(WORKER_ROWS) {
         let step = kael_backend::SubAgentStep {
             agent_id: c.agent_id.clone(),
             nickname: c.nickname.clone(),
@@ -501,8 +506,8 @@ fn sub_agents_panel(app: &App, pw: usize, lk: &Look) -> Vec<String> {
         let row = crate::render::sub_agent_row(&step, lk.style, pw + 7);
         rows.push(truncate_to_width(row.trim_start(), pw));
     }
-    if app.sub_agents.len() > WORKER_ROWS {
-        rows.push(lk.faint(&format!("  … and {} more", app.sub_agents.len() - WORKER_ROWS)));
+    if live.len() > WORKER_ROWS {
+        rows.push(lk.faint(&format!("  … and {} more", live.len() - WORKER_ROWS)));
     }
     rows
 }
@@ -933,6 +938,13 @@ mod tests {
         assert!(turn_rows[0].contains("GRILL ON"), "{turn_rows:#?}");
 
         app.sub_agents.push(SubAgentChip::from_step(&SubAgentStep {
+            agent_id: "d0".into(),
+            nickname: Some("Old Finished".into()),
+            model: None,
+            prompt: None,
+            kind: SubAgentKind::Done { message: "finished".into() },
+        }));
+        app.sub_agents.push(SubAgentChip::from_step(&SubAgentStep {
             agent_id: "d4".into(),
             nickname: Some("Griller".into()),
             model: None,
@@ -940,6 +952,11 @@ mod tests {
             kind: SubAgentKind::Running,
         }));
         let agent_rows = sub_agents_panel(&app, PANEL, &lk);
-        assert!(agent_rows[0].contains("1 SUB-AGENTS") && agent_rows[0].contains("GRILL ON"), "{agent_rows:#?}");
+        assert!(agent_rows[0].contains("1 LIVE") && agent_rows[0].contains("GRILL ON"), "{agent_rows:#?}");
+        assert!(agent_rows.iter().all(|r| !r.contains("Old Finished")), "finished sub-agents must not clog the live AGENTS panel: {agent_rows:#?}");
+
+        app.sub_agents.retain(|c| c.agent_id != "d4");
+        let built = built_in_rows(&app, Instant::now(), 24, PANEL, &lk);
+        assert!(built.iter().all(|r| !r.contains("Old Finished") && !r.contains("AGENTS")), "panel hides AGENTS once all sub-agents finish: {built:#?}");
     }
 }

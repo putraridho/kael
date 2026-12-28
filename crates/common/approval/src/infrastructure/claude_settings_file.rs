@@ -434,10 +434,13 @@ pub fn load(path: &Path) -> Result<Settings, SettingsError> {
 /// rename, so a reader (Claude Code) sees the old file or the new one, never half of it.
 fn write_private_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
     let name = path.file_name().map_or_else(|| "settings".into(), |n| n.to_string_lossy().into_owned());
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -459,6 +462,8 @@ fn write_private_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 /// what in it may have come with the project: that does not count from then on because Kael wrote to
 /// the file. Returns whether it did.
 fn update(project: &Path, edit: impl FnOnce(&mut Settings) -> bool) -> Result<bool, SettingsError> {
+    static SETTINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = local_settings_path(project);
     let mut settings = load(&path)?;
     let folder = &real(project);

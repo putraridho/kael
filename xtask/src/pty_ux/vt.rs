@@ -226,6 +226,7 @@ impl Vt {
                     }
                     _ => line.clear(),
                 }
+                self.pending_wrap = false;
             }
             "J" => {
                 let mode = nums.first().copied().unwrap_or(0);
@@ -237,6 +238,7 @@ impl Vt {
                     self.row = 0;
                     self.col = 0;
                 }
+                self.pending_wrap = false;
             }
             "C" => {
                 self.col = (self.cols - 1).min(self.col + n);
@@ -250,12 +252,28 @@ impl Vt {
                 self.col = (self.cols - 1).min(n - 1);
                 self.pending_wrap = false;
             }
-            "A" => self.row = self.row.saturating_sub(n),
+            "A" => {
+                self.row = self.row.saturating_sub(n);
+                self.pending_wrap = false;
+            }
             "B" => {
-                self.row += n;
+                const MAX_ROWS: usize = 4096;
+                self.row = self.row.saturating_add(n).min(MAX_ROWS - 1);
                 while self.rows.len() <= self.row {
                     self.rows.push(Vec::new());
                 }
+                self.pending_wrap = false;
+            }
+            "H" | "f" => {
+                const MAX_ROWS: usize = 4096;
+                let r = (nums.first().copied().filter(|&v| v > 0).unwrap_or(1) - 1).min(MAX_ROWS - 1);
+                let c = nums.get(1).copied().filter(|&v| v > 0).unwrap_or(1) - 1;
+                self.row = r;
+                while self.rows.len() <= self.row {
+                    self.rows.push(Vec::new());
+                }
+                self.col = c.min(self.cols.saturating_sub(1));
+                self.pending_wrap = false;
             }
             _ => {}
         }
@@ -484,5 +502,12 @@ mod tests {
         vt.feed(&bytes[1..]);
         vt.feed(b"\xffz");
         assert_eq!(rows(&vt), vec!["\u{25cf}\u{fffd}z"]);
+    }
+
+    #[test]
+    fn cursor_position_places_rows_and_columns() {
+        let mut vt = Vt::new(20);
+        vt.feed(b"\x1b[2J\x1b[2;1H\x1b[2Ksecond\x1b[1;1H\x1b[2Kfirst\x1b[2;4H!");
+        assert_eq!(rows(&vt), vec!["first", "sec!nd"]);
     }
 }

@@ -38,6 +38,9 @@ pub(super) async fn session(args: &Args, dir: &Path, term: &Term, console: Conso
     if let Some(on) = saved.thinking {
         console.set_show_thinking(on);
     }
+    if let Some(on) = saved.tools {
+        console.set_show_tools(on);
+    }
     let home = std::env::var("HOME").ok();
     let mut repl = timeline.time(Phase::Engine, || {
         let engine = engine_for(args, runtime, router, dir.to_path_buf(), &console, Some(saved), past).with_persistence(state_dir.clone()).with_saved_mode().with_plans(state_dir.as_deref().and_then(kael_turn::infrastructure::plan_tool::plan_tool));

@@ -67,6 +67,11 @@ fn the_working_row_says_what_is_happening_as_an_action() {
     assert_eq!(doing(Some("delegate write the tests")), "Delegating write the tests");
     assert_eq!(doing(Some("mcp__kael__delegate parser")), "Delegating parser");
     assert_eq!(doing(Some("spawn_agent search")), "Delegating search");
+    assert_eq!(doing(Some("read_file src/a.rs")), "Reading src/a.rs");
+    assert_eq!(doing(Some("edit_file src/a.rs")), "Editing src/a.rs");
+    assert_eq!(doing(Some("run_shell_command cargo test")), "Running cargo test");
+    assert_eq!(doing(Some("search_file_content TODO")), "Searching TODO");
+    assert_eq!(doing(Some("call_mcp_tool linear list_issues")), "Calling linear·list_issues");
     assert_eq!(doing(Some("stopping...")), "stopping...");
 }
 

@@ -105,6 +105,8 @@ pub(crate) struct Acp {
     /// Calls whose row was sent and whose result was not, oldest first: results go out in
     /// this order (see [`Acp::results_in_order`]).
     awaiting: std::collections::VecDeque<String>,
+    /// Background subagents spawned via `invoke_subagent` that have not yet been observed finished.
+    running_sub_agents: Vec<update::RunningSubAgent>,
     /// Thinking streamed since the last other event, sent as one block before it.
     thought: String,
     permissions: HashMap<String, Value>,
@@ -605,6 +607,7 @@ impl Acp {
         self.calls.clear();
         self.announced.clear();
         self.awaiting.clear();
+        self.running_sub_agents.clear();
         self.thought.clear();
         self.outbound.push(rpc(id, "session/prompt", json!({"sessionId":self.session, "prompt":prompt})));
     }
@@ -640,17 +643,21 @@ impl Acp {
         self.elicitations.clear();
         let stop = result["stopReason"].as_str().unwrap_or("unknown reason");
         let at_a_skip = self.stopped_at_a_skip(stop);
-        let failed = vec![Event::Failed { message: format!("{} stopped: {stop}", self.agent.label()) }];
+        let failed_event = Event::Failed { message: format!("{} stopped: {stop}", self.agent.label()) };
         if stop != "end_turn" && !at_a_skip {
-            return failed;
+            let mut out = self.drain_sub_agents(true);
+            out.push(failed_event);
+            return out;
         }
         let nothing_known = Usage { measurement: Measurement::Unavailable, context_tokens: self.usage.context_tokens, window_tokens: self.usage.window_tokens, ..Usage::default() };
         let prompt = prompt_usage::of_the_prompt(result, self.usage.context_tokens, self.usage.window_tokens).unwrap_or(nothing_known);
         let consumed = self.consumed.map_or(prompt, |before| add(before, prompt));
         self.consumed = Some(consumed);
         if self.agent == Agent::Antigravity {
-            if let Some(notice) = inline_quota_notice(&self.text) {
-                return vec![Event::Failed { message: notice.to_string() }];
+            if let Some(notice) = inline_quota_notice(&self.text).map(str::to_string) {
+                let mut out = self.drain_sub_agents(true);
+                out.push(Event::Failed { message: notice });
+                return out;
             }
         }
         let mut out: Vec<Event> = self.thought_so_far().into_iter().collect();
@@ -670,8 +677,13 @@ impl Acp {
                 return out;
             }
             if !matches!(stop, "end_turn" | "cancelled" | "refusal") {
-                return failed;
+                out.extend(self.drain_sub_agents(true));
+                out.push(failed_event);
+                return out;
             }
+        }
+        if stop != "end_turn" {
+            out.extend(self.drain_sub_agents(true));
         }
         out.extend(self.results_in_order(true));
         out.extend(said);

@@ -186,7 +186,10 @@ fn columns(text: &str, from: usize, len: usize) -> String {
     let (mut at, mut used, mut out) = (0, 0, String::new());
     for c in text.chars() {
         let w = char_width(c);
-        if at >= from && used + w <= len {
+        if at < from && at + w > from && used < len {
+            out.push(' ');
+            used += 1;
+        } else if at >= from && used + w <= len {
             out.push(c);
             used += w;
         }
@@ -274,6 +277,7 @@ const BOARD_KEYS: &[(&str, &str)] = &[
     ("i", "reply to task"),
     ("1-9", "answer question"),
     ("n", "new task"),
+    ("e", "Everything coordinator"),
     ("a", "accept a suggestion"),
     ("x x", "dismiss a suggestion"),
     ("r", "resolve or reopen"),
@@ -285,12 +289,14 @@ const BOARD_KEYS: &[(&str, &str)] = &[
 
 const TASK_KEYS: &[(&str, &str)] = &[
     ("Ctrl-B Alt-B", "board (or /board)"),
+    ("/everything", "coordinator chat"),
     ("Alt-A", "inspect sub-agents"),
     ("Alt-↑↓", "switch task"),
     ("1-9", "answer the question"),
     ("/answer", "answer in your words"),
     ("Shift-Tab", "change this task's mode"),
     ("/mode", "ask, edit, plan or auto"),
+    ("/skipped", "calls skipped in auto"),
     ("Esc", "stop the turn"),
     ("Ctrl-V", "paste text or image"),
     ("/copy", "copy last answer"),
@@ -305,14 +311,14 @@ const TASK_KEYS: &[(&str, &str)] = &[
 
 fn key_table(title: &str, keys: &[(&str, &str)], width: usize, lk: &Look) -> Vec<String> {
     let mut rows = vec![look::section(title, "", width, lk)];
-    rows.extend(keys.iter().map(|(k, does)| truncate_to_width(&format!("{} {}", lk.strong(&format!("{k:<11}")), lk.secondary(does)), width)));
+    rows.extend(keys.iter().map(|(k, does)| truncate_to_width(&format!("{} {}", lk.strong(&format!("{k:<13}")), lk.secondary(does)), width)));
     rows
 }
 
 /// The keys of both screens side by side, or of the one that is open where there is no room.
 pub(super) fn help_dialog(on_board: bool, width: usize, height: usize, lk: &Look) -> Vec<String> {
     let both = width >= 84;
-    let wide = if both { 84.min(width - 2) } else { width.saturating_sub(2).min(52) };
+    let wide = if both { 88.min(width - 2) } else { width.saturating_sub(2).min(52) };
     let inner = wide - 4;
     let mut rows = vec![spread(&lk.strong("Keys"), &key_hint("Esc", "close", lk), inner)];
     if height >= ROOMY_ROWS + 4 {
@@ -471,7 +477,7 @@ pub(super) fn agents_dialog(drawer: &Drawer, width: usize, height: usize, lk: &L
 
 /// The keys as plain lines, for `/help` without a screen.
 pub(super) fn help_text() -> String {
-    "  /board  /new <message>  /open <n>  /answer <choice>  /mode <ask|edit|plan|auto>\n  /agents  /rename [name]  /accept <n>  /dismiss <n>  /resolve [n]  /reopen [n]  /web  /stop  /quit\n".into()
+    "  /board  /everything  /new <message>  /open <n>  /answer <choice>  /mode <ask|edit|plan|auto>\n  /skipped  /agents  /rename [name]  /accept <n>  /dismiss <n>  /resolve [n]  /reopen [n]  /web  /stop  /quit\n".into()
 }
 
 #[cfg(test)]

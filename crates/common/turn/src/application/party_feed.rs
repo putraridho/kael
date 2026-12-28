@@ -103,6 +103,11 @@ impl TaskFeed {
         self.inner().last
     }
 
+    /// Snapshot of all kept events without registering a terminal or watcher.
+    pub fn snapshot(&self) -> Vec<Numbered> {
+        self.inner().kept.clone()
+    }
+
     pub fn join(&self, after: u64) -> Joined {
         let mut inner = self.inner();
         let (tx, live) = unbounded_channel();

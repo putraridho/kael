@@ -380,3 +380,25 @@ pub struct Adapters {
     /// Unix time in milliseconds.
     pub now: Box<dyn Fn() -> u64 + Send + Sync>,
 }
+
+/// How one `kael party` chat inspects and orchestrates the other chats on the board.
+/// Implemented by `PartyHost` in `kael-turn` so `kael-orchestration` never depends on it.
+pub trait PartyControl: Send + Sync {
+    /// List all party tasks (key, title, group, status, folder, summary, open question, workers)
+    /// and recurring schedules.
+    fn list(&self) -> BoxFut<'_, Result<String, String>>;
+    /// Read a task's status, plan todos, open question, active workers, and recent transcript.
+    fn read(&self, task: String, limit: usize) -> BoxFut<'_, Result<String, String>>;
+    /// Start a new background party chat in `dir` (default: caller's folder) inheriting the
+    /// caller's permission mode.
+    fn start(&self, prompt: String, dir: Option<String>, title: Option<String>) -> BoxFut<'_, Result<String, String>>;
+    /// Queue a follow-up message onto another party chat (reopening it if resolved).
+    fn send(&self, task: String, text: String) -> BoxFut<'_, Result<String, String>>;
+    /// Wait until the named tasks (or all other running tasks when `None`) finish their turn
+    /// or reach `waiting for you` / `failed` / `stopped`, up to `timeout`.
+    fn wait(&self, tasks: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>>;
+    /// Stop a running turn in another party chat.
+    fn stop(&self, task: String) -> BoxFut<'_, Result<String, String>>;
+    /// Mark another party chat resolved (stopping its running turn and withdrawing open questions).
+    fn resolve(&self, task: String) -> BoxFut<'_, Result<String, String>>;
+}

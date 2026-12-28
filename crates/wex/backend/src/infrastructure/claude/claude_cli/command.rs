@@ -53,10 +53,10 @@ impl ClaudeBackend {
         (!allowed.is_empty()).then(|| allowed.join(" "))
     }
 
-    /// The config files of the servers a turn in `mode` mounts: Plan mode only the quiet ones,
-    /// which change nothing of the user's.
+    /// The config files of the servers a turn in `mode` mounts: Plan mode only those that
+    /// change nothing of the user's (quiet tools or read-only party inspection).
     fn mcp_configs(&self, mode: Mode) -> impl Iterator<Item = &std::path::PathBuf> {
-        self.mcp.iter().filter(move |m| m.quiet.is_some() || mode != Mode::Plan).map(|m| &m.config_path)
+        self.mcp.iter().filter(move |m| m.allows_in_plan() || mode != Mode::Plan).map(|m| &m.config_path)
     }
 
     /// The model id the CLI is given and the environment that points it at its API: the

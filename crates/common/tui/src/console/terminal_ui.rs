@@ -151,8 +151,9 @@ struct Inner {
     /// committed answer still comes from `pending_text` / the final `Text`.
     live_answer: String,
     /// With a front: the tools called whose results have not come back, oldest first, so a
-    /// result is worded for its tool; each with its provider's id of the call, when it has one.
-    tools_waiting: std::collections::VecDeque<(Option<String>, String)>,
+    /// result is worded for its tool; each with its provider's id (when it has one), its
+    /// canonical tool name, and whether it was held in `self.run`.
+    tools_waiting: std::collections::VecDeque<(Option<String>, String, bool)>,
     /// The call the next tool event is of ([`Event::Call`]).
     next_call: Option<String>,
     /// With a front: the tool calls of the run in progress, held back until it ends so the run
@@ -171,11 +172,17 @@ struct Inner {
     /// Messages the turn has written to the CLI and the CLI has not reported taking yet
     /// ([`Event::Steered`]): too late to take back.
     offered: Vec<String>,
-    /// Whether the model's reasoning is printed. `/thinking` sets it; the
-    /// `JEV_SHOW_THINKING` environment variable seeds it.
+    /// Whether the model's reasoning is printed (on by default; `/thinking` changes and persists it).
     show_thinking: bool,
+    /// Whether every tool call, edit diff, and result prints in full (`false` = minimal grouped summary).
+    show_tools: bool,
     /// With a front: the thoughts of this turn the chat left out, for the closing row.
     thoughts: usize,
+    /// With a front: tool calls folded in minimal mode during this turn, for the closing row.
+    folded_tools: usize,
+    /// Detailed tool rows, edit diffs, and results captured during the latest turn so
+    /// `/tools show` can inspect them on demand even while in minimal mode.
+    turn_tool_log: Vec<String>,
     /// The approval on screen was answered in Flashboard: its answer line says so.
     answered_elsewhere: bool,
 }
@@ -201,6 +208,8 @@ pub struct Console {
 /// changes or tests something prints its own row (`$ cargo test   ✓ exit 0 · 48s`), and so
 /// does a failed call that is not a command; the rest are counted in the run's row.
 struct HeldCall {
+    /// The provider's id of the call ([`Event::Call`]), when it has one, so parallel results match accurately.
+    call_id: Option<String>,
     tool: String,
     /// The call as the CLI described it: `Bash cargo test`.
     summary: String,

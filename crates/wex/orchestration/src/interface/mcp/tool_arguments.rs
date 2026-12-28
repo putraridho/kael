@@ -136,8 +136,73 @@ fn text_result(text: impl Into<String>, is_error: bool) -> Value {
 pub(super) async fn call_tool(server: &Server, params: &Value) -> Result<Value, String> {
     let name = params["name"].as_str().ok_or("tools/call needs a tool `name`")?;
     let args = &params["arguments"];
-    if matches!(server.role, Role::Worker(_)) && PLANNER_ONLY.contains(&name) {
-        return Err(format!("`{name}` is the planner's tool; a worker has send_message, read_messages and peers"));
+    if matches!(server.role, Role::Worker(_)) {
+        if PLANNER_ONLY.contains(&name) {
+            return Err(format!("`{name}` is a planner's tool; a worker has send_message, read_messages and peers"));
+        }
+        if PARTY_TOOLS.contains(&name) {
+            return Err(format!("`{name}` is not available to workers; a worker has send_message, read_messages and peers"));
+        }
+    }
+    if server.role == Role::PartyOnly && !PARTY_TOOLS.contains(&name) {
+        return Err(format!("`{name}` is not available in party-only mode; available tools: {}", PARTY_TOOLS.join(", ")));
+    }
+    if server.role == Role::PartyReadOnly && !PARTY_READ_ONLY_TOOLS.contains(&name) {
+        return Err(format!("`{name}` is not available in Plan mode; read-only tools: {}", PARTY_READ_ONLY_TOOLS.join(", ")));
+    }
+    if PARTY_TOOLS.contains(&name) {
+        let Some(party) = server.party.as_deref() else {
+            return Ok(outcome(Err("party cross-chat control is not available in this session".into())));
+        };
+        return match name {
+            "party_list" => Ok(outcome(party.list().await)),
+            "party_read" => {
+                let task = required_str(args, "task")?;
+                let limit = match args.get("limit") {
+                    None | Some(Value::Null) => 12,
+                    Some(v) => {
+                        let n = v.as_u64().filter(|&n| n >= 1).ok_or("`limit` must be a positive integer")?;
+                        usize::try_from(n).unwrap_or(50).min(50)
+                    }
+                };
+                Ok(outcome(party.read(task, limit).await))
+            }
+            "party_start" => {
+                let prompt = required_str(args, "prompt")?;
+                let dir = optional_str(args, "dir")?;
+                let title = optional_str(args, "title")?;
+                Ok(outcome(party.start(prompt, dir, title).await))
+            }
+            "party_send" => {
+                let task = required_str(args, "task")?;
+                let text = required_str(args, "text")?;
+                Ok(outcome(party.send(task, text).await))
+            }
+            "party_wait" => {
+                let tasks = match string_list(args, "tasks")? {
+                    Some(list) => {
+                        let cleaned: Vec<String> = list.into_iter().map(|s| s.trim().to_string()).collect();
+                        if cleaned.iter().any(String::is_empty) {
+                            return Err("`tasks` entries must be non-empty strings".into());
+                        }
+                        Some(cleaned)
+                    }
+                    None => None,
+                };
+                let timeout = match args.get("timeout_seconds") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(Duration::from_secs(v.as_u64().ok_or("`timeout_seconds` must be a non-negative integer")?.min(120))),
+                };
+                let any = match args.get("any") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => v.as_bool().ok_or("`any` must be a boolean")?,
+                };
+                Ok(outcome(party.wait(tasks, timeout, any).await))
+            }
+            "party_stop" => Ok(outcome(party.stop(required_str(args, "task")?).await)),
+            "party_resolve" => Ok(outcome(party.resolve(required_str(args, "task")?).await)),
+            _ => unreachable!(),
+        };
     }
     match name {
         "list_models" => Ok(outcome(server.api.list_models().await)),
@@ -179,9 +244,13 @@ pub(super) async fn call_tool(server: &Server, params: &Value) -> Result<Value, 
 const ONLY_COLLECTS: &str = "no new worker can start in this turn: Kael's settings, keys or version changed since these workers started. \
 Collect them and do what is left yourself.";
 
-const TOOL_NAMES: &str = "list_models, delegate, wait, stop, show_diff, show_report, merge, discard, undo, send_message, read_messages, peers";
+const TOOL_NAMES: &str = "list_models, delegate, wait, stop, show_diff, show_report, merge, discard, undo, send_message, read_messages, peers, party_list, party_read, party_start, party_send, party_wait, party_stop, party_resolve";
 
 const PLANNER_ONLY: [&str; 9] = ["list_models", "delegate", "wait", "stop", "show_diff", "show_report", "merge", "discard", "undo"];
+
+const PARTY_TOOLS: [&str; 7] = ["party_list", "party_read", "party_start", "party_send", "party_wait", "party_stop", "party_resolve"];
+
+const PARTY_READ_ONLY_TOOLS: [&str; 3] = ["party_list", "party_read", "party_wait"];
 
 fn required_str(args: &Value, key: &str) -> Result<String, String> {
     args[key].as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from).ok_or_else(|| format!("`{key}` is required: a non-empty string"))

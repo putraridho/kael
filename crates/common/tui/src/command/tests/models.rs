@@ -87,3 +87,19 @@ fn thinking_toggle() {
     assert!(matches!(parse("/thinking maybe"), Command::Invalid(m) if m.contains("on|off")));
     assert!(matches!(parse("/thinking on now"), Command::Invalid(_)));
 }
+
+#[test]
+fn tools_toggle() {
+    assert_eq!(parse("/tools detail"), Command::SetTools(true));
+    assert_eq!(parse("/tools DETAIL"), Command::SetTools(true));
+    assert_eq!(parse("/tools all"), Command::SetTools(true));
+    assert_eq!(parse("/tools on"), Command::SetTools(true));
+    assert_eq!(parse("/tools minimal"), Command::SetTools(false));
+    assert_eq!(parse("/tools fold"), Command::SetTools(false));
+    assert_eq!(parse("/tools off"), Command::SetTools(false));
+    assert_eq!(parse("/tools show"), Command::ShowToolsLog);
+    assert_eq!(parse("/tools last"), Command::ShowToolsLog);
+    assert_eq!(parse("/tools"), Command::ShowTools);
+    assert!(matches!(parse("/tools maybe"), Command::Invalid(m) if m.contains("minimal|detail|show")));
+    assert!(matches!(parse("/tools detail now"), Command::Invalid(_)));
+}

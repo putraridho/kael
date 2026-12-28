@@ -16,11 +16,18 @@ async fn settings_commands_change_the_engine_and_say_so() {
     run(&mut r, "/thinking").await;
     run(&mut r, "/thinking off").await;
     assert!(!r.repl.console.show_thinking());
+    run(&mut r, "/tools detail").await;
+    assert!(r.repl.console.show_tools());
+    run(&mut r, "/tools").await;
+    run(&mut r, "/tools show").await;
+    run(&mut r, "/tools minimal").await;
+    assert!(!r.repl.console.show_tools());
     run(&mut r, "/model").await;
     run(&mut r, "/model nonsense").await;
     let o = r.out.text();
     assert!(o.contains("model: codex") && o.contains("routing: off (by tier)") && o.contains("workers: on"), "{o}");
     assert!(o.contains("thinking: on") && o.contains("thinking: off"), "{o}");
+    assert!(o.contains("tools: detail") && o.contains("tools: minimal") && o.contains("no tool calls recorded"), "{o}");
     assert!(o.contains("✗ unknown provider"), "{o}");
     run(&mut r, "/providers").await;
     assert!(r.out.text().contains("● claude"), "{}", r.out.text());
@@ -226,6 +233,7 @@ async fn session_configs_persist_across_commands() {
     run(&mut r, "/agents off").await;
     run(&mut r, "/provider off").await;
     run(&mut r, "/thinking on").await;
+    run(&mut r, "/tools detail").await;
     run(&mut r, "/settings grilling always").await;
     run(&mut r, "/settings uncensored nanogpt/z-ai/glm-5.3-uncensored").await;
     assert_eq!(r.repl.engine.uncensored_model().map(|m| m.id), Some("nanogpt/z-ai/glm-5.3-uncensored"));
@@ -238,6 +246,7 @@ async fn session_configs_persist_across_commands() {
             orchestrate: Some(false),
             routing: Some(false),
             thinking: Some(true),
+            tools: Some(true),
             uncensored_model: kael_catalog::domain::uncensored::find("nanogpt/z-ai/glm-5.3-uncensored"),
             pin: Some(kael_routing::domain::decide::Pin::Provider(kael_shared::ProviderId::Codex)),
             effort: Some(kael_turn::domain::effort::EffortSetting::Fixed(kael_backend::Effort::High)),

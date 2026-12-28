@@ -769,7 +769,7 @@ mod tests {
         assert_eq!(parse_line(&old), Some(joined("")), "a joined from an older daemon reads as no epoch");
 
         use kael_orchestration::interface::mcp::daemon::PartyHello;
-        let hello = PartyHello { after: 3, mode: "ask".into(), epoch: String::new() };
+        let hello = PartyHello { after: 3, mode: "ask".into(), ..Default::default() };
         assert!(!serde_json::to_string(&hello).unwrap().contains("epoch"));
         let read: PartyHello = serde_json::from_str(r#"{"after":3,"mode":"ask"}"#).unwrap();
         assert_eq!(read, hello, "a hello from an older terminal has no epoch");

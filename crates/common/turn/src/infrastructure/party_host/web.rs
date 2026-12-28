@@ -452,7 +452,7 @@ mod tests {
                 tokio::spawn(host.serve(
                     std::path::PathBuf::from("/repo"),
                     None,
-                    PartyHello { after: 0, mode: "auto".into(), epoch: String::new() },
+                    PartyHello { after: 0, mode: "auto".into(), ..Default::default() },
                     BufReader::new(read),
                     write,
                 ));

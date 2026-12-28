@@ -117,7 +117,7 @@ impl Engine {
             effort: EffortSetting::default(),
             last_effort: None,
             persistent: None,
-            show_thinking: None,
+            show_thinking: Some(true),
             allowed_tools,
             quality: super::quality::QualityState::default(),
             trial,

@@ -97,12 +97,23 @@ impl Ui for Console {
         }
     }
 
+    fn switch_cost(&mut self, line: &str) {
+        let mut g = self.lock();
+        let style = g.cfg.err_style;
+        let clean = kael_shared::domain::text::one_line(line);
+        if !clean.trim().is_empty() {
+            let text = format!("  {}", style.dim(&format!("\u{b7} {clean}")));
+            g.emit_err(&text);
+        }
+    }
+
     fn failover(&mut self, f: &Failover) {
         let mut g = self.lock();
         g.pending_text = None;
         g.discard_preview();
         g.flush_run();
         g.tools_waiting.clear();
+        g.next_call = None;
         if f.will_retry {
             g.pending = Some(Pending {
                 provider: f.provider.to_string(),
@@ -126,6 +137,7 @@ impl Ui for Console {
         }
         g.flush_text(false);
         g.tools_waiting.clear();
+        g.next_call = None;
         let line = format!("  {}", g.cfg.err_style.dim(&format!("→ {text}")));
         g.emit_err(&line);
     }
