@@ -1,5 +1,6 @@
 //! Creating, diffing and removing real worktrees.
 
+#[cfg(unix)]
 use std::path::{ Path, PathBuf };
 
 use super::{ run_git, temp_dir, temp_repo };

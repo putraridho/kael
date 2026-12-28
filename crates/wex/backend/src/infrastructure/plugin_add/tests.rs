@@ -7,7 +7,9 @@ use crate::{Backend, TurnRequest};
 use crate::infrastructure::mcp_list::Place;
 use crate::infrastructure::plugin_hold::Holds;
 use crate::infrastructure::plugin_list::{read, Held, Listed, Sources, State};
-use kael_testkit::{PLUGIN_INSTALLER, PLUGIN_TAKER};
+use kael_testkit::PLUGIN_INSTALLER;
+#[cfg(unix)]
+use kael_testkit::PLUGIN_TAKER;
 use kael_testkit::temp_folder::Dir;
 use serde_json::json;
 

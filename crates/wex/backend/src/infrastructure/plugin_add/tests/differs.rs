@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::*;
+#[cfg_attr(not(unix), allow(unused_imports))]
 use crate::infrastructure::plugin_list::{changed_files, is_alike, is_copy, is_copy_in_use, keep, Files};
 
 const TAIL: &str = "known=; plugins=; on=; toml=";
@@ -284,6 +285,7 @@ fn a_hook_that_python_keeps_a_copy_of_is_no_change() {
     in_a_home("differs::runs_python_in_its_home");
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "run by a_hook_that_python_keeps_a_copy_of_is_no_change"]
 fn runs_python_in_its_home() {
@@ -461,6 +463,7 @@ fn a_folder_that_was_in_use_goes_to_the_next_ai_as_it_was_read() {
     in_a_home("differs::adds_a_used_one_in_its_home");
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "run by a_folder_that_was_in_use_goes_to_the_next_ai_as_it_was_read"]
 fn adds_a_used_one_in_its_home() {
