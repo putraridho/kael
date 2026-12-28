@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use super::settings_document::LOCAL_SETTINGS;
 use super::visible_text::visible;
 
 /// What `/permissions` shows.
@@ -42,26 +43,43 @@ impl WaitingFolder {
     }
 }
 
-/// What turned up in the person's own local settings after Codex worked there, left out until they
-/// say yes to it.
+/// Why settings wait for a yes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyNew {
+    /// The file was the project's when Kael saw it, or is in no repository.
+    MayHaveComeWithTheProject,
+    /// They turned up after Codex worked there.
+    AfterCodex,
+    /// The file is none that Kael reads.
+    NotRead,
+    /// Kael cannot remember that they wait, nor a yes to them.
+    CannotBeKept,
+}
+
+/// What is in local settings that count as the person's but that something else may have written, left
+/// out until they say yes to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewSettings {
     /// The folder that has the file.
     pub holder: PathBuf,
     pub file: PathBuf,
-    /// Nobody can tell what it holds, so there is nothing to say yes to.
+    pub reason: WhyNew,
+    /// Nobody can tell what it holds, or keep a yes, so there is nothing to say yes to.
     pub is_broken: bool,
     pub rules: Vec<String>,
     /// What to show of it, as `(what, value)`.
     pub lines: Vec<(String, String)>,
     /// How Kael remembers it.
     pub marks: Vec<String>,
+    /// Entries that name a folder which is not on this computer.
+    pub missing: Vec<String>,
 }
 
 impl NewSettings {
     /// Each thing that is new, by its file.
     pub fn each(&self) -> impl Iterator<Item = String> + '_ {
-        self.marks.iter().map(|mark| format!("{}\t{mark}", self.file.display()))
+        let missing = self.missing.iter().map(|entry| format!("missing\t{entry}"));
+        self.marks.iter().cloned().chain(missing).map(|each| format!("{}\t{each}", self.file.display()))
     }
 
     /// What there is to say of it, in words that end where the way to a yes comes.
@@ -71,9 +89,12 @@ impl NewSettings {
 
     /// [`NewSettings::why`] without the file, which goes before it.
     pub fn what(&self) -> &'static str {
-        match self.is_broken {
-            true => "is not valid JSON, so Claude Code runs without it until you repair it",
-            false => "has settings that Kael had not seen before Codex worked there, so it can't tell whose they are",
+        match self.reason {
+            WhyNew::CannotBeKept => "is left out, and Claude Code runs without it, because Kael can't write to its state folder",
+            WhyNew::NotRead => "is no regular file or is too large, so Kael can't tell what is in it, and Claude Code runs without it until you repair it",
+            _ if self.is_broken => "is not valid JSON, so Claude Code runs without it until you repair it",
+            WhyNew::MayHaveComeWithTheProject => "has settings that may have come with the project",
+            WhyNew::AfterCodex => "has settings that Kael had not seen before Codex worked there, so it can't tell whose they are",
         }
     }
 }
@@ -84,7 +105,7 @@ pub fn settings_notice(new: &[NewSettings], at: &str) -> Option<String> {
     let more = if new.len() > 1 { format!(". {} more like it", new.len() - 1) } else { String::new() };
     Some(match first.is_broken {
         true => format!("{}{more}", first.why()),
-        false => format!("{}{more}. They are not used, and Claude Code runs without the file, until you say yes: {at}/hooks shows them, /hooks trust says yes", first.why()),
+        false => format!("{}{more}. They are not used, and Claude Code runs without the file, until you say yes or take them out: {at}/hooks shows them, /hooks trust says yes", first.why()),
     })
 }
 
@@ -92,16 +113,17 @@ pub fn settings_notice(new: &[NewSettings], at: &str) -> Option<String> {
 /// this computer is only listed. `at` comes before the command that says yes.
 pub fn waiting_notice(waiting: &[WaitingFolder], at: &str) -> Option<String> {
     let named: Vec<String> = waiting.iter().filter(|w| w.folder.is_some()).map(WaitingFolder::shown).collect();
+    let without = if waiting.iter().any(|w| w.file == LOCAL_SETTINGS) { format!(", and Claude Code runs without {LOCAL_SETTINGS} while a folder in it waits") } else { String::new() };
     match named.as_slice() {
         [] => None,
         [one] => {
             let command = if one.contains(char::is_whitespace) { "<folder>" } else { one };
-            Some(format!("this project asks for one more folder that the model may read and edit: “{one}”. It is left out until you say yes: {at}/permissions dir {command}"))
+            Some(format!("this project asks for one more folder that the model may read and edit: “{one}”. It is left out until you say yes{without}: {at}/permissions dir {command}"))
         }
-        [first, second] => Some(format!("this project asks for 2 more folders that the model may read and edit: “{first}” and “{second}”. They are left out until you say yes to one: {at}/permissions dir <folder>")),
+        [first, second] => Some(format!("this project asks for 2 more folders that the model may read and edit: “{first}” and “{second}”. They are left out until you say yes to each{without}: {at}/permissions dir <folder>")),
         [first, second, rest @ ..] => {
             let more = rest.len();
-            Some(format!("this project asks for {} more folders that the model may read and edit: “{first}”, “{second}” and {more} more. They are left out until you say yes to one: {at}/permissions dir <folder>. /permissions lists them", more + 2))
+            Some(format!("this project asks for {} more folders that the model may read and edit: “{first}”, “{second}” and {more} more. They are left out until you say yes to each{without}: {at}/permissions dir <folder>. /permissions lists them", more + 2))
         }
     }
 }

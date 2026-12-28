@@ -29,7 +29,9 @@ pub enum Action {
     Print(PromptSource),
     /// `doctor`: check the setup.
     Doctor,
-    /// `ext ...`: install, update, remove, list and pack extensions.
+    /// `plugins ...`: what `/plugins` does; `--yes` skips the question.
+    Plugins { words: Vec<String>, yes: bool },
+    /// `ext ...`: install, update, remove and list packs of Kael's own.
     Ext(ExtAction),
     /// `update [--yes]`: pull the newest Kael and reinstall it; `--yes` skips the question.
     Update { yes: bool },
@@ -37,6 +39,8 @@ pub enum Action {
     Uninstall { yes: bool },
     /// `agents`: list every worker still open on this machine, of any project.
     Agents,
+    /// `party [--mode <mode>] [--web] [dir]`: a terminal onto the daemon's party task of the project.
+    Party { mode: Option<Mode>, web: bool },
     /// `key [status | remove [--yes]]`: add, show or remove the Jev key.
     Key(crate::app::key_setup::KeyAction),
     /// `check <comments|feature-map> [args]`: run one of the project checks Kael ships.
@@ -94,7 +98,7 @@ impl std::fmt::Display for UsageError {
 impl std::error::Error for UsageError {}
 
 /// The short usage printed under a usage error.
-pub const USAGE: &str = "usage: kael [options] [dir]\n       kael doctor [dir]\n       kael ext list|install|update|remove|pack\n       kael update [--yes]\n       kael uninstall [--yes]\n       kael key [status | remove [--yes]]\n       kael agents [--no-color]\ntry `kael --help`";
+pub const USAGE: &str = "usage: kael [options] [dir]\n       kael doctor [dir]\n       kael plugins [name] | add|update|on|off|delete <name>\n       kael update [--yes]\n       kael uninstall [--yes]\n       kael key [status | remove [--yes]]\n       kael agents [--no-color]\n       kael party [--mode <mode>] [--web] [--no-color] [dir]\ntry `kael --help`";
 
 fn err<T>(message: impl Into<String>) -> Result<T, UsageError> {
     Err(UsageError(message.into()))
@@ -161,6 +165,23 @@ where
             out.action = Action::Agents;
             return Ok(out);
         }
+        if first && arg == "party" {
+            let usage = "usage: kael party [--mode <ask|edit|plan|auto>] [--web] [--no-color] [dir]";
+            let mut mode = None;
+            let mut web = false;
+            while let Some(extra) = it.next() {
+                match extra.as_str() {
+                    "--no-color" => out.no_color = true,
+                    "--web" => web = true,
+                    "--mode" => mode = Some(it.next().and_then(|m| m.parse().ok()).ok_or_else(|| UsageError(format!("--mode needs ask, edit, plan or auto: {usage}")))?),
+                    flag if flag.starts_with('-') => return err(format!("unexpected argument `{flag}`: {usage}")),
+                    _ if out.dir.is_some() => return err(format!("unexpected argument `{extra}`: {usage}")),
+                    _ => out.dir = Some(PathBuf::from(extra)),
+                }
+            }
+            out.action = Action::Party { mode, web };
+            return Ok(out);
+        }
         if first && arg == "trial" {
             let rest: Vec<String> = it.collect();
             let usage = "usage: kael trial export [file] | kael trial report [exports...]";
@@ -176,6 +197,20 @@ where
             let names = Builtin::ALL.map(Builtin::name).join("|");
             let Some(check) = rest.next().as_deref().and_then(Builtin::parse) else { return err(format!("usage: kael check <{names}> [args]")) };
             out.action = Action::Check { check, args: rest.collect() };
+            return Ok(out);
+        }
+        if first && matches!(arg.as_str(), "plugins" | "plugin") {
+            let (flags, words): (Vec<String>, Vec<String>) = it.partition(|word| word.starts_with('-'));
+            let is_known = |flag: &String| matches!(flag.as_str(), "--yes" | "-y" | "--no-color");
+            if flags.iter().any(|flag| flag == "--help" || flag == "-h") {
+                out.action = Action::Help;
+                return Ok(out);
+            }
+            if let Some(odd) = flags.iter().find(|flag| !is_known(flag)) {
+                return err(format!("unknown option `{odd}`: kael plugins takes --yes and --no-color"));
+            }
+            out.no_color |= flags.iter().any(|flag| flag == "--no-color");
+            out.action = Action::Plugins { yes: flags.iter().any(|flag| flag == "--yes" || flag == "-y"), words };
             return Ok(out);
         }
         if std::mem::take(&mut first) && arg == "ext" {
@@ -274,7 +309,12 @@ pub const HELP: &str = "Kael: a coding agent that routes each turn across the AI
 USAGE:
   kael [options] [project-dir]   start in project-dir (default: the current directory)
   kael doctor [project-dir]      check the setup and say how to fix what is missing
-  kael ext <list|install|update|remove|pack>   manage extensions (checksummed folders)
+  kael plugins [name]            list the plugins that Claude, Codex, Antigravity and Grok have,
+                                     or show one. Also `add`, `update`, `on`, `off` and
+                                     `delete <name> [ai...]`: all but `off` show what they would
+                                     do, and ask (`--yes`: without the question)
+  kael ext <list | install | update | remove>
+                                     the packs that you installed in an older Kael
   kael update [--yes]            pull the newest Kael (its checkout's upstream) and reinstall it
                                      (also `kael -u`, `--update` or `--upgrade`)
   kael uninstall [--yes]         remove the installed Kael programs and the kael-orchestrate
@@ -284,6 +324,10 @@ USAGE:
   kael key status | remove       show whether a key is set, or remove it
   kael agents [--no-color]       list the workers still open on this machine, in any project:
                                      they keep running after their terminal closes
+  kael party [--mode <mode>] [--web] [--no-color] [dir]  join the project's party task: the background daemon runs
+                                     its turns, and every terminal that joins sees them live;
+                                     closing a terminal stops nothing; --web prints a link and
+                                     one-time code for the browser page (experimental)
 
 OPTIONS:
   -p, --print <prompt>   run one turn, print only the answer on stdout (progress goes to
@@ -313,7 +357,9 @@ exit); Alt-Enter or \\ then Enter adds a line; Enter while a turn runs queues th
 A provider is used only if it is installed and logged in (or has its key), is not
 cooling down after a usage limit, and its billing is allowed. When a turn hits a limit
 or fails, the next best model gets the same prompt; the failed attempt's output is
-never shown as an answer. Security work never goes to DeepSeek or Grok.
+never shown as an answer. Security work never goes to DeepSeek or Grok. Kael keeps it from
+OpenCode Go as far as it can tell from your words and Jev's judgment. It does not read
+answers, so when that matters: /providers opencode-go off (see OpenCode Go in the guide).
 
 ENVIRONMENT (each may also be a KEY=VALUE line in ~/.kael.env):
   TYPESAFE_API_KEY | JEV_API_KEY   the Jev key (optional: without one, local rules route)
@@ -328,19 +374,21 @@ ENVIRONMENT (each may also be a KEY=VALUE line in ~/.kael.env):
                              with it; default on: a background process keeps them going
   JEV_CHAINS                 JSON file replacing the model order per task type
   DEEPSEEK_API_KEY           enables DeepSeek (billed per token; used through the claude CLI)
+  OPENCODE_API_KEY           enables OpenCode's Go plan (used through the claude CLI)
   JEV_TIMEOUT_MS             longest wait for Jev before routing without it (default 3000)
   CODE_IDLE_TIMEOUT_SECS     stop a turn when the CLI prints nothing for this long (default 900)
   JEV_CODE_LOG               turn log file (default <state dir>/code-turns.jsonl)
   CODE_ALLOWED_TOOLS         extra tools Claude Code may use, e.g. \"Bash(cargo test) Bash(git status)\"
+  KAEL_AUTO_GUARD            off disables auto mode's tool guardrail and allows sandbox retries (default on)
   CODE_CLAUDE_TOOLS          Claude Code built-in tools offered (default: a lean coding set; \"all\" for its own default)
   CLAUDE_BIN, CODEX_BIN, GROK_BIN, CODEX_SANDBOX   binary paths and the Codex sandbox
   CODEX_NETWORK              off: no network or local ports for Codex commands (default on)
-  CODEX_GIT_WRITE            on: Codex may write .git, so it can commit (also opens git hooks)
+  CODEX_GIT_WRITE            off: keep .git read-only in Codex's sandbox (default on, so git add/commit work)
   CODEX_PERSISTENT           on: Codex persistent mode, one request may run for hours (/persistent)
   CODE_STRONG_THRESHOLD      with routing off: Jev reasoning confidence for Opus (default 0.85)
   DOWNGRADE_AFTER            with routing off: easier turns before stepping back to Sonnet (default 2)
   PAGER                      what /diff pipes long output through (default: less -R)
-  VISUAL | EDITOR            the editor of /edit and /memory (default: vi)
+  VISUAL | EDITOR            the editor of /edit and /init (default: vi)
   JEV_BELL                   off: no bell when a long turn ends or something waits
   NO_COLOR                   set to turn colours off
   JEV_THEME                  light|dark: the palette (default: the terminal's background); mono: no colour
@@ -422,6 +470,22 @@ mod tests {
     }
 
     #[test]
+    fn party_is_a_subcommand_with_a_mode_and_a_folder() {
+        assert_eq!(ok(&["party"]).action, Action::Party { mode: None, web: false });
+        let a = ok(&["party", "--mode", "auto", "--no-color", "proj"]);
+        assert_eq!((a.action, a.dir, a.no_color), (Action::Party { mode: Some(Mode::Auto), web: false }, Some(PathBuf::from("proj")), true));
+        assert_eq!(ok(&["party", "--web"]).action, Action::Party { mode: None, web: true });
+        let b = ok(&["party", "--web", "--mode", "auto", "proj"]);
+        assert_eq!((b.action, b.dir), (Action::Party { mode: Some(Mode::Auto), web: true }, Some(PathBuf::from("proj"))));
+        assert_eq!(ok(&["party", "--mode", "ask"]).action, Action::Party { mode: Some(Mode::Ask), web: false });
+        assert!(bad(&["party", "--mode", "loud"]).contains("--mode needs"));
+        assert!(bad(&["party", "a", "b"]).contains("usage: kael party"));
+        assert!(bad(&["party", "--fast"]).contains("usage: kael party"));
+        assert!(bad(&["party", "--web", "--fast"]).contains("usage: kael party"));
+        assert_eq!(ok(&["./party"]).dir, Some(PathBuf::from("./party")), "a folder named party is still a folder");
+    }
+
+    #[test]
     fn agents_is_a_subcommand_of_its_own() {
         assert_eq!(ok(&["agents"]).action, Action::Agents);
         assert!(bad(&["agents", "now"]).contains("usage: kael agents"));
@@ -482,7 +546,7 @@ mod tests {
     fn help_mentions_every_option_the_parser_accepts() {
         for flag in [
             "-p, --print", "-c, --continue", "-m, --model", "--mode", "--no-color", "--startup-profile", "--trace", "-h, --help", "-v, -V, --version", "doctor",
-            "--output-format", "kael ext", "--profile", "--every", "kael agents", "JEV_DELEGATE_DAEMON",
+            "--output-format", "kael plugins", "--profile", "--every", "kael agents", "kael party", "--web", "JEV_DELEGATE_DAEMON",
         ] {
             assert!(HELP.contains(flag), "{flag}");
         }
@@ -536,6 +600,10 @@ mod tests {
         assert_eq!(ok(&["uninstall", "--yes"]).action, Action::Uninstall { yes: true });
         assert!(bad(&["uninstall", "now"]).contains("kael uninstall [--yes]"));
         assert_eq!(ok(&["./uninstall"]).dir, Some(PathBuf::from("./uninstall")), "a folder called uninstall is reachable");
+        assert_eq!(ok(&["plugins", "add", "demo", "codex", "-y"]).action, Action::Plugins { words: vec!["add".into(), "demo".into(), "codex".into()], yes: true });
+        assert_eq!(ok(&["plugins"]).action, Action::Plugins { words: vec![], yes: false });
+        assert_eq!(ok(&["plugins", "--help"]).action, Action::Help);
+        assert!(ok(&["plugins", "--no-color"]).no_color && bad(&["plugins", "--all"]).contains("--all"));
         assert_eq!(ok(&["ext", "list"]).action, Action::Ext(ExtAction::List));
         assert_eq!(ok(&["ext", "remove", "kit"]).action, Action::Ext(ExtAction::Remove("kit".into())));
         assert!(bad(&["ext"]).contains("kael ext list"));

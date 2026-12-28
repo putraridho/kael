@@ -28,7 +28,7 @@ const LOOKS: &[&str] = &[
     "listdirectory", "listdir", "grepsearch", "codebasesearch", "searchfilecontent", "googlewebsearch", "searchweb", "readurlcontent",
 ];
 
-fn looks(tool: &str) -> bool {
+pub(super) fn looks(tool: &str) -> bool {
     let name: String = tool.strip_prefix("acp_").unwrap_or(tool).chars().filter(|c| *c != '_').collect::<String>().to_ascii_lowercase();
     LOOKS.contains(&name.as_str())
 }
@@ -59,6 +59,7 @@ fn in_plan_impl(tool: &str, command: Option<&str>, file: Option<&str>, project: 
             }
         }
         ("Write" | "Edit", _) if file.zip(plans).is_some_and(|(file, plans)| is_plan_file(Path::new(file), plans, facts)) => InPlan::Allow,
+        ("mcp__kael__party_list" | "mcp__kael__party_read" | "mcp__kael__party_wait", _) => InPlan::Allow,
         _ if looks(tool) || tool == SHOWS_THE_PLAN => InPlan::Ask,
         _ => InPlan::Refuse,
     }
@@ -105,6 +106,10 @@ pub const REFUSED: &str = "Kael is in plan mode, where nothing may be changed, a
 Only read: use Read, Grep and Glob, or plain read-only shell commands (ls, cat, grep, find, git log, git diff) without scripts, \
 substitutions or output files. Then answer with the plan. The user leaves plan mode with Shift+Tab or /mode to have it carried out.";
 
+/// What the model is told when it shows a plan for a yes in a turn that only reads and that nobody
+/// watches (a review, a summary, started in auto mode).
+pub const ANSWER_INSTEAD: &str = "This turn only reads, and nobody is there to approve a plan. Don't show one for approval: write what you have as your answer.";
+
 /// [`REFUSED`] for a read-only worker, which has no person to send it on.
 pub const REFUSED_WORKER: &str = "This piece of work is read-only: nothing may be changed. Only read: use Read, Grep and Glob, or plain read-only shell commands without scripts, substitutions or output files. Then reply with your report.";
 
@@ -132,8 +137,11 @@ mod tests {
         for tool in ["Read", "Grep", "WebFetch", "ExitPlanMode", "acp_ViewFile", "read_file", "ToolSearch", "LSP", "NotebookRead", "TodoWrite"] {
             assert_eq!(judge(tool), InPlan::Ask, "{tool}");
         }
-        for tool in ["Write", "Edit", "NotebookEdit", "mcp__db__query", "acp_Write", "Agent", "Bash"] {
+        for tool in ["Write", "Edit", "NotebookEdit", "mcp__db__query", "acp_Write", "Agent", "Bash", "party_list", "party_read", "party_wait", "mcp__kael__party_start", "mcp__kael__party_send", "mcp__kael__party_stop", "mcp__kael__party_resolve"] {
             assert_eq!(judge(tool), InPlan::Refuse, "{tool}");
+        }
+        for tool in ["mcp__kael__party_list", "mcp__kael__party_read", "mcp__kael__party_wait"] {
+            assert_eq!(judge(tool), InPlan::Allow, "{tool}");
         }
     }
 

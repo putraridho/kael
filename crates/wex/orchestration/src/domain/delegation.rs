@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use kael_backend::auto_skip::Skipped;
 use kael_backend::{Effort, ProviderId};
 
 use super::file_patch::FileStat;
@@ -57,6 +58,8 @@ pub enum ReviewReason {
     Conflict(String),
     /// It was to be grilled and was not accepted, and why.
     Grill(String),
+    /// Its worker gave no answer after something auto mode left out, so nothing says it is done.
+    NoReport,
 }
 
 impl ReviewReason {
@@ -71,6 +74,7 @@ impl ReviewReason {
             Self::TestsNotRun { .. } => "review_tests_not_run",
             Self::Conflict(_) => "review_conflict",
             Self::Grill(_) => "review_grill",
+            Self::NoReport => "review_no_report",
         }
     }
 }
@@ -87,6 +91,7 @@ impl std::fmt::Display for ReviewReason {
             Self::TestsNotRun { command, error } => write!(f, "`{command}` could not be run: {error}"),
             Self::Conflict(why) => write!(f, "the changes were ready to merge, but they do not apply cleanly to your working tree: {why}"),
             Self::Grill(why) => f.write_str(why),
+            Self::NoReport => f.write_str("the worker ended without a report after something auto mode left out, so the work may not be finished and its tests were not run"),
         }
     }
 }
@@ -117,6 +122,10 @@ impl Landing {
     }
 }
 
+/// How many skipped calls the planner reads, and how much of each.
+const SKIPPED_SHOWN: usize = 12;
+const SKIPPED_CHARS: usize = 200;
+
 /// What comes back to the planner.
 #[derive(Debug, Clone)]
 pub struct DelegateResult {
@@ -139,6 +148,8 @@ pub struct DelegateResult {
     pub took_over: Option<super::worker_part::TakeOver>,
     /// What another worker's grilling of the work came to; `None` when it was not grilled.
     pub grilled: Option<GrillReport>,
+    /// The calls of its workers that auto mode skipped, those of failed attempts included.
+    pub skipped: Vec<Skipped>,
     /// Where the work went. Only meaningful when `ok`.
     pub landing: Landing,
 }
@@ -158,8 +169,22 @@ impl DelegateResult {
             retries,
             took_over: None,
             grilled: None,
+            skipped: vec![],
             landing: Landing::NoChanges,
         }
+    }
+
+    /// What auto mode skipped, for the planner: one line each.
+    fn skipped_lines(&self) -> Vec<String> {
+        let cut = |text: &str| if text.chars().count() > SKIPPED_CHARS { format!("{}\u{2026}", text.chars().take(SKIPPED_CHARS).collect::<String>()) } else { text.to_string() };
+        let mut lines: Vec<String> = self.skipped.iter().take(SKIPPED_SHOWN).map(|s| format!("Skipped in auto: `{}` (it {})", cut(&s.summary), s.what)).collect();
+        if self.skipped.len() > SKIPPED_SHOWN {
+            lines.push(format!("Skipped in auto: {} more calls", self.skipped.len() - SKIPPED_SHOWN));
+        }
+        if !lines.is_empty() {
+            lines.push("Nobody is asked in auto mode. What still matters of these: do it in a way that is allowed, or tell the user that it was left out.".into());
+        }
+        lines
     }
 
     pub fn files_changed(&self) -> Vec<String> {
@@ -187,6 +212,7 @@ impl DelegateResult {
         if let Some(e) = &self.error {
             out.push(format!("error: {e}"));
         }
+        out.extend(self.skipped_lines());
         if !self.ok {
             return out.join("\n");
         }

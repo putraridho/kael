@@ -1,9 +1,13 @@
 //! Paths named in a prompt, and glob matching on them. Pure text work: no policy, no IO.
 
+use std::borrow::Cow;
 use std::path::Path;
+
+use super::glob_meet::can_be_covered;
 
 /// The raw and unwrapped words of a prompt, relative to `root`.
 pub fn mentioned_paths(root: &Path, prompt: &str, home: Option<&str>) -> Vec<String> {
+    let prompt = without_a_spaced_root(root, prompt);
     let wrapper = |c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | '?' | '!' | ':');
     prompt
         .split_whitespace()
@@ -21,6 +25,16 @@ pub fn mentioned_paths(root: &Path, prompt: &str, home: Option<&str>) -> Vec<Str
         .filter(|w| !w.is_empty())
         .map(|w| relative(root, w, home))
         .collect()
+}
+
+/// A `root` with a space in it would be cut into words: its paths are written from there instead.
+pub fn without_a_spaced_root<'a>(root: &Path, prompt: &'a str) -> Cow<'a, str> {
+    let root = root.to_string_lossy();
+    let root = root.trim_end_matches('/');
+    if !root.contains(char::is_whitespace) {
+        return Cow::Borrowed(prompt);
+    }
+    Cow::Owned(prompt.replace(&format!("{root}/"), "./").replace(&format!("{}/", root.replace(' ', "\\ ")), "./"))
 }
 
 fn strip_location_suffixes(mut path: &str) -> &str {
@@ -98,8 +112,13 @@ pub fn relative(root: &Path, path: &str, home: Option<&str>) -> String {
 
 /// `*` and `?` inside a path segment, `**` as a whole segment for any number of segments.
 /// A trailing `/` means everything below. A pattern with no `/` is tried on every segment
-/// of the path, so `.env` and `*.pem` match at any depth. ASCII case is ignored.
+/// of the path, so `.env` and `*.pem` match at any depth. ASCII case is ignored. An accent that is
+/// written as a sign of its own (as macOS names files) makes one letter with the one before it,
+/// which then matches any.
 pub fn glob_matches(pattern: &str, path: &str) -> bool {
+    if [pattern, path].iter().any(|text| text.contains(is_an_accent)) {
+        return can_be_covered(&with_whole_letters(pattern), &with_whole_letters(path));
+    }
     let pattern = if pattern.ends_with('/') { format!("{pattern}**") } else { pattern.to_string() };
     let path_segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     if pattern.contains('/') {
@@ -107,6 +126,24 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
         return segments_match(&pat, &path_segments);
     }
     path_segments.iter().any(|s| segment_matches(&pattern, s))
+}
+
+fn is_an_accent(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}')
+}
+
+fn with_whole_letters(text: &str) -> String {
+    let mut whole = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_an_accent(c) {
+            if whole.pop().is_some() {
+                whole.push('?');
+            }
+        } else {
+            whole.push(c);
+        }
+    }
+    whole
 }
 
 fn segments_match(pattern: &[&str], path: &[&str]) -> bool {
@@ -147,6 +184,22 @@ mod tests {
         for (pat, path) in no {
             assert!(!glob_matches(pat, path), "{pat} should not match {path}");
         }
+    }
+
+    #[test]
+    fn an_accent_is_part_of_its_letter_however_it_is_written() {
+        for (glob, path) in [("caf\u{e9}/**", "cafe\u{301}/k.txt"), ("cafe\u{301}/**", "caf\u{e9}/k.txt"), ("cafe\u{301}.md", "a/cafe\u{301}.md")] {
+            assert!(glob_matches(glob, path), "{glob} {path}");
+        }
+        assert!(!glob_matches("caf\u{e9}/**", "cafe\u{301}s/k.txt") && !glob_matches("secrets/**", "cafe\u{301}/k.txt"));
+    }
+
+    #[test]
+    fn a_root_with_a_space_in_it_is_taken_off_too() {
+        for prompt in ["cat \"/work/my app/secrets/a key\"", "read /work/my\\ app/secrets/key now", "/work/my app/src/../secrets/key"] {
+            assert!(mentioned_paths(Path::new("/work/my app"), prompt, None).iter().any(|path| glob_matches("secrets/**", path)), "{prompt}");
+        }
+        assert!(!mentioned_paths(Path::new("/work/my app"), "/work/other app/secrets/key", None).iter().any(|path| glob_matches("secrets/**", path)));
     }
 
     #[test]

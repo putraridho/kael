@@ -2,7 +2,8 @@
 
 use kael_providers::domain::availability::{Availability, State};
 use kael_providers::domain::funding::Funding;
-use kael_providers::domain::login_hints::{install_hint, login_command};
+use kael_providers::domain::login_hints::{install_hint, login_again, login_command, OPENCODE_KEY};
+use kael_providers::domain::readiness::NO_GO_PLAN_STEP;
 use kael_shared::ProviderId;
 
 use super::{check, steps, Check, Severity};
@@ -19,8 +20,15 @@ pub(super) fn no_provider_check(ready: &[ProviderId]) -> Option<Check> {
     })
 }
 
+/// Kael can't see this setting, and with it on OpenCode charges credit instead of stopping.
+const USE_BALANCE: &str = "check on OpenCode's Go page that \"Use balance\" is off, or work past a limit is charged to your credit";
+
+/// How `a` stands.
 pub(super) fn provider_check(a: &Availability, env_path: &str, funding: Option<Funding>) -> Check {
     let name = a.provider.as_str();
+    if a.provider == ProviderId::OpenCodeGo && a.state != State::Ready {
+        return go_check(a, env_path);
+    }
     let (severity, title, mut fix) = match a.state {
         State::Ready if funding.is_some_and(|f| !f.is_native()) => (Severity::Info, format!("{name} is ready, billing is not a plan"), Vec::new()),
         State::Ready => (Severity::Ok, format!("{name} is ready"), Vec::new()),
@@ -34,6 +42,23 @@ pub(super) fn provider_check(a: &Availability, env_path: &str, funding: Option<F
     check(provider_id(a.provider), title, severity, provider_detail(a, funding), fix)
 }
 
+/// OpenCode Go when it can't run. Without a key it is one line, and with a key that has no such plan
+/// no warning: most people have no such plan, and OpenCode's other keys have the same name.
+fn go_check(a: &Availability, env_path: &str) -> Check {
+    let name = a.provider.as_str();
+    let (severity, title, fix) = match a.state {
+        State::NoKey => {
+            let how = format!("Optional: OpenCode's Go plan, a flat price a month. {}", login_steps(a.provider, env_path).join(" "));
+            return check(provider_id(a.provider), format!("{name} is not set up"), Severity::Info, how, Vec::new());
+        }
+        State::NoPlan => (Severity::Info, format!("{name} is off: no Go plan"), vec![NO_GO_PLAN_STEP.to_string()]),
+        State::NotLoggedIn => (Severity::Warn, format!("{name}: OpenCode refused the key"), vec![format!("Check the key: {}", login_again(a.provider))]),
+        State::NotInstalled => (Severity::Warn, format!("{name} can't run yet"), install_steps(a.provider)),
+        State::Ready | State::Unknown => (Severity::Warn, format!("{name}: could not tell if it is usable"), unknown_steps(a.provider)),
+    };
+    check(provider_id(a.provider), title, severity, provider_detail(a, None), fix)
+}
+
 /// One stable id per provider, for renderers that want to find a check.
 pub(super) fn provider_id(p: ProviderId) -> &'static str {
     match p {
@@ -42,6 +67,7 @@ pub(super) fn provider_id(p: ProviderId) -> &'static str {
         ProviderId::Codex => "provider-codex",
         ProviderId::Gemini => "provider-gemini",
         ProviderId::Grok => "provider-grok",
+        ProviderId::OpenCodeGo => "provider-opencode-go",
         ProviderId::Oathbreaker => "provider-oathbreaker",
         ProviderId::NanoGpt => "provider-nanogpt",
         ProviderId::Uncensored => "provider-uncensored",
@@ -57,7 +83,8 @@ fn provider_detail(a: &Availability, funding: Option<Funding>) -> String {
         }
         match &a.models {
             Some(models) if !models.is_empty() => parts.push(format!("models: {}", models.join(", "))),
-            _ => parts.push("models: all the router knows for it".to_string()),
+            Some(_) => parts.push("its service lists no model that Kael can use now".to_string()),
+            None => parts.push("models: all the router knows for it".to_string()),
         }
     }
     if !a.detail.is_empty() {
@@ -71,6 +98,9 @@ fn provider_detail(a: &Availability, funding: Option<Funding>) -> String {
     }
     if a.provider == ProviderId::DeepSeek && a.state != State::NotInstalled {
         parts.push("billed per token; adding a key creates no subscription".to_string());
+    }
+    if a.provider == ProviderId::OpenCodeGo && a.state == State::Ready {
+        parts.push(USE_BALANCE.to_string());
     }
     parts.join("; ")
 }
@@ -107,6 +137,7 @@ pub fn login_steps(provider: ProviderId, env_path: &str) -> Vec<String> {
             format!("or set XAI_API_KEY=<key> in {env_path} (billed per token by xAI)"),
         ],
         ProviderId::DeepSeek => vec![format!("Add DEEPSEEK_API_KEY=<key> to {env_path} (billed per token)")],
+        ProviderId::OpenCodeGo => vec![format!("Create a key at https://opencode.ai/console, in the workspace that has the plan, and add {OPENCODE_KEY}=<key> to {env_path}")],
         ProviderId::Oathbreaker | ProviderId::NanoGpt => kael_providers::domain::login_hints::uncensored_key_steps(env_path)
             .into_iter()
             .filter(|step| kael_providers::domain::login_hints::host_key(provider).is_some_and(|key| step.contains(key)))

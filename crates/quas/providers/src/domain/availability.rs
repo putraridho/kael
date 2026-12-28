@@ -23,6 +23,7 @@ pub mod gemini;
 pub mod grok;
 pub mod host;
 pub mod mise;
+pub mod opencode_go;
 pub mod render;
 pub mod retry;
 pub mod uncensored;
@@ -81,6 +82,18 @@ pub struct Availability {
 /// probe is promoted to verified by changing one match arm.
 fn is_verified(provider: ProviderId) -> bool {
     matches!(provider, ProviderId::Claude | ProviderId::Codex | ProviderId::DeepSeek)
+}
+
+impl Availability {
+    /// The state in words. OpenCode Go is no program of its own, so it is never "not installed":
+    /// `claude` is missing, as [`Availability::detail`] says.
+    fn state_label(&self) -> &'static str {
+        match (self.provider, self.state) {
+            (ProviderId::OpenCodeGo, State::NotInstalled) => opencode_go::NOT_READY,
+            (ProviderId::OpenCodeGo, State::NotLoggedIn) => opencode_go::KEY_REFUSED,
+            _ => self.state.label(),
+        }
+    }
 }
 
 pub(crate) fn avail(provider: ProviderId, state: State, detail: impl Into<String>) -> Availability {

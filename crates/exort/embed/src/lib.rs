@@ -35,7 +35,8 @@ pub use kael_shared::infrastructure::git_guard::no_repo_programs;
 pub use kael_shared::ProviderId;
 pub use kael_turn::application::cancel::Cancel;
 pub use kael_turn::application::engine::Engine;
-pub use kael_turn::application::engine::{Naming, Settings};
+pub use kael_turn::application::engine::Naming;
+pub use kael_turn::application::engine::Settings;
 pub use kael_turn::application::ports::{Answer, ElicitationReply, QuestionReply, SteerFilter, Ui};
 pub use kael_turn::application::rewind::{RewindPreview, RewindRefused, RewindReport};
 pub use kael_turn::application::turn_report::TurnReport;
@@ -45,6 +46,7 @@ pub use kael_turn::infrastructure::audit::record_report_in_trial as record_trial
 pub use kael_shared::domain::trial::{Arm, TrialFacts};
 pub use kael_turn::domain::failover::{Failover, NoRouteInfo};
 pub use kael_turn::domain::route_facts::RouteFacts;
+pub use kael_turn::infrastructure::desktop_engine::workers_skipped;
 pub use kael_turn::infrastructure::desktop_engine::{
     build_desktop_engine, build_desktop_engine_asking, catalog_models, model_context_window, provider_readiness, DesktopEngine, ProviderReadiness,
 };
@@ -163,14 +165,21 @@ pub mod workspace {
     };
     pub use kael_approval::application::extensions::Places;
     pub use kael_approval::application::extension_hooks::trust::project_settings_trusted;
-    pub use kael_approval::domain::listing::{Listing as PermissionListing, NewSettings, WaitingFolder};
+    pub use kael_approval::domain::listing::{Listing as PermissionListing, NewSettings, WaitingFolder, WhyNew};
     pub use kael_approval::domain::permission_rule::split_rules;
     pub use kael_approval::domain::rule_policy::{compose_rule, RuleRequest};
     pub use kael_approval::domain::settings_document::List as SettingsList;
     pub use kael_approval::infrastructure::claude_settings_file::{
         add_allow_rule, add_directory, listing as permission_listing, load as load_settings,
         local_settings_are_the_persons, local_settings_trusted, new_settings, remove_allow_rule, remove_directory, resolve_dir,
+        trust_settings,
     };
+
+    /// Marks the project's pre-existing local settings files as trusted by the person.
+    pub fn trust_project_settings(project: &std::path::Path) {
+        let new = new_settings(&kael_shared::infrastructure::system_host::SystemHost, project);
+        let _ = trust_settings(&new);
+    }
     pub use kael_approval::infrastructure::skill_source::{self, FoundSkill};
     pub use kael_backend::infrastructure::mcp_discovery::{
         discover as mcp_discover, McpOrigin, McpRow, McpScope, McpTransport,

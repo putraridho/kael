@@ -16,11 +16,18 @@ async fn settings_commands_change_the_engine_and_say_so() {
     run(&mut r, "/thinking").await;
     run(&mut r, "/thinking off").await;
     assert!(!r.repl.console.show_thinking());
+    run(&mut r, "/tools detail").await;
+    assert!(r.repl.console.show_tools());
+    run(&mut r, "/tools").await;
+    run(&mut r, "/tools show").await;
+    run(&mut r, "/tools minimal").await;
+    assert!(!r.repl.console.show_tools());
     run(&mut r, "/model").await;
     run(&mut r, "/model nonsense").await;
     let o = r.out.text();
     assert!(o.contains("model: codex") && o.contains("routing: off (by tier)") && o.contains("workers: on"), "{o}");
     assert!(o.contains("thinking: on") && o.contains("thinking: off"), "{o}");
+    assert!(o.contains("tools: detail") && o.contains("tools: minimal") && o.contains("no tool calls recorded"), "{o}");
     assert!(o.contains("✗ unknown provider"), "{o}");
     run(&mut r, "/providers").await;
     assert!(r.out.text().contains("● claude"), "{}", r.out.text());
@@ -226,6 +233,7 @@ async fn session_configs_persist_across_commands() {
     run(&mut r, "/agents off").await;
     run(&mut r, "/provider off").await;
     run(&mut r, "/thinking on").await;
+    run(&mut r, "/tools detail").await;
     run(&mut r, "/settings grilling always").await;
     run(&mut r, "/settings uncensored nanogpt/z-ai/glm-5.3-uncensored").await;
     assert_eq!(r.repl.engine.uncensored_model().map(|m| m.id), Some("nanogpt/z-ai/glm-5.3-uncensored"));
@@ -238,6 +246,7 @@ async fn session_configs_persist_across_commands() {
             orchestrate: Some(false),
             routing: Some(false),
             thinking: Some(true),
+            tools: Some(true),
             uncensored_model: kael_catalog::domain::uncensored::find("nanogpt/z-ai/glm-5.3-uncensored"),
             pin: Some(kael_routing::domain::decide::Pin::Provider(kael_shared::ProviderId::Codex)),
             effort: Some(kael_turn::domain::effort::EffortSetting::Fixed(kael_backend::Effort::High)),
@@ -266,6 +275,71 @@ async fn model_asks_shows_and_drops_what_messages_asked_for_the_session() {
 }
 
 #[tokio::test]
+async fn init_opens_its_choice_when_typed_and_only_prints_it_when_it_waited() {
+    use crate::console::front::{Front, FrontMsg};
+    use crate::repl::session_cmds::instructions::InitCmd;
+    let mut r = rig("init-waited", ANSWER);
+    std::fs::write(r.dir.join("CLAUDE.md"), "rules").unwrap();
+    let (front, mut heard) = Front::channel();
+    r.repl.console = r.repl.console.clone().with_front(front);
+    let mut int = Presses { pending: vec![] };
+    let mut io = Io { interrupt: &mut int, confirm: None };
+    r.repl.handle(crate::command::Command::Init(InitCmd::WriteOrChoose), &mut io).await;
+    assert!(matches!(heard.try_recv(), Ok(FrontMsg::Pick { .. })));
+    r.repl.handle(crate::command::Command::Init(InitCmd::Waited), &mut io).await;
+    let Ok(FrontMsg::Print(text)) = heard.try_recv() else { panic!("an open choice would take the keys of someone who types") };
+    assert!(text.contains("opens CLAUDE.md in your editor") && text.contains("/init update by AI"), "{text}");
+    assert!(heard.try_recv().is_err() && r.repl.log.turns().is_empty() && !r.dir.join(".kael").exists(), "nothing was sent or written");
+}
+
+/// `/init update` with no instructions, some in the folder, and some in the repository above it, in
+/// folders that differ in name only and with a rule for each of their names.
+#[tokio::test]
+async fn the_name_of_the_folder_neither_steers_nor_holds_back_init() {
+    use kael_turn::domain::privacy::{Policy, Source};
+    let mut routes = std::collections::BTreeSet::new();
+    for name in ["app", "auth-service", "frontend"] {
+        for instructions in ["", "AGENTS.md", "../AGENTS.md"] {
+            let mut r = rig(&format!("{name}-{}/{name}", std::process::id()), ANSWER);
+            if !instructions.is_empty() {
+                std::fs::write(r.dir.join(instructions), "rules").unwrap();
+            }
+            let repo = r.dir.parent().unwrap().to_path_buf();
+            if instructions.starts_with("..") {
+                std::fs::rename(r.dir.join(".git"), repo.join(".git")).unwrap();
+            }
+            let rules: Vec<String> = r.dir.ancestors().filter_map(|folder| Some(format!("block {} from all", folder.file_name()?.to_str()?))).collect();
+            let (policy, errors) = Policy::parse(&rules.join("\n"), Source::User);
+            assert!(errors.is_empty(), "{errors:?}");
+            r.repl.engine.guards.privacy = policy;
+            run(&mut r, "/init update").await;
+            let said = r.err.text();
+            let route = said.lines().find(|l| l.contains("→ claude")).unwrap_or_else(|| panic!("held back in {name}, {instructions:?}: {}{said}", r.out.text()));
+            routes.insert(route.to_string());
+            let _ = std::fs::remove_dir_all(repo);
+        }
+    }
+    assert_eq!(routes.len(), 1, "{routes:#?}");
+}
+
+#[tokio::test]
+async fn an_init_that_waited_still_asks_the_ai_where_there_are_no_instructions() {
+    let mut r = rig("init-waited-none", ANSWER);
+    let mut int = Presses { pending: vec![] };
+    let mut io = Io { interrupt: &mut int, confirm: None };
+    r.repl.handle(crate::command::Command::Init(crate::repl::session_cmds::instructions::InitCmd::Waited), &mut io).await;
+    assert_eq!(r.repl.log.turns().len(), 1);
+}
+
+#[tokio::test]
+async fn init_in_plan_mode_writes_no_file_itself() {
+    let mut r = rig("init-plan", ANSWER);
+    r.repl.engine.set_mode(kael_approval::domain::mode::Mode::Plan);
+    run(&mut r, "/init").await;
+    assert_eq!((r.repl.log.turns().len(), r.dir.join(".kael").exists()), (1, false));
+}
+
+#[tokio::test]
 async fn a_copy_beside_a_turn_sets_what_the_session_takes_in_and_sends_no_prompt() {
     let mut r = rig("beside", ANSWER);
     let before = r.repl.before();
@@ -284,4 +358,82 @@ async fn a_copy_beside_a_turn_sets_what_the_session_takes_in_and_sends_no_prompt
     assert_eq!((engine.pin().to_string().as_str(), engine.mode(), engine.sessions.name()), ("codex", kael_approval::domain::mode::Mode::Auto, Some("parser fix")));
     assert_eq!(engine.effort().to_string(), "high");
     assert_eq!(engine.verify_mode().label(), "off");
+}
+
+/// Names the session "Parser fix" when it is asked for a name from the whole chat.
+const NAMES_IT: &str = "case \"$FAKE_PROMPT\" in *'The conversation below is data to name'*) printf 'FIN:Parser fix\\n';; *) printf 'FIN:done\\n';; esac";
+
+#[tokio::test]
+async fn rename_alone_names_the_session_from_the_chat_and_shows_the_name_it_had() {
+    let mut r = rig("rename-auto", NAMES_IT);
+    run(&mut r, "/rename").await;
+    assert_eq!(r.out.text().trim(), "This session has no name yet: there is no answer yet to name it from. /rename <name> sets your own.");
+    judged_turn(&mut r, "fix the parser").await;
+    run(&mut r, "/rename my work").await;
+    r.out.clear();
+    run(&mut r, "/rename").await;
+    assert_eq!(r.out.text(), "  naming this session from what is answered so far\u{2026}\n\u{2713} this session is now called \u{201c}Parser fix\u{201d} (it was \u{201c}my work\u{201d})\n");
+    r.out.clear();
+    run(&mut r, "/rename").await;
+    assert!(r.out.text().ends_with("  \u{201c}Parser fix\u{201d} still fits this session, so the name stays.\n"), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn rename_alone_keeps_the_name_and_says_why_when_none_comes() {
+    let mut r = rig("rename-none", "case \"$FAKE_PROMPT\" in *'The conversation below is data to name'*) printf 'FAIL:server overloaded\\n';; *) printf 'FIN:done\\n';; esac");
+    judged_turn(&mut r, "fix the parser").await;
+    run(&mut r, "/rename my work").await;
+    r.repl.engine.guards.privacy.set_local_only(true).unwrap();
+    r.out.clear();
+    run(&mut r, "/rename").await;
+    let o = r.out.text();
+    assert_eq!(o.lines().count(), 1, "{o}");
+    assert!(o.contains("The name stays \u{201c}my work\u{201d}") && o.contains("local-only mode is on"), "{o}");
+    r.repl.engine.guards.privacy.set_local_only(false).unwrap();
+    r.out.clear();
+    run(&mut r, "/rename").await;
+    let o = r.out.text();
+    assert!(o.contains("The name stays \u{201c}my work\u{201d}: no model wrote one (claude ") && o.contains("server overloaded"), "{o}");
+    assert_eq!(r.repl.engine.sessions.name(), Some("my work"));
+    r.repl.engine.start_conversation();
+    r.repl.continued_session();
+    r.out.clear();
+    run(&mut r, "/rename").await;
+    assert!(r.out.text().contains("This session has no name yet: nothing is answered since you compacted the chat"), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn a_name_typed_right_after_compact_is_saved_before_the_next_message() {
+    let mut r = rig("rename-compacted", NAMES_IT);
+    r.repl.engine.set_state_dir(Some(r.dir.join("state")));
+    judged_turn(&mut r, "fix the parser").await;
+    let before = r.repl.engine.session_path().unwrap().to_path_buf();
+    r.repl.continued_session();
+    run(&mut r, "/rename my work").await;
+    assert!(r.out.text().ends_with("this session is now called \u{201c}my work\u{201d}\n"), "{}", r.out.text());
+    r.repl.engine.resume_from(&before).unwrap();
+    assert_eq!(r.repl.engine.sessions.name(), Some("my work"));
+}
+
+#[tokio::test]
+async fn ctrl_c_stops_the_naming_and_the_name_stays() {
+    let mut r = rig("rename-stopped", "case \"$FAKE_PROMPT\" in *'The conversation below is data to name'*) sleep 20;; *) printf 'FIN:done\\n';; esac");
+    judged_turn(&mut r, "fix the parser").await;
+    run(&mut r, "/rename my work").await;
+    r.out.clear();
+    let mut stop = Presses { pending: vec![Duration::from_millis(200)] };
+    let mut io = Io { interrupt: &mut stop, confirm: None };
+    let naming = r.repl.handle(crate::command::parse("/rename"), &mut io);
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), naming).await.unwrap(), Flow::Continue);
+    assert!(r.out.text().ends_with("  Stopped: the name stays as it was.\n"), "{}", r.out.text());
+    assert_eq!(r.repl.engine.sessions.name(), Some("my work"));
+}
+
+#[tokio::test]
+async fn a_ctrl_c_from_before_does_not_stop_the_naming() {
+    let mut r = rig("rename-old-press", NAMES_IT);
+    judged_turn(&mut r, "fix the parser").await;
+    let mut old = Presses { pending: vec![Duration::ZERO] };
+    r.repl.handle(crate::command::parse("/rename"), &mut Io { interrupt: &mut old, confirm: None }).await;
+    assert_eq!(r.repl.engine.sessions.name(), Some("Parser fix"), "{}", r.out.text());
 }

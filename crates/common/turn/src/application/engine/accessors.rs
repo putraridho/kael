@@ -175,6 +175,11 @@ impl Engine {
         self.mode
     }
 
+    /// What auto mode skipped in this conversation, shared with the copies of this engine.
+    pub fn skips(&self) -> &crate::application::skips::Skips {
+        &self.skips
+    }
+
     /// Applies from the next turn on. A running turn hears of it through
     /// [`Engine::follow_settings`].
     pub fn set_mode(&mut self, mode: Mode) {
@@ -483,8 +488,8 @@ impl Engine {
         waiting_notice(&waiting, at).filter(|_| news)
     }
 
-    /// What to tell the person of settings that turned up in their own file after Codex worked
-    /// there, once for each change. `at` as for [`Engine::folder_news`].
+    /// What to tell the person of settings in their own file that something else may have written,
+    /// once for each change. `at` as for [`Engine::folder_news`].
     pub fn settings_news(&mut self, at: &str) -> Option<String> {
         let new = self.remembered_rules.new_settings(&self.dir);
         let now: std::collections::BTreeSet<String> = new.iter().flat_map(|new| new.each()).collect();

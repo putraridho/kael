@@ -496,6 +496,7 @@ mod tests {
             verification: None,
             quality: Default::default(),
             route: None,
+            skipped: Vec::new(),
         }
     }
 

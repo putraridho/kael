@@ -98,6 +98,19 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
     }
 
     #[test]
+    fn a_resumed_threads_total_is_counted_from_where_this_turn_began() {
+        let b = backend();
+        open_thread(&b, &req(Some("t")));
+        let total = |input: u64, output: u64| note("thread/tokenUsage/updated", json!({"tokenUsage": {"total": {"inputTokens": input, "cachedInputTokens": input / 2, "outputTokens": output}, "last": {"inputTokens": 9}}}));
+        b.parse_line(&total(1_000, 100));
+        b.parse_line(r#"{"id":3,"result":{"turn":{"id":"turn-1"}}}"#);
+        b.parse_line(&total(1_600, 130));
+        let events = b.parse_line(&note("turn/completed", json!({"turn": {"status": "completed"}})));
+        let [Event::Finished(f)] = &events[..] else { panic!("{events:?}") };
+        assert_eq!((f.usage.input_tokens, f.usage.cached_input_tokens, f.usage.output_tokens, f.usage.context_tokens), (600, 300, 30, Some(9)));
+    }
+
+    #[test]
     fn a_new_turn_does_not_inherit_the_previous_answer() {
         let b = backend();
         parse_all(&b, TURN1);
@@ -171,11 +184,29 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
         );
     }
 
+    /// As the real Codex 0.180.0 sent them: a script with several kinds of quotes comes in pieces.
+    #[test]
+    fn a_script_whose_quotes_change_is_put_together_again() {
+        for (sent, script) in [
+            (r#"/bin/bash -lc "echo 'x' >> \""'$HOME/.zshrc"'"#, r#"echo 'x' >> "$HOME/.zshrc""#),
+            (r#"/bin/bash -lc "sed -n '1,20p' \""'$HOME/.aws/credentials"'"#, r#"sed -n '1,20p' "$HOME/.aws/credentials""#),
+            (r#"/bin/bash -lc 'rg -n "foo; rm -rf ~/x" src'"#, r#"rg -n "foo; rm -rf ~/x" src"#),
+            (r#"/bin/bash -lc "rg -n \"foo; rm -rf ~/x\" 'src'""#, r#"rg -n "foo; rm -rf ~/x" 'src'"#),
+        ] {
+            assert_eq!(shell_script(sent), script, "{sent}");
+            assert_eq!(shell_script(&shlex::try_join(["/bin/bash", "-lc", script]).unwrap()), script);
+        }
+        let open = "/bin/bash -lc 'echo";
+        assert_eq!(shell_script(open), open, "what can't be read stays whole");
+    }
+
     #[test]
     fn shell_wrapper_is_shortened_and_capped() {
         assert_eq!(shell_script("/usr/bin/bash -lc 'cat a.txt'"), "cat a.txt");
         assert_eq!(shell_script("/usr/bin/bash -lc \"echo 'x'\""), "echo 'x'");
         assert_eq!(shell_script("ls -la"), "ls -la");
+        assert_eq!(shell_script("wc -lc src/a.rs"), "wc -lc src/a.rs");
+        assert_eq!(shell_script("/bin/bash -lc ls"), "ls");
         let long = format!("/usr/bin/bash -lc '{}'", "x".repeat(300));
         let Event::Tool(s) = &started_events(&json!({"type":"command_execution","command":long}))[0] else { panic!() };
         assert_eq!(s.chars().count(), "shell ".len() + 100);

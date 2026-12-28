@@ -1,0 +1,9 @@
+{"v":1,"type":"event","task":"t1","n":1,"at_ms":1798250000000,"kind":"user","text":"count the versions"}
+{"v":2,"type":"event","task":"t1","n":2,"at_ms":1798250001000,"kind":"user","text":"from the future"}
+{"v":1,"type":"event","task":"t1","n":2,"at_ms":1798250002000,"kind":"user","text":"second"}
+{"v":0,"type":"event","task":"t1","n":3,"at_ms":1798250003000,"kind":"user","text":"from the past"}
+{"v":1,"type":"event","task":"t1","n":3,"at_ms":1798250004000,"kind":"text","answer":1,"text":"Three"}
+{"type":"event","task":"t1","n":4,"at_ms":1798250005000,"kind":"user","text":"no version"}
+{"v":1,"type":"event","task":"t1","n":4,"at_ms":1798250006000,"kind":"text","answer":2,"text":"Four"}
+{"v":1,"type":"event","task":"t1","n":5,"at_ms":1798250007000,"kind":"user"
+{"v":1,"type":"event","task":"t1","n":5,"at_ms":1798250008000,"kind":"turn_ended","turn":1,"status":"answered","text":"Done."}

@@ -67,8 +67,8 @@ fn find_link(chars: &[char], at: usize) -> Option<(usize, usize)> {
     (chars[end] == ')' && end > close + 2).then_some((close, end))
 }
 
-/// `text (url)` with the text drawn as a link and the url faint, or just the url (as a link)
-/// when the text is the url.
+/// `text (url)` with the text drawn as a link and the url faint, or just the text/url (as a link)
+/// when the text is the url or the target is a local `file://` URI.
 fn push_link(out: &mut Vec<Tok>, text: &str, url: &str, base: Span) {
     if text == url {
         push_tok(out, url, Span::Link);
@@ -76,6 +76,9 @@ fn push_link(out: &mut Vec<Tok>, text: &str, url: &str, base: Span) {
     }
     for t in parse_inline(text, base) {
         push_tok(out, &t.text, if t.span == Span::Code { Span::Code } else { Span::Link });
+    }
+    if url.starts_with("file://") {
+        return;
     }
     push_tok(out, " ", base);
     push_tok(out, &format!("({url})"), Span::Dim);

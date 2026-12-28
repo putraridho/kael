@@ -10,6 +10,12 @@ pub fn count(n: usize, noun: &str) -> String {
     plural(n, noun, &format!("{noun}s"))
 }
 
+/// `name` as it is typed after a command: in quotes when it has a space.
+pub fn as_typed(name: &str) -> String {
+    let quote = if name.contains('"') { '\'' } else { '"' };
+    if name.contains(char::is_whitespace) { format!("{quote}{name}{quote}") } else { name.to_string() }
+}
+
 /// A token count the way people read it: `189`, `1.2K`, `45K`, `1.2M`.
 pub fn human_count(n: u64) -> String {
     fn scaled(n: u64, unit: u64, suffix: &str) -> String {

@@ -50,6 +50,15 @@ fn what_a_command_beside_the_turn_makes_for_the_session_goes_on_as_if_typed() {
 }
 
 #[test]
+fn a_skipped_call_is_looked_at_beside_the_turn_and_then_waits_for_it() {
+    let mut a = app();
+    assert!(matches!(sent_during_a_turn(&mut a, "/skipped 1").as_slice(), [Action::RunNow(_)]));
+    assert!(a.queue.is_empty());
+    assert!(a.on_front(FrontMsg::Submit("/skipped 1".into())).is_empty());
+    assert_eq!(a.queue, ["/skipped 1"]);
+}
+
+#[test]
 fn quit_stops_the_turn_first_and_copy_takes_the_last_answer() {
     let mut a = app();
     assert!(matches!(sent_during_a_turn(&mut a, "/quit").as_slice(), [Action::Stop]));
@@ -66,8 +75,10 @@ fn a_typo_is_said_at_once_and_a_custom_command_waits_for_the_turn() {
     let commands = dir.join(".jev/commands");
     std::fs::create_dir_all(&commands).unwrap();
     std::fs::write(commands.join("ship.md"), "Ship it: $ARGUMENTS\n").unwrap();
+    std::fs::write(commands.join("Fix-Bug.md"), "Fix it\n").unwrap();
     let mut a = App::new(dir.clone(), History::from_entries(&[]), Mode::Edit, "auto".into(), Vec::new());
     assert!(matches!(sent_during_a_turn(&mut a, "/stauts").as_slice(), [Action::Explain(t)] if t == "/stauts"));
+    assert!(matches!(sent_during_a_turn(&mut a, "/fix-bug").as_slice(), [Action::Problem(why)] if why.contains("`Fix-Bug` is not a usable name")));
     assert!(matches!(sent_during_a_turn(&mut a, "/ship now").as_slice(), [Action::Steer(t)] if t == "/ship now"));
     assert_eq!(a.queue.iter().cloned().collect::<Vec<_>>(), vec!["/ship now".to_string()]);
 }
@@ -111,4 +122,23 @@ fn only_ctrl_c_presses_again_on_what_is_stopping() {
     assert!(a.on_key(ctrl_c, Instant::now()).iter().any(|x| matches!(x, Action::Stop)));
     a.on_front(FrontMsg::TurnEnded);
     assert!(matches!(a.on_front(FrontMsg::TurnStarted).as_slice(), [Action::Stop]), "the next part is stopped too");
+}
+
+#[test]
+fn a_plugins_command_that_cannot_run_says_so_at_once() {
+    let mut a = app();
+    let dir = kael_testkit::scratch_dir::scratch_dir("while-working", "plugin").canonicalize().unwrap();
+    for (file, text) in [(".claude-plugin/plugin.json", r#"{"name":"kit"}"#), ("commands/go.md", "Go")] {
+        let file = dir.join(".claude/skills/kit").join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    a.project = dir;
+    a.on_front(FrontMsg::TurnStarted);
+    typed(&mut a, "/kit:go there");
+    let out = a.on_key(key(KeyCode::Enter), Instant::now());
+    assert!(matches!(out.as_slice(), [Action::Problem(why)] if why == "the plugin kit waits for your yes: /plugins"), "{out:?}");
+    typed(&mut a, "/kit:nope");
+    let out = a.on_key(key(KeyCode::Enter), Instant::now());
+    assert!(matches!(out.as_slice(), [Action::Explain(text)] if text == "/kit:nope"), "{out:?}");
 }

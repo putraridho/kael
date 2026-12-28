@@ -9,7 +9,7 @@ use kael_backend::infrastructure::mcp_new_server::named_in;
 
 fn has(name: &str, provider: Provider) -> Listed {
     let held = Held { provider, file: None, target: "x".into(), remote: false, health: McpHealth::Unknown, values: Vec::new(), hidden: None };
-    Listed { name: name.into(), place: Place::Everywhere, held: vec![held] }
+    Listed { name: name.into(), place: Place::Everywhere, held: vec![held], brought: None }
 }
 
 fn form() -> McpAddForm {

@@ -27,7 +27,7 @@ use crate::application::ports::{AttemptLog, Created};
 use crate::infrastructure::adapters;
 use crate::infrastructure::delegation_log::{handoff_key, recent_delegations};
 use crate::infrastructure::worker_file::Store;
-use crate::application::ports::{LeaveNow, Screen, WorkerPolicy};
+use crate::application::ports::{LeaveNow, OnSkip, Screen, WorkerPolicy};
 use crate::domain::leave::Leave;
 use crate::infrastructure::git_worktrees::GitWorktrees;
 use crate::application::ports::CheckRun;
@@ -55,7 +55,7 @@ mod ids_and_logs;
 mod pilot;
 mod mailbox;
 
-const PROVIDERS: [ProviderId; 5] = [Claude, DeepSeek, Codex, Gemini, Grok];
+const PROVIDERS: [ProviderId; 6] = [Claude, DeepSeek, Codex, Gemini, Grok, ProviderId::OpenCodeGo];
 const NOW: u64 = 1_760_000_000_000;
 
 /// A "CLI" that is a shell script with canned lines: `FIN:text`, `FAIL:message`.
@@ -99,6 +99,7 @@ struct FakeWorktrees {
     unapplied: Mutex<Vec<String>>,
     pruned: Mutex<Vec<PathBuf>>,
     apply_fails: bool,
+    diff_fails: std::sync::atomic::AtomicBool,
     unapply_fails: bool,
     create_fails: bool,
     /// Every `create` and `apply` takes this long, like a big checkout would.
@@ -196,6 +197,9 @@ impl Worktrees for Arc<FakeWorktrees> {
         self.create(id)
     }
     fn diff(&self, path: &Path) -> Result<String> {
+        if self.diff_fails.load(Ordering::SeqCst) {
+            bail!("index.lock exists");
+        }
         if let Some(p) = self.patch.lock().unwrap().clone() {
             return Ok(p);
         }
@@ -337,7 +341,7 @@ impl WorkerPolicy for OpenPolicy {
         kael_backend::TurnRequest { dir: dir.to_path_buf(), model: model.to_string(), prompt, images: vec![], session_id: None, mode, trust_project_settings: false, extra_dirs: vec![] }
     }
 
-    fn approver(&self, _dir: &Path, _read_only: bool, _repo: &Path, _leave: LeaveNow) -> Arc<dyn kael_backend::Approver> {
+    fn approver(&self, _dir: &Path, _read_only: bool, _repo: &Path, _leave: LeaveNow, _on_skip: OnSkip) -> Arc<dyn kael_backend::Approver> {
         Arc::new(kael_backend::NoApprover)
     }
 }

@@ -4,7 +4,7 @@
 
 pub mod daemon;
 mod json_rpc;
-mod proxy;
+pub mod proxy;
 pub mod lazy_delegator;
 mod tool_arguments;
 mod tool_schema;

@@ -11,6 +11,11 @@ mod handoff;
 mod orchestration;
 mod naming;
 mod limits;
+mod opencode_go;
+mod opencode_go_security;
+mod own_chat_files;
+mod own_chats;
+mod party;
 mod persistence;
 mod plan_list;
 mod quality;
@@ -21,10 +26,13 @@ mod turn_log;
 mod bench_turn;
 mod team;
 mod trial;
+mod unattended;
 mod uncensored;
 
-/// What the user asked, without the note every non-Claude prompt ends with.
+/// What the user asked, without the notes a prompt ends with: every one in auto mode, and every
+/// non-Claude one.
 fn asked(prompt: &str) -> &str {
+    let prompt = prompt.strip_suffix(format!("\n\n(kael: {})", kael_approval::domain::auto_skip::NOTE).as_str()).unwrap_or(prompt);
     prompt.strip_suffix(kael_shared::domain::background::with_note("").as_str()).unwrap_or(prompt)
 }
 
@@ -104,8 +112,9 @@ fn fake_cli(
     attempt_ms: &Arc<AtomicU64>,
     usage: Usage ) -> ScriptedCli {
     let (started, clock, attempt_ms) = (started.clone(), clock.clone(), attempt_ms.clone());
-    ScriptedCli::new(provider, script)
-        .session_id(SessionId::PerProvider)
+    let cli = ScriptedCli::new(provider, script);
+    let cli = if script.contains("ECHO:") { cli.steering() } else { cli };
+    cli.session_id(SessionId::PerProvider)
         .usage(usage)
         .recording_mcp(attached.clone())
         .on_start(move |req| {
@@ -148,9 +157,18 @@ struct Recorder {
     set_on_tool: Option<(tokio::sync::watch::Sender<super::Settings>, super::Settings)>,
     /// Kept so the running turn's channel stays open.
     sender: Option<tokio::sync::watch::Sender<super::Settings>>,
+    /// A message typed into the first attempt, for a script that says `ECHO:` when it took it.
+    typed: Option<&'static str>,
+    typing: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 impl Ui for Recorder {
+    fn steering(&mut self) -> Option<tokio::sync::mpsc::UnboundedReceiver<String>> {
+        let (to, messages) = tokio::sync::mpsc::unbounded_channel();
+        to.send(self.typed.take()?.to_string()).unwrap();
+        self.typing = Some(to);
+        Some(messages)
+    }
     fn route(&mut self, line: &str) {
         self.routes.push(line.into());
         self.seen.push("route:".into());
@@ -195,6 +213,8 @@ struct Rig {
     attempt_ms: Arc<AtomicU64>,
     /// The effort each attempt was started with, when it was given one.
     efforts: Arc<Mutex<Vec<backend::Effort>>>,
+    /// Each time a fake CLI was told to go on in a copy; Gemini's can't make one.
+    copies: Arc<Mutex<Vec<ProviderId>>>,
     /// What each fake attempt reports as its usage (read when the attempt starts).
     usage: Arc<Mutex<Usage>>,
     ui: Recorder,
@@ -229,6 +249,8 @@ fn rig_serving(dir: PathBuf, avail: Vec<Availability>, script: &'static str) -> 
     );
     let efforts = Arc::new(Mutex::new(Vec::new()));
     let ef = efforts.clone();
+    let copies = Arc::new(Mutex::new(Vec::new()));
+    let cp = copies.clone();
     let (s, st, fc, ck, at, fk, am, us) = (
         scripts.clone(),
         started.clone(),
@@ -246,15 +268,16 @@ fn rig_serving(dir: PathBuf, avail: Vec<Availability>, script: &'static str) -> 
         .with_backend_factory(Box::new(move |p| {
             fc.lock().unwrap().push(p);
             let script = s.lock().unwrap()[&p];
-            Box::new(fake_cli(p, script, &st, &at, &fk, &am, *us.lock().unwrap()).recording_effort(ef.clone()))
+            let cli = fake_cli(p, script, &st, &at, &fk, &am, *us.lock().unwrap()).recording_effort(ef.clone());
+            Box::new(if p == Gemini { cli } else { cli.copying(cp.clone()) })
         }))
         .with_git_status(Box::new(|_| " M src/a.rs\n".to_string()))
         .with_clock(Box::new(move || ck.load(Ordering::SeqCst)))
         .with_idle_timeout(Duration::from_millis(300))
         .with_turn_log(None);
     let mut engine = engine;
-    engine.mcp_discovery = Arc::new(Box::new(|_| Vec::new()));
-    Rig { engine, scripts, started, attached, factory_calls, clock, attempt_ms, efforts,
+    engine.mcp_discovery = Arc::new(Box::new(|_, _| Vec::new()));
+    Rig { engine, scripts, started, attached, factory_calls, clock, attempt_ms, efforts, copies,
         usage, ui: Recorder::default() }
 }
 

@@ -86,7 +86,7 @@ struct AnyTask {}
 
 /// How many tasks a task file (a JSON array of objects) holds; 0 when it is missing or not one.
 pub fn count_tasks(path: &Path) -> usize {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Vec<AnyTask>>(&t).ok()).map_or(0, |v| v.len())
+    kael_shared::application::file_of_anybody::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Vec<AnyTask>>(&t).ok()).map_or(0, |v| v.len())
 }
 
 /// "accepted 3/4 (n=4) 75% [30-95%]  rework 1  ~12k tokens per accepted", or nothing when no
@@ -201,6 +201,18 @@ pub fn bench_report(entries: &[Entry], project: &Path, cache: &CacheBook) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tasks_of_a_file_are_counted_unless_it_is_too_large() {
+        let file = std::env::temp_dir().join(format!("kael-bench-tasks-{}.json", std::process::id()));
+        let count = |spaces: usize| {
+            std::fs::write(&file, format!("[{{}}, {{}}]{}", " ".repeat(spaces))).unwrap();
+            count_tasks(&file)
+        };
+        let counts = (count(1), count(17 << 20));
+        let _ = std::fs::remove_file(&file);
+        assert_eq!((counts, count_tasks(&file)), ((2, 0), 0));
+    }
     use kael_shared::domain::acceptance::{Acceptance, Quality, Rejection, Rework};
 
     fn turn(model: &str, outcome: Outcome, ms: u64, out: u64) -> Entry {

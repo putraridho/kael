@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::listing::{listing_of, State};
-use super::manifest::{checked_path, read_manifest, reject_links};
+use super::manifest::{checked_path, read_file, read_manifest, reject_links};
 use super::pristine::is_pristine_copy;
 use super::{extensions_dir, fail, load_registry, save_registry, MarketError, Record, MANIFEST};
 use kael_shared::application::host::Host;
@@ -30,7 +30,7 @@ pub fn install(host: &dyn Host, user: &Path, source: &Path) -> Result<Installed,
         let rel_path = checked_path(rel)?;
         reject_links(&source, &rel_path, rel)?;
         let path = source.join(rel_path);
-        let bytes = std::fs::read(&path).map_err(|e| MarketError(format!("{rel}: {e}")))?;
+        let bytes = read_file(&path).map_err(|e| MarketError(format!("{rel}: {e}")))?;
         if sha256::hex(&bytes) != expected.to_ascii_lowercase() {
             return fail(format!("checksum mismatch for {rel}: the file is not what {} {} was published with; nothing was installed", manifest.name, manifest.version));
         }

@@ -6,10 +6,7 @@
 use kael_catalog::domain::uncensored::{key_of, split};
 use kael_shared::infrastructure::env_file as envfile;
 
-/// Where a turn goes when its host or key is missing: a local port nothing listens on, so the
-/// `claude` CLI fails at once and neither the prompt nor the user's own Claude login leaves the
-/// machine. Kael refuses such a turn before it starts; this is the backstop.
-pub const NOWHERE_URL: &str = "http://127.0.0.1:9";
+pub use kael_backend::infrastructure::select::NOWHERE_URL;
 
 /// [`route_with`] reading keys from the environment or `~/.kael.env`; the
 /// [`kael_backend::infrastructure::claude::claude_cli::Route`] of uncensored turns.

@@ -1,7 +1,7 @@
 //! What a line typed while a turn works does. A message, a skill, a recipe, a custom command
 //! or a built-in that asks the model (`/compact`, `/review`) waits for the turn, as a message
 //! does. Every other command runs at once: the session is busy with the turn, so a copy of it
-//! runs the command ([`crate::repl::session::Repl::beside`]), and what the command set reaches
+//! runs the command, and `/skipped 2` shows a long call whole there before it waits its turn ([`crate::repl::session::Repl::beside`]), and what the command set reaches
 //! the turn. What would pull the conversation or the files from under the turn stops it first:
 //! `/new` and `/clear` at once, `/resume`, `/fork`, `/undo`, `/rewind` and `/diff --review` once the copy
 //! found what they are to work on.
@@ -9,7 +9,9 @@
 use crate::command::Command;
 use crate::permissions_command::PermissionsCmd;
 use crate::repl::extended_commands::ExtCmd as TeamCmd;
+use crate::repl::session_cmds::instructions::InitCmd;
 use crate::repl::guard_commands::GuardCmd;
+use crate::repl::library_command::SessionsCmd;
 use crate::repl::project_command::ProjectCmd;
 use kael_approval::application::extensions::ExtCmd;
 
@@ -34,12 +36,22 @@ pub fn while_working(cmd: &Command) -> WhileWorking {
     match cmd {
         Command::Empty | Command::Quit | Command::Help | Command::Learn(_) | Command::Invalid(_) | Command::Copy => Screen,
         Command::Prompt(_) | Command::Shell(_) | Command::Note(_) | Command::Unknown { .. } => Queue,
-        Command::Compact(_) | Command::Init | Command::Review(_) => Queue,
+        Command::Compact(_) | Command::Init(InitCmd::WriteOrChoose | InitCmd::Waited | InitCmd::Update) | Command::Review(_) => Queue,
         Command::Ext(ExtCmd::RunRecipe { .. } | ExtCmd::RunSkill { .. }) => Queue,
         Command::Project(ProjectCmd::Check { fix: true, .. }) => Queue,
         Command::New | Command::Clear => StopFirst,
         _ => Now,
     }
+}
+
+/// Whether `cmd` names the conversation it goes on in, or a new one.
+pub fn opens_a_conversation(cmd: &Command) -> bool {
+    matches!(cmd, Command::New | Command::Clear | Command::Resume(Some(_)) | Command::Fork(Some(_)) | Command::Sessions(SessionsCmd::OwnChats { pick: Some(_), .. }))
+}
+
+/// Whether `cmd` goes on in another conversation, or may: `/resume` and `/fork` let the person pick.
+pub fn leaves_conversation(cmd: &Command) -> bool {
+    opens_a_conversation(cmd) || matches!(cmd, Command::Resume(_) | Command::Fork(_))
 }
 
 /// Whether `cmd` changes something the session keeps, so the next command and the session itself
@@ -55,6 +67,7 @@ pub fn leaves_a_mark(cmd: &Command) -> bool {
         | Command::Grilling(Some(_))
         | Command::Verify(Some(_))
         | Command::SetThinking(_)
+        | Command::SetTools(_)
         | Command::Effort(Some(_))
         | Command::Persistent(Some(_))
         | Command::SetMode(_)
@@ -81,7 +94,7 @@ mod tests {
 
     #[test]
     fn messages_skills_and_commands_that_ask_the_model_wait_for_the_turn() {
-        for line in ["fix the parser", "/compact keep the API", "/review", "/init", "/skill tidy src", "/recipe fix-tests", "/my-command arg", "!cargo test", "/project check test fix"] {
+        for line in ["fix the parser", "/compact keep the API", "/review", "/init", "/init update", "/skill tidy src", "/recipe fix-tests", "/my-command arg", "!cargo test", "/project check test fix"] {
             assert_eq!(typed(line), WhileWorking::Queue, "{line}");
         }
     }
@@ -98,14 +111,14 @@ mod tests {
 
     #[test]
     fn views_and_settings_run_at_once_and_only_settings_leave_a_mark() {
-        for line in ["/status", "/usage", "/model", "/effort", "/mode", "/settings", "/doctor", "/sessions", "/diff", "/diff --all", "/diff --review", "/undo", "/rewind 2", "/resume 2", "/fork", "/fork 2", "/export", "/providers refresh", "/resume", "/rewind", "/edit", "/memory", "/mcp", "/update"] {
+        for line in ["/status", "/usage", "/model", "/effort", "/mode", "/settings", "/doctor", "/sessions", "/diff", "/diff --all", "/diff --review", "/undo", "/rewind 2", "/resume 2", "/fork", "/fork 2", "/export", "/providers refresh", "/resume", "/rewind", "/skipped", "/skipped 2", "/skipped clear", "/edit", "/init edit", "/memory", "/mcp", "/update"] {
             assert_eq!(typed(line), WhileWorking::Now, "{line}");
         }
-        for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/provider off", "/failover paid-fallback off", "/rename parser fix", "/permissions allow Bash(ls:*)", "/providers codex off", "/project map", "/hooks trust"] {
+        for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/tools detail", "/provider off", "/failover paid-fallback off", "/rename parser fix", "/permissions allow Bash(ls:*)", "/providers codex off", "/project map", "/hooks trust"] {
             assert_eq!(typed(line), WhileWorking::Now, "{line}");
             assert!(leaves_a_mark(&parse(line)), "{line}");
         }
-        for line in ["/doctor", "/model", "/effort", "/diff", "/providers refresh", "/project check test"] {
+        for line in ["/doctor", "/model", "/effort", "/tools", "/tools show", "/diff", "/providers refresh", "/project check test"] {
             assert!(!leaves_a_mark(&parse(line)), "{line}");
         }
     }
@@ -114,6 +127,19 @@ mod tests {
     fn help_quit_and_copy_are_the_screens_own() {
         for line in ["/help", "/help diff", "/keys", "/tips", "/whatsnew", "/quit", "/exit", "/copy", "/model nope:x:y"] {
             assert_eq!(typed(line), WhileWorking::Screen, "{line}");
+        }
+    }
+
+    #[test]
+    fn what_may_open_another_conversation_is_known() {
+        for line in ["/new", "/clear", "/resume 2", "/fork 2", "/sessions import codex 2"] {
+            assert!(leaves_conversation(&parse(line)) && opens_a_conversation(&parse(line)), "{line}");
+        }
+        for line in ["/resume", "/fork"] {
+            assert!(leaves_conversation(&parse(line)) && !opens_a_conversation(&parse(line)), "{line}");
+        }
+        for line in ["/sessions import codex", "/sessions", "/undo", "/compact", "/rename", "fix it"] {
+            assert!(!leaves_conversation(&parse(line)), "{line}");
         }
     }
 

@@ -23,6 +23,9 @@ impl Repl {
         if asked.is_empty() {
             return self.say_dim("Nothing to fork yet: this chat has no message.");
         }
+        if self.engine.sessions.is_only_read() && !self.engine.is_beside() {
+            return self.say_dim("This chat is still its own app's. Send a message, and it goes on in a copy here.");
+        }
         if self.engine.state_dir().is_none() {
             return self.say_dim("Can't fork: this session is not being saved, so the chat you fork from would be lost.");
         }

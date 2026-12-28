@@ -521,6 +521,7 @@ fn plan_state_snapshot(plan: &WorkPlan) -> Vec<(u32, StepState)> {
 
 fn clears_plan_auto(cmd: &crate::command::Command) -> bool {
     use crate::command::Command;
+    use crate::repl::session_cmds::instructions::InitCmd;
     matches!(
         cmd,
         Command::Prompt(_)
@@ -530,7 +531,7 @@ fn clears_plan_auto(cmd: &crate::command::Command) -> bool {
             | Command::Resume(_)
             | Command::Fork(_)
             | Command::Compact(_)
-            | Command::Init
+            | Command::Init(InitCmd::WriteOrChoose | InitCmd::Update)
             | Command::Review(_)
             | Command::Ext(_)
             | Command::Project(_)

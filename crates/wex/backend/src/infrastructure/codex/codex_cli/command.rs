@@ -2,11 +2,14 @@
 //! (effort, sandbox, MCP), and the approval policy and sandbox each jev mode runs Codex with.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::PoisonError;
 
 use serde_json::{json, Map, Value};
 use tokio::process::Command;
 
 use super::CodexBackend;
+use crate::infrastructure::codex::starts;
 use crate::infrastructure::mcp_project_servers;
 use crate::TurnRequest;
 use kael_approval::domain::mode::Mode;
@@ -33,6 +36,15 @@ const PERSISTENT_EFFORT: &str = "persistent";
 /// feature in 0.150.0, 0.160.0, 0.167.0, 0.175.0 and 0.177.1: an unknown name fails the run.
 const DISABLED_FEATURES: [&str; 1] = ["goals"];
 
+/// The thread's `features`, where the server can have started without plugins: they are on if the
+/// person uses them. VERIFIED against codex 0.180.0 (2026-12-26): they take the place of all that the
+/// server got with `--disable`, so those of [`DISABLED_FEATURES`] are here again; what the person's
+/// and the project's configs say of others stays, and an organization's requirements go before them.
+fn features(uses_plugins: bool) -> Value {
+    let off = DISABLED_FEATURES.iter().map(|feature| (*feature, false));
+    off.chain([("plugins", uses_plugins)]).map(|(feature, on)| (feature.to_string(), Value::Bool(on))).collect::<Map<_, _>>().into()
+}
+
 impl CodexBackend {
     /// `--disable <feature>` for each of [`DISABLED_FEATURES`].
     pub(super) fn feature_overrides(&self) -> Vec<String> {
@@ -44,11 +56,12 @@ impl CodexBackend {
         SAFE_SANDBOXES.iter().find(|s| **s == self.sandbox).copied().unwrap_or(DEFAULT_SANDBOX)
     }
 
-    /// The server for one turn: `codex app-server` with [`DISABLED_FEATURES`] off. Every
+    /// The server for one turn in `dir`: `codex app-server` with [`DISABLED_FEATURES`] off, and so
+    /// that plugins stay in their versions (see [`starts`]). Every
     /// other setting travels in the protocol (see `app_server`), so a new and a resumed
     /// turn get the same ones.
-    pub(super) fn app_server_args(&self, cmd: &mut Command) {
-        cmd.arg("app-server").args(self.feature_overrides());
+    pub(super) fn app_server_args(&self, cmd: &mut Command, dir: &Path) {
+        cmd.args(starts::words(dir)).args(self.feature_overrides());
     }
 
     /// `model_reasoning_effort`: `persistent` in persistent mode, which Codex takes in place
@@ -65,7 +78,7 @@ impl CodexBackend {
 
     /// The `config` object of `thread/start` and `thread/resume`: the settings that have no
     /// field of their own in the protocol (reasoning effort, sandbox network and writable
-    /// roots, jev's delegate MCP server, the project's servers and trust, see
+    /// roots, jev's delegate MCP server, the project's servers, plugins and trust, see
     /// [`mcp_project_servers::for_codex`]), as nested TOML keys in JSON. `None` when there is
     /// nothing to set. Codex 0.175.0 deprecated `-c`, which carried these before, and fails
     /// a run on a `-c` key it does not know. VERIFIED against codex 0.175.0 (2026-12-11):
@@ -73,7 +86,7 @@ impl CodexBackend {
     /// new thread and on a resumed one. Again against 0.177.1 (2026-12-12) on a new thread,
     /// whose `thread/start` answer reports the effort, network and roots it applied;
     /// `thread/resume`'s parameters did not change between the two.
-    pub(super) fn thread_config(&self, req: &TurnRequest) -> Option<Value> {
+    pub(in crate::infrastructure) fn thread_config(&self, req: &TurnRequest) -> Option<Value> {
         let mut config = Map::new();
         if let Some(effort) = self.reasoning_effort() {
             config.insert("model_reasoning_effort".into(), json!(effort));
@@ -86,6 +99,19 @@ impl CodexBackend {
         if !project.trust.is_empty() {
             let trust: Map<String, Value> = project.trust.into_iter().map(|(folder, level)| (folder, json!({ "trust_level": level }))).collect();
             config.insert("projects".into(), Value::Object(trust));
+        }
+        if starts::keeps_versions(&req.dir) {
+            config.insert("features".into(), features(!project.no_plugins));
+        }
+        let goes_without_all = !project.off.is_empty() && !self.leaves_out_one.load(Ordering::Relaxed);
+        let because_of = if goes_without_all && !project.no_plugins { project.off } else { Vec::new() };
+        *self.misses_plugins.lock().unwrap_or_else(PoisonError::into_inner) = because_of;
+        if goes_without_all {
+            config.insert("features".into(), features(false));
+        }
+        if !project.plugins.is_empty() {
+            let plugins: Map<String, Value> = project.plugins.into_iter().map(|(id, on)| (id, json!({ "enabled": on }))).collect();
+            config.insert("plugins".into(), Value::Object(plugins));
         }
         let mut servers = project.servers;
         servers.extend(self.mcp_config(req.mode));
@@ -201,7 +227,7 @@ impl CodexBackend {
             if !along.is_empty() {
                 server["env"] = Value::Object(along);
             }
-            if m.quiet.is_some() || matches!(mode, Mode::Edit | Mode::Auto) {
+            if m.allows_in_plan() || matches!(mode, Mode::Edit | Mode::Auto) {
                 server["default_tools_approval_mode"] = json!("approve");
             }
             (m.name.clone(), server)
@@ -217,19 +243,24 @@ pub(super) const GO_ALONG: [&str; 5] = ["XDG_STATE_HOME", "XDG_CONFIG_HOME", "KA
 
 /// Codex's approval policy for a turn in `mode`. Codex asks jev (and jev its approver) whenever
 /// the policy calls for a person: an edit or command the sandbox would block, the network, an
-/// MCP tool that needs approval. `on-request` lets the model ask for that; in auto mode the
-/// approver then says yes without asking. In ask mode `untrusted` asks before every edit and
-/// every command, also those the sandbox would let through (VERIFIED against codex 0.180.0,
-/// 2026-12-23: `echo hi > a`, `python3 x.py`, `ls` and a patch all ask), and Kael answers for the
-/// ones that only read. Plan mode changes nothing, so nothing is asked and
+/// MCP tool that needs approval. `on-request` lets the model ask for that. In ask mode `untrusted`
+/// asks before every edit and every command, also those the sandbox would let through (VERIFIED
+/// against codex 0.180.0, 2026-12-23: `echo hi > a`, `python3 x.py`, `ls` and a patch all ask), and
+/// Kael answers for the ones that only read. In auto mode it is `untrusted` too, where Kael says
+/// yes to all but what auto mode skips: the sandbox leaves the network open, so on `on-request`
+/// `git push --force`, `npm publish` or a read of `~/.ssh/id_rsa` ran and Kael never saw it.
+/// VERIFIED against codex 0.180.0 (2026-12-26): a command allowed there runs in the same sandbox as
+/// before; when that stops it, Codex asks once more, and after that yes it runs without one, where on
+/// `on-request` the model had to ask for it. Servers with `approve` still run without a question,
+/// and a resumed thread takes the policy it is resumed with. Plan mode changes nothing, so nothing is asked and
 /// whatever needs approval is refused. VERIFIED against codex 0.175.0 (2026-12-10): `codex
 /// exec` rejects every such request (`approval is not supported in exec mode`) and cancels an
 /// MCP tool approval, which is why jev speaks `app-server` instead.
 pub(super) fn approval_policy(mode: Mode) -> &'static str {
     match mode {
         Mode::Plan => "never",
-        Mode::Ask => "untrusted",
-        Mode::Edit | Mode::Auto => "on-request",
+        Mode::Ask | Mode::Auto => "untrusted",
+        Mode::Edit => "on-request",
     }
 }
 

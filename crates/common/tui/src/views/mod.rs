@@ -11,6 +11,8 @@ pub mod interactive;
 pub mod learn;
 pub mod mcp_add_form;
 pub mod mcp_picker;
+pub mod page;
+pub mod plugin_screen;
 pub mod project_servers;
 pub mod raw_events;
 pub mod raw_keys;

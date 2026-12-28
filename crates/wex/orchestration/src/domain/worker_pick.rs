@@ -1,6 +1,6 @@
 //! Picking a worker model for a brief. Pure: by default, the only inputs are Jev's signals
 //! and the live view of what is usable, enforcing hard safety rules (never Top tier, never
-//! Fable/Astra/Carbon, security work never to DeepSeek/Grok, code-writing work never below
+//! Fable/Astra/Carbon, security work never to DeepSeek, Grok or OpenCode Go, code-writing work never below
 //! Everyday). The planner never names the worker's provider or model: no client picks its own.
 
 use kael_backend::ProviderId;
@@ -31,14 +31,21 @@ fn worker_eligible(spec: &ModelSpec, floor: Tier) -> bool {
 pub struct NoWorker {
     pub task: TaskType,
     pub floor: Tier,
+    /// OpenCode Go could work now, so its own rules may be why.
+    pub go: bool,
 }
 
 impl std::fmt::Display for NoWorker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let security = if self.task == TaskType::Security { " (security work never goes to deepseek or grok)" } else { "" };
+        let barred = match self.task {
+            TaskType::Security if self.go => " (security work never goes to deepseek, grok or opencode-go)",
+            TaskType::Security => " (security work never goes to deepseek or grok)",
+            TaskType::Review if self.go => " (opencode-go reviews no other model's work)",
+            _ => "",
+        };
         write!(
             f,
-            "no usable worker model for {} work at {:?} tier or above{security}; workers are never top-tier models. \
+            "no usable worker model for {} work at {:?} tier or above{barred}; workers are never top-tier models. \
              Do this piece yourself.",
             self.task, self.floor
         )
@@ -61,10 +68,10 @@ pub struct WorkerView<'a> {
 }
 
 /// Models Jev's chain for the task lists that may be workers, then every other eligible
-/// model, strongest tier first. The tail is only used when the chain has no usable
+/// model, strongest tier first. OpenCode Go is nobody's second opinion, so it gets no review. The tail is only used when the chain has no usable
 /// worker (the Security and Review chains are all Top tier).
 fn candidate_lists(task: TaskType, floor: Tier, overrides: &Overrides) -> [Vec<&'static ModelSpec>; 2] {
-    let ok = |s: &&'static ModelSpec| worker_eligible(s, floor) && allowed_for(task, s);
+    let ok = |s: &&'static ModelSpec| worker_eligible(s, floor) && allowed_for(task, s) && !(task == TaskType::Review && s.provider == ProviderId::OpenCodeGo);
     let chain: Vec<_> = chain_with(task, false, overrides).into_iter().filter(ok).collect();
     let mut rest: Vec<_> = models().iter().filter(ok).collect();
     rest.sort_by_key(|s| std::cmp::Reverse(s.tier));
@@ -73,7 +80,8 @@ fn candidate_lists(task: TaskType, floor: Tier, overrides: &Overrides) -> [Vec<&
 
 /// Among serving models (best first), one per provider at its best, prefer the least
 /// busy provider; but a provider within [`SPREAD_SLACK`] of the least busy keeps its
-/// chain position.
+/// chain position. Go does not say how much of its plan is used: it counts as used as the others
+/// are, or every worker would go there first.
 fn spread(serving: &[&'static ModelSpec], view: &WorkerView) -> &'static ModelSpec {
     let mut firsts: Vec<&'static ModelSpec> = Vec::new();
     for s in serving {
@@ -81,7 +89,10 @@ fn spread(serving: &[&'static ModelSpec], view: &WorkerView) -> &'static ModelSp
             firsts.push(s);
         }
     }
-    let load = |s: &ModelSpec| (view.plan_utilization)(s.provider).unwrap_or(0.0) + LIVE_WORKER_LOAD * (view.live)(s.provider) as f64;
+    let known: Vec<f64> = firsts.iter().filter_map(|s| (view.plan_utilization)(s.provider)).collect();
+    let usual = known.iter().sum::<f64>() / known.len().max(1) as f64;
+    let unsaid = |p: ProviderId| if p == ProviderId::OpenCodeGo { usual } else { 0.0 };
+    let load = |s: &ModelSpec| (view.plan_utilization)(s.provider).unwrap_or_else(|| unsaid(s.provider)) + LIVE_WORKER_LOAD * (view.live)(s.provider) as f64;
     let least = firsts.iter().map(|s| load(s)).fold(f64::INFINITY, f64::min);
     firsts.iter().copied().find(|s| load(s) <= least + SPREAD_SLACK).unwrap_or(firsts[0])
 }
@@ -101,7 +112,7 @@ pub fn pick_worker(signals: &BriefSignals, view: &WorkerView) -> Result<&'static
             return Ok(spread(&serving, view));
         }
     }
-    Err(NoWorker { task, floor })
+    Err(NoWorker { task, floor, go: view.usable.has_provider(ProviderId::OpenCodeGo) })
 }
 
 /// One usable model entry returned by [`available_models`].
@@ -198,6 +209,26 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_that_does_not_say_how_much_is_used_gets_no_more_than_its_share() {
+        let mut world = World::new(&[Claude, ProviderId::OpenCodeGo]);
+        world.util.insert(Claude, 0.6);
+        let brief = BriefSignals::editing(TaskType::Feature);
+        assert_eq!(world.pick(&brief).unwrap().provider, Claude, "the chain's first keeps its place");
+        world.live.insert(Claude, 3);
+        assert_eq!(world.pick(&brief).unwrap().provider, ProviderId::OpenCodeGo);
+    }
+
+    #[test]
+    fn opencode_go_gets_no_review_of_anothers_work_and_the_refusal_says_so() {
+        let review = BriefSignals::editing(TaskType::Review);
+        let refused = World::new(&[ProviderId::OpenCodeGo]).pick(&review).unwrap_err().to_string();
+        assert!(refused.contains("opencode-go reviews no other model's work"), "{refused}");
+        assert!(!World::new(&[]).pick(&review).unwrap_err().to_string().contains("opencode"));
+        assert_eq!(World::new(&[ProviderId::OpenCodeGo, Grok]).pick(&review).unwrap().provider, Grok);
+        assert_eq!(World::new(&[ProviderId::OpenCodeGo]).pick(&BriefSignals::editing(TaskType::HardDebug)).unwrap().provider, ProviderId::OpenCodeGo);
+    }
+
+    #[test]
     fn a_worker_is_never_top_tier_never_a_very_hard_model_and_always_usable() {
         for mask in 0..(1u32 << PROVIDERS.len()) {
             let ready = providers_in(mask);
@@ -240,7 +271,7 @@ mod tests {
             }
         }
         let only_barred = World::new(&[DeepSeek, Grok]);
-        assert_eq!(only_barred.pick(&BriefSignals::editing(TaskType::Security)), Err(NoWorker { task: TaskType::Security, floor: Tier::Everyday }));
+        assert_eq!(only_barred.pick(&BriefSignals::editing(TaskType::Security)), Err(NoWorker { task: TaskType::Security, floor: Tier::Everyday, go: false }));
     }
 
     #[test]

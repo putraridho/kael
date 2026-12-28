@@ -166,7 +166,7 @@ impl AskChannel {
             }
             Reply::Declined(why) => (why.to_string(), true),
             Reply::Cancelled => (question::CANCELLED.to_string(), true),
-            Reply::Unavailable => (question::NOBODY_THERE.to_string(), true),
+            Reply::Unavailable | Reply::PickYourself => (question::NOBODY_THERE.to_string(), true),
         };
         write_atomic(&self.dir, &format!("{}{ANSWER_SUFFIX}", req.id), &json!({"text": text, "isError": is_error}).to_string());
     }

@@ -207,9 +207,17 @@ mod tests {
         };
         both(&home)?;
         std::fs::remove_file(home.join("bin/codex"))?;
+        let git_path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|dir| dir.join("git")).find(|p| p.exists());
+        for sys in ["sys", "sys2"] {
+            let dir = home.join(sys);
+            std::fs::create_dir_all(&dir)?;
+            if let Some(ref git) = git_path {
+                std::os::unix::fs::symlink(git, dir.join("git"))?;
+            }
+        }
         // Only these programs: one that runs the tests may have the real Codex.
-        let look_in = |system: &str| std::env::set_var("PATH", format!("{}:{system}", home.join("bin").display()));
-        look_in("/usr/bin:/bin");
+        let look_in = |sys: &str| std::env::set_var("PATH", format!("{}:{}", home.join("bin").display(), home.join(sys).display()));
+        look_in("sys");
         let repo = home.join("repo");
         write(repo.join(".mcp.json"), r#"{"mcpServers":{"db":{"command":"ls"}}}"#)?;
         write(repo.join(".codex/config.toml"), "[mcp_servers.codexs]\ncommand = \"x\"\n\n[sandbox_workspace_write]\nwritable_roots = [\"../../other\"]\n")?;
@@ -222,7 +230,7 @@ mod tests {
         assert_eq!(news(&mut engine_in(&repo)?, &mut told), Vec::<String>::new(), "a rule of Codex changed");
         both(&home)?;
         // The engine keeps what it found on one path for a while.
-        look_in("/bin:/usr/bin");
+        look_in("sys2");
         let then = news(&mut engine_in(&repo)?, &mut told);
         assert!(then.len() == 3 && then[0].contains("`codexs`") && then[1].contains("a.rules") && then[2].contains("/other`"), "{then:?}");
         Ok(())
@@ -266,6 +274,8 @@ mod tests {
             rules: Vec::new(),
             lines: Vec::new(),
             marks: Vec::new(),
+            missing: Vec::new(),
+            reason: engine::workspace::WhyNew::AfterCodex,
         };
         let said = settings_said(&[new("broken", true), new("fine", false)]).unwrap_or_default();
         assert!(said.starts_with("`fine` has settings") && said.contains(" 1 more like it.") && said.ends_with("`/hooks trust` says yes."), "{said}");

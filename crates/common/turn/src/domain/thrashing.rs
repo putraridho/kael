@@ -33,6 +33,12 @@ impl Thrashing {
         *failures = if ok { 0 } else { failures.saturating_add(1) };
         *failures >= 3
     }
+
+    /// The result that came is of a call that auto mode skipped, which says nothing about the model.
+    pub fn not_run(&mut self) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        self.pending = None;
+    }
 }
 
 #[cfg(test)]
@@ -52,6 +58,13 @@ mod tests {
             d.call(tool);
             assert!(!d.result(false));
         }
+        let mut d = Thrashing::default();
+        for _ in 0..5 {
+            d.call("Edit .git/hooks/pre-commit");
+            d.not_run();
+        }
+        d.call("Edit src/a.rs");
+        assert!(!d.result(false), "a skipped edit is no failed one");
         let mut d = Thrashing::default();
         for _ in 0..5 {
             d.call("Grep absent");

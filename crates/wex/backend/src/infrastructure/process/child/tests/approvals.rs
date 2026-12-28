@@ -18,7 +18,7 @@ impl Backend for Asking {
     }
     fn command(&self, req: &TurnRequest) -> Command {
         let mut c = Command::new("sh");
-        c.arg("-c").arg(&self.0).current_dir(&req.dir);
+        c.arg("-c").arg(&self.0).current_dir(&req.dir).env("SESSION", req.session_id.as_deref().unwrap_or("new"));
         c
     }
     fn stdin_payload(&self, req: &TurnRequest) -> Option<String> {
@@ -49,6 +49,7 @@ impl Backend for Asking {
             Some(("TEXT", t)) => vec![Event::Text(t.into())],
             Some(("TOOL", t)) => vec![Event::Tool(t.into())],
             Some(("FIN", text)) => vec![Event::Finished(Finish { text: text.into(), session_id: None, usage: Usage::default() })],
+            Some(("FINS", text)) => vec![Event::Finished(Finish { text: text.into(), session_id: Some("s1".into()), usage: Usage { input_tokens: 10, output_tokens: 2, ..Usage::default() } })],
             Some(("FAIL", message)) => vec![Event::Failed { message: message.into() }],
             _ => vec![],
         }
@@ -180,6 +181,38 @@ async fn an_empty_answer_after_a_denial_nobody_could_answer_ends_the_turn_instea
     let err = run_turn(&Asking(failing.into()), &req(), Duration::from_secs(5), &mut on_event).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::ToolDenied, "{}", err.message);
     assert!(err.message.contains("Bash was denied"), "{}", err.message);
+}
+
+fn skipped() -> Decision {
+    use kael_approval::domain::auto_skip::{Refusal, Why};
+    Decision::Deny { reason: Refusal::new(Why::CannotUndo, "force-pushes").told() }
+}
+
+/// A CLI whose model says nothing after a skipped call is told, in its session, to go on.
+#[tokio::test]
+async fn an_empty_answer_after_a_skipped_call_goes_on_in_the_same_session() {
+    let script = r#"read prompt; if [ "$SESSION" = s1 ]; then echo "FINS:went on: $prompt"; else echo "ASK:Bash:git push -f"; read ans; echo "FINS:"; fi"#;
+    let (r, events) = run_asking(script, &Scripted::new(0, skipped()), 5000).await;
+    let out = r.unwrap();
+    assert!(out.text.starts_with("went on: (This message is from Kael"), "{}", out.text);
+    assert_eq!((out.usage.input_tokens, out.usage.output_tokens), (20, 4), "both runs count");
+    assert!(events.iter().any(|e| matches!(e, Event::Hint(h) if h.contains("told it to go on"))), "{events:?}");
+}
+
+/// The refusal ended nothing but this model's part: the next one goes on with the rest. And the
+/// setting that allows a tool in a run with nobody there is not what helps in auto mode.
+#[tokio::test]
+async fn a_model_that_stays_silent_after_a_skipped_call_leaves_the_rest_to_the_next() {
+    for fin in ["FIN:", "FINS:", "FAIL:empty response"] {
+        let script = format!(r#"read prompt; echo "ASK:Bash:git push -f"; read ans; echo "{fin}""#);
+        let (r, _) = run_asking(&script, &Scripted::new(0, skipped()), 5000).await;
+        let err = r.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Empty, "{fin}: {}", err.message);
+        assert!(err.message.contains("`git push -f` was left out in auto mode") && err.message.contains("/skipped"), "{}", err.message);
+        assert!(!err.message.contains("CODE_ALLOWED_TOOLS"), "{}", err.message);
+    }
+    let (r, _) = run_asking(r#"read prompt; echo "ASK:Bash:git push -f"; read ans; echo "FAIL:boom""#, &Scripted::new(0, skipped()), 5000).await;
+    assert_eq!(r.unwrap_err().kind, ErrorKind::Other, "any other failure stays what it is");
 }
 
 #[tokio::test]

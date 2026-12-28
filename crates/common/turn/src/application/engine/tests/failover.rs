@@ -499,7 +499,7 @@ async fn mcp_access_answer_fails_over_without_cooling_the_provider() {
 }
 
 fn linear_on(providers: Vec<ProviderId>) -> crate::application::ports::McpDiscovery {
-    Box::new(move |_| vec![crate::domain::mcp_access::McpAccess { name: "linear".into(), providers: providers.clone() }])
+    Box::new(move |_, _| vec![crate::domain::mcp_access::McpAccess { name: "linear".into(), providers: providers.clone() }])
 }
 
 #[tokio::test]
@@ -522,6 +522,28 @@ async fn a_grok_that_asks_nobody_is_not_picked_for_its_mcp_server() {
         }));
         let report = r.turn("Use Linear to find my issues", want(TaskType::Feature)).await;
         assert_eq!(report.provider == Some(Grok), picked, "{asks}: {}", report.message);
+    }
+}
+
+/// A server of a plugin counts only where the prompt asks for it, so the discovery has to see the prompt.
+#[tokio::test]
+async fn a_server_that_the_prompt_asks_for_picks_who_has_it() {
+    use crate::domain::mcp_access::McpAccess;
+    let has = |name: &str, provider| McpAccess { name: name.into(), providers: vec![provider] };
+    for (prompt, picked) in [
+        ("use context7 to find the docs", Codex),
+        ("pakai context7 untuk cari dokumentasi", Codex),
+        ("open a context7 issue", Claude),
+        ("don't use context7 to find the hooks", Claude),
+        ("use context7 and use docs", Claude),
+    ] {
+        let mut r = rig(&[Claude, Gemini, Codex, Grok]);
+        r.engine.mcp_discovery = Arc::new(Box::new(move |_, prompt| {
+            let plugins = Some(has("context7", Codex)).filter(|server| server.is_asked_for(prompt));
+            plugins.into_iter().chain([has("docs", Gemini)]).collect()
+        }));
+        r.engine.read_prompt_route(prompt);
+        assert_eq!(r.turn(prompt, want(TaskType::Feature)).await.provider, Some(picked), "{prompt}");
     }
 }
 
@@ -552,6 +574,27 @@ async fn failover_keeps_routing_when_the_remaining_mcp_provider_is_ineligible() 
     assert_eq!(report.status, TurnStatus::Answered, "{}", report.message);
     assert_eq!(report.provider, Some(Codex));
     assert_eq!(report.attempts, 2);
+    let said = "MCP: no other provider that can take this turn has linear; routing normally";
+    assert!(r.ui.routes.last().is_some_and(|route| route.contains(said)), "claude has it and only failed: {:?}", r.ui.routes);
+}
+
+#[tokio::test]
+async fn a_server_that_the_picked_provider_does_not_have_is_named() {
+    let mut r = rig(&[Claude, Codex]);
+    let has = |name: &str, provider| crate::domain::mcp_access::McpAccess { name: name.into(), providers: vec![provider] };
+    r.engine.mcp_discovery = Arc::new(Box::new(move |_, _| vec![has("linear", Claude), has("jira", Codex)]));
+    let report = r.turn("use linear and jira", want(TaskType::Feature)).await;
+    assert_eq!(report.provider, Some(Claude), "{}", report.message);
+    assert!(r.ui.routes.last().is_some_and(|route| route.contains("MCP: linear; claude has no jira")), "{:?}", r.ui.routes);
+}
+
+#[tokio::test]
+async fn an_answer_about_a_file_called_after_the_server_is_kept() {
+    let mut r = rig(&[Claude, Codex]);
+    r.engine.mcp_discovery = Arc::new(Box::new(|_, _| vec![crate::domain::mcp_access::McpAccess { name: "playwright".into(), providers: vec![Claude, Codex] }]));
+    r.script(Claude, "printf 'FIN:I can\\047t find a playwright config: you do not have a playwright.config.ts yet.\\n'");
+    let report = r.turn("test it with playwright", want(TaskType::Feature)).await;
+    assert_eq!((report.provider, report.attempts), (Some(Claude), 1), "{}", report.message);
 }
 
 #[tokio::test]

@@ -7,6 +7,8 @@ use kael_backend::ProviderId;
 fn model_pins() {
     assert_eq!(parse("/model"), Command::ShowModel);
     assert_eq!(parse("/model auto"), Command::SetPin(Pin::Auto));
+    assert_eq!(parse("/model opencode go"), Command::SetPin(Pin::Provider(ProviderId::OpenCodeGo)));
+    assert_eq!(parse("/model opencode go:glm-5.4"), Command::SetPin(Pin::Model(ProviderId::OpenCodeGo, "glm-5.4".into())));
     assert_eq!(parse("/model codex"), Command::SetPin(Pin::Provider(ProviderId::Codex)));
     assert_eq!(
         parse("/model sonnet"),
@@ -84,4 +86,20 @@ fn thinking_toggle() {
     assert_eq!(parse("/thinking"), Command::ShowThinking);
     assert!(matches!(parse("/thinking maybe"), Command::Invalid(m) if m.contains("on|off")));
     assert!(matches!(parse("/thinking on now"), Command::Invalid(_)));
+}
+
+#[test]
+fn tools_toggle() {
+    assert_eq!(parse("/tools detail"), Command::SetTools(true));
+    assert_eq!(parse("/tools DETAIL"), Command::SetTools(true));
+    assert_eq!(parse("/tools all"), Command::SetTools(true));
+    assert_eq!(parse("/tools on"), Command::SetTools(true));
+    assert_eq!(parse("/tools minimal"), Command::SetTools(false));
+    assert_eq!(parse("/tools fold"), Command::SetTools(false));
+    assert_eq!(parse("/tools off"), Command::SetTools(false));
+    assert_eq!(parse("/tools show"), Command::ShowToolsLog);
+    assert_eq!(parse("/tools last"), Command::ShowToolsLog);
+    assert_eq!(parse("/tools"), Command::ShowTools);
+    assert!(matches!(parse("/tools maybe"), Command::Invalid(m) if m.contains("minimal|detail|show")));
+    assert!(matches!(parse("/tools detail now"), Command::Invalid(_)));
 }

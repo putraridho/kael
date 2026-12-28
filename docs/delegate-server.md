@@ -121,7 +121,13 @@ that fit. Read a file it did not show with `show_diff`, `merge` what you checked
 `kael` tells the workers of a conversation the mode you are in, also when you change it while they
 run. In auto mode an editing worker's commands are not asked about, as long as they stay in its
 worktree: naming your own folder, editing outside the worktree and git commands that change the
-repository are still refused.
+repository are still refused where Kael sees them, and so is what auto mode skips everywhere (keys
+and logins, files that run commands later, what can't be undone). That stops accidents and is no
+sandbox: a script the worker wrote can do any of it unseen. `wait` names what a worker was refused,
+and `/skipped` in `kael` lists it, but a worker's call can't be run from there.
+
+A worker that ends without a report after such a refusal comes back for review with what it changed,
+untested and maybe unfinished.
 
 ## Grilling
 
@@ -131,7 +137,9 @@ one that the brief, the privacy policy or the message rules out. What it finds g
 builder as a message, the builder fixes it or says why the code is right, the tests run again and
 the reviewer looks again, three times at most. Accepted work merges as usual, and `wait` reports
 what the grilling found. Work that is not accepted, or that nobody could grill, comes back to the
-planner with the reasons; in Kael's terminal the person is asked first. The messages of a grilling
+planner with the reasons; in Kael's terminal the person is asked first. In auto mode nobody is
+asked: risky work goes to the planner's review without a grilling, unless you turned grilling on, and
+so does work that still isn't accepted after three rounds. The messages of a grilling
 do not count toward the caps above.
 
 ## Settings

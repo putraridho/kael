@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kael_backend::{Approver, Decision, PermissionRequest, NO_ONE_TO_ASK};
+use kael_backend::{Approver, Decision, ElicitationAnswer, ElicitationRequest, PermissionRequest, Questioner, NO_ONE_TO_ASK};
 use tokio::sync::oneshot;
 
 use crate::application::delegator::Delegator;
-use crate::application::ports::{Pilot, Records};
+use crate::application::ports::{LeaveNow, Pilot, Records};
+use crate::domain::leave::Leave;
 use crate::domain::worker_pilot::PilotQuestion;
 use crate::domain::worker_step::WorkerStep;
 
@@ -67,10 +68,12 @@ impl Drop for Expected<'_> {
     }
 }
 
-/// The worker's rules first; what they refuse for want of someone to ask goes to the person when they are watching.
+/// The worker's rules first; what they refuse for want of someone to ask goes to the person when they are
+/// watching. In auto mode nobody is asked, watching or not, and the rules' answer stands.
 pub(super) struct PilotedApprover {
     pub rules: Arc<dyn Approver>,
     pub pilot: Arc<dyn Pilot>,
+    pub leave: LeaveNow,
     pub records: Option<Arc<dyn Records>>,
     pub id: String,
     pub answers: Answers,
@@ -108,6 +111,11 @@ impl PilotedApprover {
                     break if allow { Decision::Allow } else { Decision::Deny { reason: "The person watching you said no to this call. Do it another way, or finish without it and say what is left.".into() } };
                 }
                 () = tokio::time::sleep(LOOK_EVERY) => {
+                    if (self.leave)() == Leave::All {
+                        let ruled = self.rules.decide(req).await;
+                        self.note(format!("auto mode is on now, so its rules answered: {}", if matches!(ruled, Decision::Deny { .. }) { "no" } else { "yes" }));
+                        break ruled;
+                    }
                     if self.off_thread(|pilot, id| pilot.watched(id)).await {
                         unwatched_since = None;
                     } else if unwatched_since.get_or_insert_with(Instant::now).elapsed() >= self.grace {
@@ -127,7 +135,7 @@ impl Approver for PilotedApprover {
         Box::pin(async move {
             let ruled = self.rules.decide(req).await;
             let open = matches!(&ruled, Decision::Deny { reason } if reason == NO_ONE_TO_ASK);
-            if open && self.off_thread(|pilot, id| pilot.watched(id)).await {
+            if open && (self.leave)() != Leave::All && self.off_thread(|pilot, id| pilot.watched(id)).await {
                 return self.ask(req, ruled).await;
             }
             ruled
@@ -137,5 +145,17 @@ impl Approver for PilotedApprover {
     fn withdrawn(&self, req: &PermissionRequest) {
         self.pilot.clear_question(&self.id);
         self.rules.withdrawn(req);
+    }
+
+    fn elicit<'a>(&'a self, req: &'a ElicitationRequest) -> Pin<Box<dyn Future<Output = ElicitationAnswer> + Send + 'a>> {
+        self.rules.elicit(req)
+    }
+
+    fn elicitation_withdrawn(&self, req: &ElicitationRequest) {
+        self.rules.elicitation_withdrawn(req);
+    }
+
+    fn questioner(&self) -> &dyn Questioner {
+        self.rules.questioner()
     }
 }

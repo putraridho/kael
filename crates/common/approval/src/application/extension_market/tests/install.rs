@@ -27,6 +27,20 @@ fn install_refuses_files_reached_through_links() {
 
 #[cfg(unix)]
 #[test]
+fn only_regular_files_are_packed_and_installed() {
+    let root = temp("regular");
+    let (src, user) = (root.join("src"), root.join("cfg"));
+    package(&src, "1.0.0", "say hello");
+    std::fs::remove_file(src.join("commands/hello.md")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(src.join("commands/hello.md")).unwrap();
+    for why in [install(&SystemHost, &user, &src).unwrap_err(), pack(&src, "hello-kit", "1.0.0").unwrap_err()] {
+        assert!(why.0.contains("commands/hello.md: it is not a regular file"), "{why}");
+    }
+    assert!(installed_dirs(&user).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
 fn install_refuses_a_manifest_that_is_a_link() {
     let root = temp("manifest-link");
     let (src, user) = (root.join("src"), root.join("cfg"));

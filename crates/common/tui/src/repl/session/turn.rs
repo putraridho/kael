@@ -1,9 +1,11 @@
 //! Running one turn for the REPL: sending a message, keeping it in the session's log, and
 //! what follows it (the summary, the bell, the changed files).
 
+use crate::render::Notice;
+use kael_approval::domain::auto_skip::Skipped;
 use kael_orchestration::application::ports::GrillDesk;
 use kael_orchestration::domain::grilling::GrillMode;
-use kael_orchestration::domain::open_tasks::{Collects, OpenTasks, OpenWork};
+use kael_orchestration::domain::open_tasks::{Collects, OpenTasks, OpenWork, COLLECT_PROMPT, CUT_OFF};
 use kael_turn::application::engine::OpenWorkReader;
 use kael_orchestration::domain::worker_part::WorkerState;
 use kael_orchestration::infrastructure::grill_desk_file::DeskFiles;
@@ -59,6 +61,11 @@ impl Repl {
     /// Whether the session should be named now ([`Repl::name_session`] on a copy); asked once a turn.
     pub fn take_naming_due(&mut self) -> bool {
         std::mem::take(&mut self.naming_due)
+    }
+
+    /// Whether the person asked for a new name since this was last asked.
+    pub fn take_rename_asked(&mut self) -> bool {
+        std::mem::take(&mut self.rename_asked)
     }
 
     /// Run `sent` as a turn and keep it in the session's log under `label`. The waiting
@@ -223,9 +230,9 @@ impl Repl {
     /// else the summary line, the changed files and how to review them.
     pub fn finish(&mut self, report: &TurnReport, elapsed: Duration) {
         let style = self.console.err_style();
-        if let Some((task, tried)) = self.console.take_no_route() {
+        if let Some((task, tried, why)) = self.console.take_no_route() {
             let rows = views::providers::avail_rows(&self.engine.runtime, self.now());
-            self.console.err(&format!("{}\n", uifmt::no_route_message_for(&task, &tried, &rows, style, !self.one_shot)));
+            self.console.err(&format!("{}\n", uifmt::no_route_message_for(&task, &tried, &why, &rows, style, !self.one_shot)));
         }
         if report.attempts == 0 && report.status != TurnStatus::Cancelled {
             self.console.err("");
@@ -244,7 +251,34 @@ impl Repl {
         if let Some(w) = warning {
             self.console.err(&crate::console::terminal_ui::lines::quiet_notice(&w, self.console.err_style(), self.console.width()));
         }
+        self.tell_skipped(report);
         self.last_summary = Some(facts);
+    }
+
+    /// What a one-shot turn sends for `prompt`, with what the person's words ask read. For a
+    /// plugin's skill or command that is its text; `None`, and said why, where that can't be run.
+    pub(in crate::repl) fn begin_shot(&mut self, prompt: &str) -> Option<String> {
+        self.one_shot = true;
+        let (sent, typed) = match self.of_a_plugin(prompt) {
+            Some(Ok((sent, typed))) => {
+                let text = self.take_attachments(&typed);
+                let name = prompt.split_whitespace().next().unwrap_or_default();
+                let again = (text != typed).then(|| self.of_a_plugin(&format!("{name} {text}"))).flatten();
+                again.and_then(Result::ok).unwrap_or((sent, typed))
+            }
+            Some(Err(why)) => {
+                self.console.err(&format!("{} {why}", Notice::Failed.paint(self.console.err_style())));
+                return None;
+            }
+            None => {
+                let prompt = self.take_attachments(prompt);
+                (prompt.clone(), prompt)
+            }
+        };
+        self.read_asks(&typed);
+        self.engine.name_from_first_message(if sent == typed { &sent } else { prompt.trim() });
+        self.tell_open_work();
+        Some(sent)
     }
 
     /// `-p`: one turn; the answer alone on stdout (laid out for the terminal when stdout is
@@ -252,11 +286,7 @@ impl Repl {
     /// tool call ([`TurnReport::deliverable`]): what it said before, such as "I'll check the
     /// news first", narrates work nobody watched. The process exit code.
     pub async fn one_shot(&mut self, prompt: &str, interrupt: &mut dyn Interrupt) -> i32 {
-        self.one_shot = true;
-        let prompt = self.take_attachments(prompt);
-        self.read_asks(&prompt);
-        self.engine.name_from_first_message(&prompt);
-        self.tell_open_work();
+        let Some(prompt) = self.begin_shot(prompt) else { return 1 };
         match run_turn(&mut self.engine, &self.console, &prompt, interrupt).await {
             TurnEnd::Aborted => 130,
             TurnEnd::Done(report, elapsed) => {
@@ -275,10 +305,18 @@ impl Repl {
     /// Say on stderr what each grilling of a one-shot turn came to. In the terminal the front end
     /// does, as each one ends.
     pub(in crate::repl) fn say_grillings(&mut self) {
+        let skipped = self.hear_workers();
+        self.add_skipped(skipped);
+    }
+
+    /// Say what became of the grillings, and return the workers' calls that auto mode skipped.
+    pub(in crate::repl) fn hear_workers(&mut self) -> Vec<Skipped> {
         let place = kael_shared::infrastructure::jsonl_log::state_dir().zip(self.engine.conversation_key());
-        for news in place.map_or_else(Vec::new, |(state, conversation)| DeskFiles::new(&state).take_news(&conversation)) {
+        let Some((state, conversation)) = place else { return Vec::new() };
+        for news in DeskFiles::new(&state).take_news(&conversation) {
             self.console.err(&format!("  {}", self.console.err_style().dim(&crate::render::clean(&news))));
         }
+        kael_orchestration::infrastructure::grill_desk_file::take_skipped(&state, &conversation)
     }
 
     /// After a one-shot turn: name the session only when it is kept (`-c`), so a plain `-p`
@@ -289,12 +327,6 @@ impl Repl {
         }
     }
 }
-
-/// What a planner that is called back is asked.
-const COLLECT_PROMPT: &str = "[workers] Every task you handed to workers has ended. Call `wait` to collect the results: work whose tests passed \
-is merged into the working tree then. Review what needs your review, then finish what is left of the request those tasks were for, with more \
-workers if it needs them. The user may have sent other messages since you started them, and files may have changed. End with a short report of what \
-was done.";
 
 /// The pieces that workers of `conversation` still have, or have done and that are not collected
 /// yet; `None` when there are none.
@@ -325,10 +357,6 @@ fn open_work(conversation: &str, dir: &std::path::Path, calls_back: bool) -> Opt
 fn the_collecting_prompt_is_known_as_kaels_own() {
     assert!(COLLECT_PROMPT.starts_with(kael_session::domain::turn_record::CALL_BACK_MARK));
 }
-
-/// What it is told besides when the turn that did this before was cut short.
-const CUT_OFF: &str = " An earlier turn that did this was cut short, so some of their work may be merged already: look at the working tree \
-before you merge or change anything.";
 
 /// A turn at least this long rings the bell when it ends, so the person can look away. One that
 /// collected workers' results always does: the job took the workers' time too.

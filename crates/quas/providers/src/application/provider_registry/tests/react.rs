@@ -328,3 +328,103 @@ use crate::application::provider_registry::BlockReason;
         assert!(excluded.contains(&(ProviderId::Gemini, "claude-sonnet-5-5-high".into())));
         assert!(!excluded.contains(&(ProviderId::Gemini, "gemini-4-neon-high".into())));
     }
+
+/// What one failed Go turn leaves behind: the runtime, and the note that the person reads.
+fn after_go_failure(kind: ErrorKind, message: &str) -> (Runtime, String) {
+    let mut rt = Runtime::for_tests(vec![Availability { plan: Some("go".into()), ..availability(OpenCodeGo, State::Ready) }]);
+    let note = rt.react(OpenCodeGo, "glm-5.4", &TurnError::new(kind, message), &mut HashSet::new(), NOW).unwrap();
+    (rt, note)
+}
+
+#[test]
+fn a_go_key_without_the_plan_is_no_longer_ready() {
+    let (rt, note) = after_go_failure(ErrorKind::PlanExcluded, "403 OpenCode Go subscription required.");
+    assert!(note.contains("this OpenCode key has no Go plan"), "{note}");
+    assert_eq!((rt.avail[0].state, rt.avail[0].plan.as_deref()), (State::NoPlan, None));
+    let why = rt.exclusion(OpenCodeGo, NOW + 1).unwrap();
+    assert!(why.contains("this OpenCode key has no Go plan") && why.contains("OpenCode workspace that has the Go plan, then `/providers refresh`"), "{why}");
+}
+
+#[test]
+fn a_go_plan_that_opencode_confirms_again_is_used_again() {
+    let (mut rt, _) = after_go_failure(ErrorKind::PlanExcluded, "403 OpenCode Go subscription required.");
+    assert!(!rt.usable(NOW + MINUTE_MS).has_provider(OpenCodeGo));
+    rt.avail = vec![Availability { plan: Some("go".into()), ..availability(OpenCodeGo, State::Ready) }];
+    assert!(rt.usable(NOW + MINUTE_MS).has_provider(OpenCodeGo), "{:?}", rt.exclusion(OpenCodeGo, NOW + MINUTE_MS));
+}
+
+#[tokio::test]
+async fn a_go_region_refusal_holds_that_model_until_a_refresh() {
+    let refused = TurnError::new(ErrorKind::Denied, "API Error: 403 This model is\nnot available in your region.");
+    let (mut rt, note) = after_go_failure(ErrorKind::Denied, &refused.message);
+    assert!(note.contains("glm-5.4 is not offered in your region"), "{note}");
+    let glm = catalog::find(OpenCodeGo, "glm-5.4").unwrap();
+    assert!(!rt.usable(NOW).contains(glm) && rt.usable(NOW).has_provider(OpenCodeGo) && rt.exclusion(OpenCodeGo, NOW).is_none());
+    for model in catalog::models().iter().filter(|m| m.provider == OpenCodeGo) {
+        rt.react(OpenCodeGo, model.id, &refused, &mut HashSet::new(), NOW);
+    }
+    let why = rt.exclusion(OpenCodeGo, NOW).unwrap();
+    assert!(why.contains("refused each of its models") && why.contains("`/providers refresh`"), "{why}");
+    let avail = rt.avail.clone();
+    rt.refresh().await;
+    rt.avail = avail;
+    assert!(rt.usable(NOW).contains(glm));
+
+    let (rt, _) = after_go_failure(ErrorKind::Denied, "API Error: 403 Forbidden");
+    assert!(rt.usable(NOW + MINUTE_MS).contains(glm), "another refusal skips one turn, as elsewhere");
+}
+
+#[test]
+fn a_refused_go_key_says_to_correct_it_not_to_add_it() {
+    let (rt, note) = after_go_failure(ErrorKind::Auth, "401 Invalid API key");
+    let probed = Runtime::for_tests(vec![Availability { detail: "OpenCode refused OPENCODE_API_KEY".into(), ..availability(OpenCodeGo, State::NotLoggedIn) }]);
+    for text in [note, rt.pin_exclusion(OpenCodeGo, NOW + 1).unwrap(), probed.pin_exclusion(OpenCodeGo, NOW + 1).unwrap()] {
+        assert!(text.contains("correct `OPENCODE_API_KEY`") && !text.contains("add `"), "{text}");
+    }
+}
+
+#[test]
+fn a_go_limit_ends_when_opencode_says_later_that_nothing_is_used_up() {
+    use crate::application::provider_registry::{LateMerge, LateProbes};
+    let free = || Availability { plan: Some("go".into()), verified: true, ..availability(OpenCodeGo, State::Ready) };
+    let now_ms = kael_shared::infrastructure::jsonl_log::now_ms();
+    for (answer, asked_later, ends) in [
+        (free(), true, true),
+        (free(), false, false),
+        (Availability { verified: false, ..free() }, true, false),
+        (Availability { plan: Some("go, at a limit".into()), ..free() }, true, false),
+    ] {
+        let mut rt = Runtime::for_tests(vec![free()]);
+        let limit = TurnError::new(ErrorKind::Quota { resets_at: Some("in 5h".into()) }, "Go usage limit exceeded");
+        rt.react(OpenCodeGo, "glm-5.4", &limit, &mut HashSet::new(), now_ms);
+        rt.probed_ms = if asked_later { now_ms + 1 } else { now_ms - 1 };
+        let (tx, answers) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(answer.clone()).unwrap();
+        rt.late = Some(LateProbes { answers, merge: LateMerge::Refresh, on_ready: Box::new(|_| {}) });
+        rt.absorb_late();
+        assert_eq!(rt.cooldown_left(OpenCodeGo, now_ms).is_none(), ends, "{answer:?} asked later {asked_later}");
+        let why = rt.pin_exclusion(OpenCodeGo, now_ms);
+        assert_eq!(why.is_some_and(|why| why.contains("`/providers refresh` tries it again now")), !ends);
+        let mut copy = rt.copy();
+        copy.probed_ms = rt.probed_ms + 1;
+        copy.forgive_go();
+        rt.take_probe(&copy);
+        assert!(rt.usable(now_ms).has_provider(OpenCodeGo), "a refresh beside a running turn counts for it too");
+    }
+}
+
+#[test]
+fn a_go_model_refused_once_is_tried_again_in_the_next_session() {
+    let dir = kael_testkit::scratch_dir::scratch_dir("go", "refused");
+    let path = dir.join("provider-readiness.json");
+    for (provider, model, saved) in [(OpenCodeGo, "glm-5.4", false), (Codex, "gpt-6.1-sol", true)] {
+        let mut rt = Runtime::for_tests(vec![availability(provider, State::Ready)]);
+        (rt.readiness_path, rt.project_dir) = (Some(path.clone()), Some(dir.clone()));
+        let refused = TurnError::new(ErrorKind::NotEntitled, format!("401 Model {model} is not supported"));
+        rt.react(provider, model, &refused, &mut HashSet::new(), NOW);
+        assert!(!rt.usable(NOW).contains(catalog::find(provider, model).unwrap()));
+        let (project, key) = rt.scope(provider);
+        let read = rt.host.load_readiness(&path);
+        assert_eq!(read.record(provider, &project, &key).is_some_and(|record| !record.refused.is_empty()), saved, "{provider}");
+    }
+}

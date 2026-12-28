@@ -31,8 +31,11 @@ impl Console {
             steer: None,
             withdrawn: Vec::new(),
             offered: Vec::new(),
-            show_thinking: show_thinking_from_env(),
+            show_thinking: true,
+            show_tools: false,
             thoughts: 0,
+            folded_tools: 0,
+            turn_tool_log: Vec::new(),
             answered_elsewhere: false,
             steps_dir: None,
         };
@@ -276,6 +279,28 @@ impl Console {
         self.lock().show_thinking = on;
     }
 
+    /// Whether every tool call, edit diff, and result prints in full (`false` = minimal
+    /// grouped summary per run).
+    pub fn show_tools(&self) -> bool {
+        self.lock().show_tools
+    }
+
+    /// Show full tool call details from now on, or fold into a minimal summary per run.
+    /// `/tools` sets it and keeps the choice for the next session.
+    pub fn set_show_tools(&self, on: bool) {
+        let mut g = self.lock();
+        g.show_tools = on;
+        if on && g.run.iter().all(|h| h.resolved) {
+            g.flush_run();
+        }
+    }
+
+    /// Detailed tool call rows, edit diffs, and results recorded during the latest turn,
+    /// for on-demand inspection via `/tools show`.
+    pub fn turn_tool_log(&self) -> Vec<String> {
+        self.lock().turn_tool_log.clone()
+    }
+
     pub fn err_style(&self) -> Style {
         self.lock().cfg.err_style
     }
@@ -442,8 +467,8 @@ impl Console {
     }
 
     /// If the last turn found no model able to take it, the task type and the models it tried
-    /// (each with why it failed); once.
-    pub fn take_no_route(&self) -> Option<(String, Vec<String>)> {
+    /// (each with why it failed), and what rule kept a provider out of it; once.
+    pub fn take_no_route(&self) -> Option<(String, Vec<String>, String)> {
         self.lock().no_route_task.take()
     }
 
@@ -454,7 +479,8 @@ impl Console {
         let (style, width) = (g.cfg.err_style, g.width());
         let lines_first = if g.front.is_some() {
             let thoughts = if g.show_thinking { 0 } else { std::mem::take(&mut g.thoughts) };
-            format!("\n{}", uifmt::turn_closing(&SummaryFacts { thoughts, ..summary.clone() }, style))
+            let folded_tools = if g.show_tools { 0 } else { std::mem::take(&mut g.folded_tools) };
+            format!("\n{}", uifmt::turn_closing(&SummaryFacts { thoughts, folded_tools, ..summary.clone() }, style))
         } else {
             format!("  {}", uifmt::turn_summary(summary, style))
         };

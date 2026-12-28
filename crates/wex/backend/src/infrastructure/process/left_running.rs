@@ -10,6 +10,7 @@
 //! else says it was left by the turn: it is the person's, it was orphaned, it started while the
 //! turn ran, and the leader of its process group (the shell that started it) is gone.
 
+use std::io::IsTerminal;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -50,6 +51,34 @@ pub fn new_mark() -> String {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     format!("{}-{}-{nanos}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
+
+/// Whether an AI's turn runs this process, so that nobody is there to say yes. What a turn starts
+/// carries the mark, and passes it on to what the person opens there later: a tmux server or an
+/// editor of the AI's. So at a terminal the mark counts only while the Kael that made it is an
+/// ancestor of this process.
+#[must_use]
+pub fn is_in_a_turn() -> bool {
+    let mark = std::env::var_os(MARK_VAR).map(|mark| mark.to_string_lossy().into_owned());
+    mark.is_some_and(|mark| counts(&mark, std::io::stdin().is_terminal(), std::process::id(), procs::parent))
+}
+
+/// What cannot be told counts.
+fn counts(mark: &str, is_a_terminal: bool, me: u32, parent: impl Fn(u32) -> Option<u32>) -> bool {
+    let Some(kael) = mark.split('-').next().and_then(|pid| pid.parse::<u32>().ok()).filter(|_| is_a_terminal) else { return true };
+    let mut at = me;
+    for _ in 0..MAX_ANCESTORS {
+        match parent(at) {
+            Some(pid) if pid == kael => return true,
+            Some(0 | 1) => return false,
+            Some(pid) => at = pid,
+            None => return true,
+        }
+    }
+    true
+}
+
+/// More than any chain of shells and programs has.
+const MAX_ANCESTORS: usize = 1_000;
 
 /// The process groups the turn marked with `mark`, started at `since`, left running, after the
 /// CLI's helpers had [`SETTLE`] to go away. Orphans whose environment is hidden count only when
@@ -134,6 +163,11 @@ mod procs {
         std::fs::read_dir("/proc").map(|d| d.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()).unwrap_or_default()
     }
 
+    pub fn parent(pid: u32) -> Option<u32> {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        status.lines().find_map(|line| line.strip_prefix("PPid:"))?.trim().parse().ok()
+    }
+
     /// The person's own process `pid`. Linux shows their processes' environment, so the mark
     /// alone decides and nothing else is read.
     pub fn read(pid: u32) -> Option<super::Proc> {
@@ -164,15 +198,25 @@ mod procs {
         pids[..got].iter().filter_map(|&p| u32::try_from(p).ok()).collect()
     }
 
-    /// The person's own process `pid`, unless it is a zombie or cannot be read.
-    pub fn read(pid: u32) -> Option<super::Proc> {
-        let c_pid = libc::c_int::try_from(pid).ok()?;
+    fn info(pid: u32) -> Option<libc::proc_bsdinfo> {
         // SAFETY: proc_bsdinfo is plain data, filled by the call up to its size.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
-        let got = unsafe { libc::proc_pidinfo(c_pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+        let got = unsafe { libc::proc_pidinfo(libc::c_int::try_from(pid).ok()?, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+        (got == size).then_some(info)
+    }
+
+    /// `None` too for a process of another user, such as the `login` a terminal window starts.
+    pub fn parent(pid: u32) -> Option<u32> {
+        info(pid).map(|info| info.pbi_ppid)
+    }
+
+    /// The person's own process `pid`, unless it is a zombie or cannot be read.
+    pub fn read(pid: u32) -> Option<super::Proc> {
+        let c_pid = libc::c_int::try_from(pid).ok()?;
+        let info = info(pid)?;
         // SAFETY: getuid cannot fail.
-        if got != size || info.pbi_uid != unsafe { libc::getuid() } || info.pbi_status == libc::SZOMB {
+        if info.pbi_uid != unsafe { libc::getuid() } || info.pbi_status == libc::SZOMB {
             return None;
         }
         let (args, env) = args_and_env(c_pid)?;
@@ -202,6 +246,10 @@ mod procs {
         Vec::new()
     }
 
+    pub fn parent(_pid: u32) -> Option<u32> {
+        None
+    }
+
     pub fn read(_pid: u32) -> Option<super::Proc> {
         None
     }
@@ -218,6 +266,24 @@ mod tests {
     #[test]
     fn marks_differ_from_turn_to_turn() {
         assert_ne!(new_mark(), new_mark());
+    }
+
+    #[test]
+    fn a_mark_counts_at_a_terminal_only_below_the_kael_that_made_it() {
+        let parents = |pid: u32| match pid { 50 => Some(40), 40 => Some(30), 30 => Some(1), 60 => Some(61), 61 => Some(61), _ => None };
+        assert!(counts("30-0-1", true, 50, parents), "the AI's shell started it, in a terminal of its own");
+        assert!(!counts("7-0-1", true, 50, parents), "a window of a tmux server that the AI started");
+        assert!(counts("7-0-1", false, 50, parents), "nobody types there");
+        assert!(counts("x", true, 50, parents) && counts("7-0-1", true, 99, parents) && counts("7-0-1", true, 60, parents), "what cannot be told counts");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_process_knows_its_parent() {
+        // SAFETY: getppid cannot fail.
+        let parent = u32::try_from(unsafe { libc::getppid() }).unwrap();
+        assert_eq!(procs::parent(std::process::id()), Some(parent));
+        assert!(counts(&format!("{parent}-0-1"), true, std::process::id(), procs::parent));
     }
 
     #[test]

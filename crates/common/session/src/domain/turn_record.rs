@@ -4,6 +4,8 @@ use super::catch_up::truncate_chars;
 use kael_shared::domain::redact::redact;
 use kael_shared::{Measurement, ProviderId, Usage};
 
+use super::files_seen::FilesSeen;
+
 /// One finished (or failed) turn, as the hand-off needs to remember it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnRecord {
@@ -67,6 +69,16 @@ impl TurnRecord {
         self.prompt.rsplit(NOTES_END).next().is_some_and(|message| message.starts_with(CALL_BACK_MARK))
     }
 
+    /// The turn as one that Kael did not run, whatever its text looks like: a message in another
+    /// app that is written like Kael's own request stays the person's.
+    pub fn of_another_app(mut self) -> Self {
+        if self.is_call_back() {
+            let at = self.prompt.rfind(CALL_BACK_MARK).unwrap_or(0);
+            self.prompt.insert(at, ' ');
+        }
+        self
+    }
+
     /// The prompt as another model reads it later: Kael's own request as what it was, for only
     /// the planner it was sent to has the tool it names. The notes in front of it stay.
     pub fn asked_of_another(&self) -> String {
@@ -102,6 +114,9 @@ pub struct TurnShown {
     pub steps: Vec<ShownStep>,
     /// The tokens its provider reported for it, when it reported them.
     pub tokens: Option<ShownTokens>,
+    /// The files that the tools of a turn in another app had to do with, without those of the turns
+    /// before it: the privacy rules go by them, and nothing shows them.
+    pub files: FilesSeen,
 }
 
 /// The tokens a turn's provider reported, kept so a reopened session counts what it spent and

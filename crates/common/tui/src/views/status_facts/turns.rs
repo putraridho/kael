@@ -49,6 +49,7 @@ pub fn summary_facts(report: &TurnReport, elapsed_ms: u64, rt: &Runtime) -> Summ
             (c.files.len(), added, removed)
         }),
         thoughts: 0,
+        folded_tools: 0,
     }
 }
 

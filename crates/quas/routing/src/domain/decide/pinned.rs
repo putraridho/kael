@@ -26,9 +26,12 @@ fn pin_serves(spec: &'static ModelSpec, task: TaskType, input: &RouteInput) -> b
 /// Plain-words reason a model cannot serve, checked in [`pick`]'s order.
 pub(super) fn why_unusable(spec: &ModelSpec, task: TaskType, input: &RouteInput) -> &'static str {
     if !input.usable.contains_for_pin(spec) {
-        "not logged in or not entitled"
+        match spec.provider {
+            ProviderId::OpenCodeGo => "opencode-go isn't ready (see /providers), or OpenCode no longer offers this model on the terms Kael asks for",
+            _ => "not logged in or not entitled",
+        }
     } else if !allowed_for(task, spec) {
-        "barred for this kind of work"
+        "it gets no security work"
     } else if !input.usable.fits(spec, input.context_tokens) {
         "the session is larger than its context window"
     } else {

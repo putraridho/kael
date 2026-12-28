@@ -38,6 +38,8 @@ pub enum Surface {
     Tui,
     /// `kael-acp`, inside an editor.
     Acp,
+    /// `kael party`: a turn the daemon ran for a party task.
+    Party,
 }
 
 /// What the project's tests said about a turn's changes, when they were run and decided.

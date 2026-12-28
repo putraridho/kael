@@ -78,7 +78,7 @@ const HOW: [&str; 39] = ["one", "only", "up", "at", "max", "more", "lots", "fres
     "orchestration",
 ];
 /// Who may work on it ("grill it with codex").
-const WHO: [&str; 10] = ["claude", "codex", "gemini", "grok", "deepseek", "antigravity", "opus", "sonnet", "haiku", "gpt"];
+const WHO: [&str; 11] = ["claude", "codex", "gemini", "grok", "deepseek", "opencode-go", "antigravity", "opus", "sonnet", "haiku", "gpt"];
 /// Verbs that leave "swarm" before them an instruction ("swarm rename usr to user").
 pub(super) const VERBS: [&str; 46] = ["scan", "explore", "analyze", "solve", "handle", "simplify", "optimize", "drop", "harden", "rebuild", "rework", "use", "rename", "port", "fix", "add", "migrate", "convert", "write", "rewrite", "refactor", "replace", "remove", "delete", "move", "translate", "implement", "clean", "upgrade", "split", "create",
     "generate", "find", "investigate", "apply", "make", "extract", "merge", "improve", "finish", "complete", "redesign", "bring", "go", "through", "across",
@@ -1361,6 +1361,8 @@ mod tests {
     fn asking_for_grilling_counts() {
         for yes in [
             "grill this",
+            "grill it with opencode-go",
+            "grill it with OpenCode Go",
             "Grill this: move the login check into middleware",
             "Move the login check into middleware. Grill it.",
             "add rate limiting to the API and grill it",

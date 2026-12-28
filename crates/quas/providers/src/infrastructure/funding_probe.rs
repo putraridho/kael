@@ -20,13 +20,14 @@ pub fn detect(facts: &dyn AccountFacts) -> Fundings {
     ALL_PROVIDERS.into_iter().fold(Fundings::default(), |all, provider| all.with(provider, detect_one(facts, provider)))
 }
 
-/// One provider's funding.
+/// One provider's funding. OpenCode Go is a flat price a month, whose key is its login.
 pub fn detect_one(facts: &dyn AccountFacts, provider: ProviderId) -> Funding {
     let access = match provider {
         ProviderId::Claude => claude(facts),
         ProviderId::Codex => codex(facts),
         ProviderId::Gemini => gemini(facts),
         ProviderId::Grok => grok(facts),
+        ProviderId::OpenCodeGo => Access { login: true, ..Access::default() },
         ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => Access { api_key: true, ..Access::default() },
     };
     Funding::from_access(access)

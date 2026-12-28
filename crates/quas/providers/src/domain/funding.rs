@@ -62,6 +62,7 @@ impl Funding {
             (Self::Login, ProviderId::Claude) => "Claude login",
             (Self::Login, ProviderId::Gemini) => "Google login",
             (Self::Login, ProviderId::Grok) => "Grok login",
+            (Self::Login, ProviderId::OpenCodeGo) => "OpenCode Go plan",
             (Self::Login, ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored) => "login",
             (Self::ApiKey, _) => "API key (per token)",
             (Self::Custom, _) => "custom endpoint (billing unknown)",

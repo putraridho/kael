@@ -14,6 +14,7 @@ use crate::domain::elicitation::{ElicitationRequest, ElicitationAnswer};
 use crate::domain::error_kind::ErrorKind;
 use crate::domain::event::Event;
 use crate::domain::mcp_attachment::McpAttachment;
+use crate::domain::turn_error::TurnError;
 use crate::domain::turn_request::TurnRequest;
 use kael_shared::ProviderId;
 
@@ -33,12 +34,20 @@ pub trait Approver: Send + Sync {
     /// future is dropped, once per such question, never for one that was answered.
     fn withdrawn(&self, _req: &PermissionRequest) {}
 
-    /// Ask the person directly. Permission modes and remembered tool rules do not answer it.
+    /// Ask the person directly. Remembered tool rules do not answer it, and in auto mode, where
+    /// nobody is there, it is declined.
     fn elicit<'a>(&'a self, _req: &'a ElicitationRequest) -> Pin<Box<dyn Future<Output = ElicitationAnswer> + Send + 'a>> {
         Box::pin(std::future::ready(ElicitationAnswer::Cancel))
     }
 
     fn elicitation_withdrawn(&self, _req: &ElicitationRequest) {}
+
+    /// Whether nobody is there to answer now, whatever mode the turn began in; `None` when that
+    /// mode says it. Each no is then auto mode's, a hook's or a rule's, so the model is told the
+    /// reason and goes on.
+    fn unattended(&self) -> Option<bool> {
+        None
+    }
 
     /// Whoever answers the model's questions. Apart from [`Approver`]'s own methods: a
     /// question is no tool approval. The default is [`NobodyToAnswer`].
@@ -124,6 +133,14 @@ pub trait Backend: Send + Sync {
         self.interactive()
     }
 
+    /// What [`Approver::unattended`] says, when a run begins and before each answer.
+    fn set_unattended(&self, _unattended: Option<bool>) {}
+
+    /// What the turn consumed so far, for one that fails after a part of it was reported.
+    fn consumed(&self) -> Option<crate::Usage> {
+        None
+    }
+
     /// The line (without the newline) that answers `req` on the CLI's stdin. Only called
     /// when [`Backend::asks_host`].
     fn permission_response(&self, _req: &PermissionRequest, _decision: &Decision) -> Option<String> {
@@ -191,6 +208,15 @@ pub trait Backend: Send + Sync {
     /// Add `mcp` to this backend's commands. Only called when [`Backend::supports_mcp`].
     fn attach_mcp(&mut self, _mcp: &McpAttachment) {}
 
+    /// Go on in a copy of the conversation the next turn names ([`TurnRequest::session_id`]), which
+    /// the CLI makes itself and which leaves that one as it is. `started_in` is the folder the CLI
+    /// knows it by, where that is not simply the turn's. [`Event::Copied`] has the id of the copy as
+    /// soon as there is one. `false`: this CLI can't, and must then not be given a conversation
+    /// that is to stay unchanged.
+    fn copy_session(&mut self, _started_in: Option<&std::path::Path>) -> bool {
+        false
+    }
+
     /// Set the reasoning effort of this backend's turns. A CLI with no such control
     /// ignores it (Gemini CLI; Antigravity when its session offers no effort option).
     fn set_effort(&mut self, _effort: Effort) {}
@@ -217,6 +243,23 @@ pub trait Backend: Send + Sync {
     /// Classify an error message from the CLI (a `Failed` text or a stderr tail).
     /// Implementations call [`classify_common`] first and may add their own rules.
     fn classify_error(&self, message: &str) -> ErrorKind;
+
+    /// Why the turn that [`Backend::command`] was just asked for must not start, if anything.
+    fn refusal(&self) -> Option<TurnError> {
+        None
+    }
+
+    /// A last look at a failed turn, once its CLI has stopped: a service that says nothing in the
+    /// error of when a limit ends can be asked here. It must answer within a few seconds, and
+    /// gives `error` back when it learns nothing.
+    fn settle_error<'a>(&'a self, error: TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send + 'a>> {
+        Box::pin(std::future::ready(error))
+    }
+
+    /// What there is to tell the person of the turn once its CLI has stopped.
+    fn afterwards(&self) -> Option<String> {
+        None
+    }
 
     /// Called by [`run_turn`] once the turn is over, whatever its result: remove
     /// anything [`Backend::command`] left on disk (see [`PromptFiles`]).

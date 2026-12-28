@@ -25,7 +25,7 @@ impl BriefSignals {
     }
 
     /// Jev was unavailable. A brief nobody judged could be security work, which has hard
-    /// vendor rules, so it is treated as security (never DeepSeek/Grok) and as an edit.
+    /// vendor rules, so it is treated as security (never DeepSeek, Grok or OpenCode Go) and as an edit.
     pub fn unjudged() -> Self {
         Self { task: TaskType::Security, security_p: 1.0, edit_p: 1.0, read_only: false }
     }

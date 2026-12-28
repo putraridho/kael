@@ -71,7 +71,13 @@ impl Pty {
 
     /// Start the program on a new pseudo-terminal of the given size (`env` defaults to the world's).
     pub(crate) fn start(w: &World, args: &[impl AsRef<str>], _name: &str, env: Option<BTreeMap<String, String>>, cols: u16, rows: u16) -> R<Pty> {
-        let env = env.unwrap_or_else(|| w.env(&[]));
+        let mut command = Command::new(bin());
+        command.args(args.iter().map(|a| a.as_ref())).env_clear().envs(env.unwrap_or_else(|| w.env(&[]))).current_dir(&w.repo);
+        Pty::open(command, cols, rows)
+    }
+
+    /// Start `command` on a new pseudo-terminal of the given size.
+    fn open(mut command: Command, cols: u16, rows: u16) -> R<Pty> {
         let (mut master, mut slave) = (0, 0);
         let mut size = winsize(rows, cols);
         // SAFETY: openpty writes two file descriptors into the integers we pass and only reads the window size (Linux declares it `*const`, macOS `*mut`).
@@ -85,8 +91,6 @@ impl Pty {
             // SAFETY: a plain fcntl on a descriptor we own.
             unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
         }
-        let mut command = Command::new(bin());
-        command.args(args.iter().map(|a| a.as_ref())).env_clear().envs(&env).current_dir(&w.repo);
         command.stdin(Stdio::from(slave.try_clone()?)).stdout(Stdio::from(slave.try_clone()?)).stderr(Stdio::from(slave));
         // SAFETY: the closure only calls async-signal-safe functions (setsid, ioctl) between fork and exec.
         unsafe {
@@ -96,7 +100,7 @@ impl Pty {
                 Ok(())
             });
         }
-        let child = command.spawn().map_err(|e| Fail(format!("cannot start {}: {e}", bin().display())))?;
+        let child = command.spawn().map_err(|e| Fail(format!("cannot start {}: {e}", command.get_program().to_string_lossy())))?;
         drop(command);
         Ok(Pty { raw: Vec::new(), counts: HashMap::new(), exit: None, vt: Vt::new(cols as usize), on_chunk: None, eof: false, child, fd: Some(master), rows })
     }
@@ -174,6 +178,12 @@ impl Pty {
             }
             self.pump(0.1)?;
         }
+    }
+
+    /// Count what is drawn of `needle` so far as matched: the next [`Pty::expect`] waits for a new one.
+    fn pass_over(&mut self, needle: &str) {
+        let drawn = self.printed().matches(needle).count();
+        self.counts.insert(needle.to_string(), drawn);
     }
 
     /// Keep reading for `seconds`.
@@ -339,8 +349,11 @@ pub(crate) fn prompt_ready(p: &mut Pty, timeout: impl Into<f64>) -> R<()> {
     wait_prompt(p, timeout, "the prompt").map(|_| ())
 }
 
-/// Send a message, wait for its answer and for the next prompt.
+/// Send a message, wait for its answer and for the next prompt. The same answer drawn before does
+/// not count: until the turn starts the prompt still looks idle, and a Ctrl-D sent then can reach
+/// the turn, where it does nothing.
 pub(crate) fn ask_for(p: &mut Pty, text: &str, answer: &str, timeout: impl Into<f64> + Copy) -> R<()> {
+    p.pass_over(answer);
     p.send(&format!("{text}\r"))?;
     p.expect(answer, timeout, "the answer")?;
     wait_prompt(p, timeout, "the next prompt")?;
@@ -384,4 +397,20 @@ pub(crate) fn ctrl_d_exits(p: &mut Pty) -> R<()> {
         return Err(Fail(format!("Ctrl-D should exit with 0, got {code}")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ask_waits_for_a_new_answer_when_the_program_is_slow_to_start() {
+        let turn = format!("printf '{ANSWER}\\nEDIT   ask anything\\n'");
+        let mut command = Command::new("sh");
+        command.args(["-c", &format!("{turn}; read -r _; sleep 1; {turn}; read -r _")]);
+        let mut p = Pty::open(command, 100, 30).unwrap();
+        prompt_ready(&mut p, 10).unwrap();
+        ask(&mut p, "hello").unwrap();
+        assert_eq!(p.printed().matches(ANSWER).count(), 2, "{}", p.tail());
+    }
 }

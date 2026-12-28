@@ -119,6 +119,7 @@ const SLASH_COMMANDS: &[&str] = &[
     "/whatsnew",
     "/mode",
     "/thinking",
+    "/tools",
     "/why",
     "/new",
     "/clear",

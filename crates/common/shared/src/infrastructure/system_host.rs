@@ -63,7 +63,7 @@ impl Host for SystemHost {
 /// The text of the file at `path`. A link to a file that is gone, as in a folder that isn't mounted
 /// now, is no missing file: whoever put it there meant what it said.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
-    std::fs::read_to_string(path).map_err(|e| match e.kind() {
+    crate::application::file_of_anybody::read_to_string(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound if std::fs::symlink_metadata(path).is_ok() => std::io::Error::other("it is a link to a file that isn't there"),
         _ => e,
     })

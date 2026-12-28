@@ -73,11 +73,14 @@ impl SavedSession {
     }
 }
 
-/// One saved session as the `/resume` list shows it.
+/// One chat as the `/resume` list shows it: a saved session, or one of a provider's own app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionEntry {
     pub path: PathBuf,
     pub info: SessionInfo,
+    /// The provider in whose own app the chat was started, when it is not one of Kael's. Its turns
+    /// are not counted (`info.turns` is 0), and nothing of it is changed.
+    pub app: Option<ProviderId>,
     /// What the person first asked.
     pub title: String,
 }

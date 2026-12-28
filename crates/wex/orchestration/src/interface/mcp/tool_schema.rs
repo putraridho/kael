@@ -101,17 +101,137 @@ fn mail_tools() -> Vec<Value> {
     ]
 }
 
-/// The tools a `role` may call: a worker only the messaging ones. A planner that is
-/// `called_back` when its workers end is told to end its turn instead of waiting.
-pub(super) fn tools_list(role: &Role, called_back: bool) -> Value {
+const PARTY_LIST_DESCRIPTION: &str = "List every `kael party` chat/task on the board (key, title, group, status, folder, \
+latest summary, open question waiting on the user, and live workers) plus recurring schedules. Use this to see what the other chats are doing.";
+const PARTY_READ_DESCRIPTION: &str = "Read another `kael party` chat's status, plan todos, open question, live workers, and recent \
+transcript messages (prompts, answers, notes, errors).";
+const PARTY_START_DESCRIPTION: &str = "Start a brand-new `kael party` chat running in parallel in the background. Give a complete, \
+self-contained `prompt` (the new chat does not see your conversation). Returns its task key at once; it appears live on the user's \
+board and inherits your permission mode (clamped to `ask` when targeting another folder). Use `party_start` for separate board chats \
+visible to the user (versus `delegate` for isolated git-worktree workers inside this chat).";
+const PARTY_SEND_DESCRIPTION: &str = "Send a follow-up message to another existing `kael party` chat (by its task key from `party_list` \
+or `party_start`), waking or reopening it if needed. Cannot target your own chat, an unaccepted suggestion, or a chat in a higher permission mode.";
+const PARTY_WAIT_DESCRIPTION: &str = "Wait until one or more other `kael party` chats finish their running turn (reaching ready for review, \
+waiting for you, failed, stopped, or resolved), then return each chat's updated board summary (call `party_read` for the full answer). \
+Pass `timeout_seconds: 0` to check without waiting, or `any: true` to return as soon as the first finishes.";
+const PARTY_STOP_DESCRIPTION: &str = "Stop a running turn in another `kael party` chat (by its task key). Cannot stop your own chat, \
+`everything`, or a chat in a higher permission mode.";
+const PARTY_RESOLVE_DESCRIPTION: &str = "Mark another `kael party` chat as done/resolved (by its task key), stopping any running turn in it. \
+Cannot resolve your own chat, `everything`, an unaccepted suggestion, or a chat in a higher permission mode.";
+
+fn party_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "party_list",
+            "description": PARTY_LIST_DESCRIPTION,
+            "annotations": { "readOnlyHint": true, "destructiveHint": false },
+            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+        }),
+        json!({
+            "name": "party_read",
+            "description": PARTY_READ_DESCRIPTION,
+            "annotations": { "readOnlyHint": true, "destructiveHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": { "type": "string", "description": "Task key from `party_list` or `party_start`." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Optional max recent messages to return (default 12)." }
+                },
+                "required": ["task"]
+            }
+        }),
+        json!({
+            "name": "party_start",
+            "description": PARTY_START_DESCRIPTION,
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string", "description": "The first message / instructions for the new chat." },
+                    "dir": { "type": "string", "description": "Optional project folder path (defaults to your current folder)." },
+                    "title": { "type": "string", "description": "Optional short title for the task on the board." }
+                },
+                "required": ["prompt"]
+            }
+        }),
+        json!({
+            "name": "party_send",
+            "description": PARTY_SEND_DESCRIPTION,
+            "annotations": { "readOnlyHint": false, "destructiveHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": { "type": "string", "description": "Target task key from `party_list` or `party_start`." },
+                    "text": { "type": "string", "description": "The follow-up message to send to that chat." }
+                },
+                "required": ["task", "text"]
+            }
+        }),
+        json!({
+            "name": "party_wait",
+            "description": PARTY_WAIT_DESCRIPTION,
+            "annotations": { "readOnlyHint": true, "destructiveHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tasks": { "type": "array", "items": { "type": "string" }, "description": "Optional list of task keys to wait on. Default: every other currently working task." },
+                    "timeout_seconds": { "type": "integer", "minimum": 0, "maximum": 120, "description": "Optional max seconds to wait (default 60; 0 checks immediately)." },
+                    "any": { "type": "boolean", "description": "Optional: true to return as soon as any one task settles. Default: false." }
+                },
+                "required": []
+            }
+        }),
+        json!({
+            "name": "party_stop",
+            "description": PARTY_STOP_DESCRIPTION,
+            "annotations": { "readOnlyHint": false, "destructiveHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": { "type": "string", "description": "Target task key to stop." }
+                },
+                "required": ["task"]
+            }
+        }),
+        json!({
+            "name": "party_resolve",
+            "description": PARTY_RESOLVE_DESCRIPTION,
+            "annotations": { "readOnlyHint": false, "destructiveHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": { "type": "string", "description": "Target task key to mark resolved." }
+                },
+                "required": ["task"]
+            }
+        }),
+    ]
+}
+
+fn party_read_tools() -> Vec<Value> {
+    party_tools()
+        .into_iter()
+        .filter(|t| matches!(t["name"].as_str(), Some("party_list" | "party_read" | "party_wait")))
+        .collect()
+}
+
+/// The tools a `role` may call: a worker only the messaging ones, a party-only chat only the
+/// `party_*` cross-chat tools (or read-only inspection tools in Plan mode), and a planner every
+/// delegation tool (plus `party_*` when hosted in `kael party`).
+pub(super) fn tools_list(role: &Role, called_back: bool, has_party: bool) -> Value {
     match role {
         Role::Worker(_) => json!({ "tools": mail_tools() }),
+        Role::PartyOnly => json!({ "tools": if has_party { party_tools() } else { Vec::new() } }),
+        Role::PartyReadOnly => json!({ "tools": if has_party { party_read_tools() } else { Vec::new() } }),
         Role::Planner => {
             let mut tools = delegate_tools();
             if called_back {
                 tools.iter_mut().for_each(as_called_back);
             }
             tools.extend(mail_tools());
+            if has_party {
+                tools.extend(party_tools());
+            }
             json!({ "tools": tools })
         }
     }

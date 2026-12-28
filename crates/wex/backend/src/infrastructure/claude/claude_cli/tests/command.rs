@@ -32,6 +32,24 @@ fn in_plan_mode_every_call_that_could_change_something_is_asked_to_kael() {
     assert!(!backend().asks_host(Mode::Edit) && backend().in_session().asks_host(Mode::Edit));
 }
 
+/// Accept-edits mode and the person's allow rules answer many calls inside Claude Code, where Kael
+/// could not skip one.
+#[test]
+fn in_auto_mode_every_command_edit_and_read_is_asked_to_kael() {
+    use kael_approval::domain::mode::Mode;
+    use crate::infrastructure::claude::claude_cli::command::mode_settings;
+    for b in [backend(), backend().steering_only(), backend().in_session()] {
+        let a = args(&b.command(&TurnRequest { mode: Mode::Auto, ..req(None) }));
+        assert!(b.asks_host(Mode::Auto) && a.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]), "{a:?}");
+        assert!(a.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]), "{a:?}");
+        let settings = settings_in(&b, Mode::Auto).unwrap();
+        assert_eq!(settings["sandbox"]["autoAllowBashIfSandboxed"], false);
+        assert_eq!(settings["permissions"], json!({"ask": ["Bash", "PowerShell", "Monitor", "Edit", "Write", "NotebookEdit", "Read", "Grep"]}));
+    }
+    assert_eq!(mode_settings(Mode::Auto, false), None, "with no host to ask, each of these calls would be denied");
+    assert_eq!([mode_settings(Mode::Ask, true), mode_settings(Mode::Edit, true)], [None, None]);
+}
+
 #[test]
 fn partial_messages_are_requested_only_when_streaming() {
     let mut b = backend();
@@ -62,7 +80,7 @@ fn claude_is_asked_for_its_thinking_only_while_the_person_reads_it() {
     assert!(settings_in(&b, Mode::Plan).unwrap().get("showThinkingSummaries").is_none());
     let mut other = ClaudeBackend { provider: ProviderId::DeepSeek, ..backend() };
     other.set_show_thinking(true);
-    assert_eq!(settings_in(&other, Mode::Edit), None, "another API may refuse the field");
+    assert!(settings_in(&other, Mode::Edit).unwrap().get("showThinkingSummaries").is_none(), "another API may refuse the field");
 }
 
 #[test]
@@ -77,6 +95,17 @@ fn command_matches_the_old_inline_invocation() {
         ["-p", "--model", "sonnet-x", "--output-format", "stream-json", "--verbose", "--resume", "abc",
          "--setting-sources", "user,local", "--permission-mode", "acceptEdits", "--allowedTools", "Bash(cargo *)"]
     );
+}
+
+#[test]
+fn a_copy_is_made_of_the_conversation_it_resumes_and_only_then() {
+    let mut b = backend();
+    assert!(b.copy_session(None));
+    let a = args(&b.command(&req(Some("abc"))));
+    let at = a.iter().position(|x| x == "--resume").unwrap();
+    assert_eq!(a[at..at + 3], ["--resume", "abc", "--fork-session"]);
+    assert!(!args(&b.command(&req(None))).iter().any(|x| x == "--fork-session"));
+    assert!(!args(&backend().command(&req(Some("abc")))).iter().any(|x| x == "--fork-session"));
 }
 
 #[test]
@@ -133,6 +162,13 @@ fn attached_mcp_config_is_passed_and_its_tools_allowed() {
     let a = args(&b.command(&TurnRequest { mode: kael_approval::domain::mode::Mode::Auto, ..req(None) }));
     assert_eq!(a[a.iter().position(|x| x == "--allowedTools").unwrap() + 1], "Bash(cargo *) mcp__kael");
     assert!(!args(&backend().command(&req(None))).iter().any(|x| x.contains("mcp")));
+
+    let mut ro = backend();
+    let mut party_ro = attachment();
+    party_ro.args.push("--party-read-only".into());
+    ro.attach_mcp(&party_ro);
+    let plan_args = args(&ro.command(&TurnRequest { mode: kael_approval::domain::mode::Mode::Plan, ..req(None) }));
+    assert!(plan_args.iter().any(|x| x == "--mcp-config"), "read-only party MCP must mount in Plan mode: {plan_args:?}");
 }
 
 #[test]
@@ -180,25 +216,25 @@ fn effort_sets_the_thinking_budget_in_the_environment_once_for_providers_without
 
 #[test]
 fn profile_env_reaches_the_command() {
-    let b = ClaudeBackend { env: vec![("ANTHROPIC_BASE_URL".into(), "https://x".into())], provider: ProviderId::DeepSeek, ..backend() };
+    let b = ClaudeBackend { env: vec![("ANTHROPIC_MODEL".into(), "x".into())], provider: ProviderId::DeepSeek, ..backend() };
     let cmd = b.command(&req(None));
     let envs: Vec<_> = cmd.as_std().get_envs().collect();
-    assert!(envs.iter().any(|(k, v)| *k == "ANTHROPIC_BASE_URL" && v.is_some_and(|v| v == "https://x")));
+    assert!(envs.iter().any(|(k, v)| *k == "ANTHROPIC_MODEL" && v.is_some_and(|v| v == "x")));
     assert_eq!(b.provider(), ProviderId::DeepSeek);
 }
 
 #[test]
 fn a_route_picks_the_model_id_and_the_environment_from_the_turns_model() {
     fn route(model: &str) -> (String, Vec<(String, String)>) {
-        (model.trim_start_matches("host/").to_string(), vec![("ANTHROPIC_BASE_URL".into(), format!("https://{model}"))])
+        (model.trim_start_matches("host/").to_string(), vec![("ANTHROPIC_MODEL".into(), format!("route-{model}"))])
     }
-    let b = ClaudeBackend { env: vec![("ANTHROPIC_BASE_URL".into(), "https://profile".into())], ..ClaudeBackend::with_route(ProviderId::Uncensored, route) };
+    let b = ClaudeBackend { env: vec![("ANTHROPIC_MODEL".into(), "profile".into())], ..ClaudeBackend::with_route(ProviderId::Uncensored, route) };
     let mut r = req(None);
     r.model = "host/m-1".into();
     let cmd = b.command(&r);
     assert!(args(&cmd).windows(2).any(|w| w == ["--model", "m-1"]), "{:?}", args(&cmd));
-    let urls: Vec<_> = cmd.as_std().get_envs().filter(|(k, _)| *k == "ANTHROPIC_BASE_URL").map(|(_, v)| v.and_then(|v| v.to_str()).unwrap_or_default().to_string()).collect();
-    assert_eq!(urls, ["https://host/m-1"], "the route's address replaces the profile's");
+    let models: Vec<_> = cmd.as_std().get_envs().filter(|(k, _)| *k == "ANTHROPIC_MODEL").map(|(_, v)| v.and_then(|v| v.to_str()).unwrap_or_default().to_string()).collect();
+    assert_eq!(models, ["route-host/m-1"], "the route's environment replaces the profile's");
     assert_eq!(b.provider(), ProviderId::Uncensored);
 }
 
@@ -222,7 +258,7 @@ fn golden_claude_args() {
 
 #[test]
 fn golden_deepseek_args() {
-    const MASKED: &str = "# masked: the value after --setting-sources (<SOURCES>, from the developer's trust settings)";
+    const MASKED: &str = "# masked: the value after --setting-sources (<SOURCES>, from the developer's trust settings), the address of Kael's relay (<RELAY>)";
     const GOLDEN: &str = golden!("backend/deepseek_args.txt");
     let deepseek = ClaudeBackend {
         provider: ProviderId::DeepSeek,
@@ -340,4 +376,17 @@ fn claude_code_does_not_read_a_file_in_which_a_folder_waits() {
     assert!(std::process::Command::new("git").arg("-C").arg(&project).args(["init", "-q"]).status().unwrap().success());
     assert_eq!(sources().as_deref(), Some("user"), "it would use the folder, whoever the file seems to be from now");
     let _ = std::fs::remove_dir_all(project);
+}
+
+#[test]
+fn a_routed_provider_gets_the_thinking_budget_and_an_uncensored_host_does_not() {
+    fn route(model: &str) -> (String, Vec<(String, String)>) {
+        (model.to_string(), Vec::new())
+    }
+    for (provider, gets) in [(ProviderId::OpenCodeGo, true), (ProviderId::NanoGpt, false), (ProviderId::Oathbreaker, false)] {
+        let mut backend = ClaudeBackend::with_route(provider, route);
+        backend.set_effort(crate::Effort::High);
+        let given = backend.command(&req(None)).as_std().get_envs().any(|(k, v)| k == "MAX_THINKING_TOKENS" && v.is_some());
+        assert_eq!(given, gets, "{provider}");
+    }
 }

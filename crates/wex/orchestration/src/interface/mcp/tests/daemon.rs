@@ -225,6 +225,10 @@ fn the_environment_print_follows_keys_and_settings_only() {
     for changed in [vars(&[("ANTHROPIC_API_KEY", "k2"), ("JEV_PERMISSION_MODE", "auto")]), vars(&[("ANTHROPIC_API_KEY", "k1")]), vars(&[("ANTHROPIC_API_KEY", "k1"), ("JEV_PERMISSION_MODE", "auto"), ("OPENAI_BASE_URL", "http://proxy")]), vars(&[("ANTHROPIC_API_KEY", "k1"), ("JEV_PERMISSION_MODE", "auto"), ("CODEX_HOME", "/w")]), vars(&[("ANTHROPIC_API_KEY", "k1"), ("JEV_PERMISSION_MODE", "auto"), ("CLAUDE_BIN", "/fake/claude")])] {
         assert_ne!(base, env_print_of(changed.clone()), "{changed:?}");
     }
+    for (name, value) in [("CLAUDE_CODE_USE_BEDROCK", "1"), ("CLAUDE_CODE_OAUTH_TOKEN", "t"), ("KAEL_CLAUDE_ELSEWHERE", "1")] {
+        let whose = vars(&[("ANTHROPIC_API_KEY", "k1"), ("JEV_PERMISSION_MODE", "auto"), (name, value)]);
+        assert_ne!(base, env_print_of(whose), "{name} says whose Claude a worker is");
+    }
     assert!(!base.contains("k1"));
 }
 
@@ -346,4 +350,367 @@ async fn a_conversation_whose_settings_changed_still_collects_its_work_but_start
     assert!(proxy::reach_holder(&state, &Hello { conversation: Some("c1".into()), ..stranger }, true).await.is_none(), "with every task collected it lets go, and their own server takes over");
     talk(&state, Some("c1"), &[tool(1, "wait", json!({}))]).await;
     assert_eq!(made.lock().unwrap().len(), 2, "it kept nothing of the conversation");
+}
+
+/// Echoes what it was handed.
+#[derive(Default)]
+struct EchoDoor {
+    tag: String,
+    busy: std::sync::atomic::AtomicUsize,
+    waiting: std::sync::atomic::AtomicUsize,
+    started: std::sync::atomic::AtomicUsize,
+    alive: std::sync::atomic::AtomicBool,
+    closed: Arc<Mutex<Vec<&'static str>>>,
+    close_delay: Option<Duration>,
+    watcher_closed: Arc<std::sync::atomic::AtomicBool>,
+    close_gate: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl daemon::PartyDoor for EchoDoor {
+    fn serve(&self, dir: PathBuf, task: Option<String>, hello: daemon::PartyHello, _read: daemon::PartyRead, mut write: daemon::PartyWrite) -> crate::application::ports::BoxFut<'static, ()> {
+        let tag = self.tag.clone();
+        Box::pin(async move {
+            let line = if tag.is_empty() {
+                json!({ "dir": dir, "task": task, "after": hello.after, "mode": hello.mode })
+            } else {
+                json!({ "tag": tag, "dir": dir, "task": task, "after": hello.after, "mode": hello.mode })
+            }
+            .to_string()
+                + "\n";
+            let _ = write.write_all(line.as_bytes()).await;
+        })
+    }
+
+    fn busy(&self) -> usize {
+        self.busy.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn waiting(&self) -> usize {
+        self.waiting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn start(&self) {
+        self.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn keeps_alive(&self) -> bool {
+        self.alive.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn close_watchers(&self, why: &'static str) -> crate::application::ports::BoxFut<'static, ()> {
+        let closed = self.closed.clone();
+        let delay = self.close_delay;
+        let watcher_closed = self.watcher_closed.clone();
+        let gate = self.close_gate.clone();
+        Box::pin(async move {
+            closed.lock().unwrap().push(why);
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            if let Some(g) = gate {
+                g.notified().await;
+            }
+            watcher_closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_door_is_started_once_and_its_schedules_hold_off_the_idle_exit() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-alive");
+    let door = Arc::new(EchoDoor::default());
+    door.alive.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (daemon, _made) = start_with_door(&state, rule(quiet_for_a_moment), Some(door.clone())).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!daemon.is_finished(), "schedules keep the daemon up with nobody connected and nothing running");
+    assert_eq!(door.started.load(std::sync::atomic::Ordering::SeqCst), 1);
+    door.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(3), daemon).await.expect("it rests once no schedule is left").unwrap().unwrap();
+}
+
+async fn start_with_door_as(state: &Path, env: &str, idle: IdleRule, door: Option<Arc<dyn daemon::PartyDoor>>) -> (tokio::task::JoinHandle<anyhow::Result<()>>, Made) {
+    let (make, made) = maker();
+    let at = state.to_path_buf();
+    let env_owned = env.to_string();
+    let handle = tokio::spawn(async move { daemon::run_with_party(&at, &env_owned, make, idle, door).await });
+    for _ in 0..200 {
+        if read_address(state, env).is_some() {
+            return (handle, made);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the daemon never wrote its address");
+}
+
+async fn start_with_door(state: &Path, idle: IdleRule, door: Option<Arc<dyn daemon::PartyDoor>>) -> (tokio::task::JoinHandle<anyhow::Result<()>>, Made) {
+    start_with_door_as(state, "", idle, door).await
+}
+
+async fn party_first_line(state: &Path, task: Option<&str>) -> Option<Value> {
+    let party = daemon::PartyHello { after: 7, mode: "auto".into(), ..Default::default() };
+    let never_start = std::path::Path::new("/nonexistent/delegate_mcp");
+    let (mut read, _write) = proxy::connect_party_as(state, "", Path::new("/repo"), task.map(String::from), party, never_start).await?;
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.ok()?.ok()?;
+    serde_json::from_str(line.trim()).ok()
+}
+
+#[tokio::test]
+async fn a_party_terminal_reaches_the_party_door_with_its_project_task_and_hello() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-door");
+    let (_daemon, made) = start_with_door(&state, rule(never), Some(Arc::new(EchoDoor::default()))).await;
+    let first = party_first_line(&state, Some("t1")).await.expect("the door answered");
+    assert_eq!(first, json!({ "dir": "/repo", "task": "t1", "after": 7, "mode": "auto" }));
+    assert!(made.lock().unwrap().is_empty(), "no delegator is built for a party terminal");
+    let answers = talk(&state, Some("c1"), &[rpc(1, "ping", json!({}))]).await;
+    assert_eq!(answers.len(), 1, "a planner still reaches its delegator");
+    assert_eq!(made.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_daemon_without_a_party_door_turns_party_terminals_away() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-none");
+    let (_daemon, _made) = start(&state, rule(never)).await;
+    assert!(party_first_line(&state, None).await.is_none(), "refused: nothing to serve it");
+}
+
+#[tokio::test]
+async fn a_party_door_with_work_keeps_the_daemon_and_lets_it_go_once_quiet() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-busy");
+    let door = Arc::new(EchoDoor::default());
+    door.busy.store(1, std::sync::atomic::Ordering::SeqCst);
+    let (daemon, _made) = start_with_door(&state, rule(quiet_for_a_moment), Some(door.clone())).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!daemon.is_finished(), "a party task that works holds the daemon with nobody connected");
+    door.busy.store(0, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(3), daemon).await.expect("it exits once the party is quiet").unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_party_terminal_with_different_env_is_admitted_while_a_planner_is_refused() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-admit-env");
+    let (_daemon, _made) = start_with_door(&state, rule(never), Some(Arc::new(EchoDoor::default()))).await;
+    let address = read_address(&state, "").unwrap();
+
+    for (token, version, party, ok, why) in [
+        (address.token.as_str(), VERSION, None, false, Some("other settings or keys")),
+        ("guess", VERSION, Some(daemon::PartyHello::default()), false, Some("wrong token")),
+        (address.token.as_str(), "0.0.1", Some(daemon::PartyHello::default()), false, Some("not 0.0.1")),
+        (address.token.as_str(), VERSION, Some(daemon::PartyHello { after: 3, mode: "auto".into(), ..Default::default() }), true, None),
+    ] {
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", address.port)).await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let line = serde_json::to_string(&Hello { token: token.into(), version: version.into(), env: "other".into(), party, ..hello(Some("t1")) }).unwrap();
+        write.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        BufReader::new(read).read_line(&mut answer).await.unwrap();
+        let welcome: Welcome = serde_json::from_str(answer.trim()).unwrap();
+        assert_eq!(welcome.ok, ok, "{welcome:?}");
+        if let Some(expected) = why {
+            assert!(welcome.error.as_deref().is_some_and(|e| e.contains(expected)), "{welcome:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn party_terminals_with_different_envs_reach_the_same_daemon() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-shared");
+    let (_daemon, _made) = start_with_door(&state, rule(never), Some(Arc::new(EchoDoor::default()))).await;
+    let stale = Address { pid: 1, port: 9, token: "t".into(), version: "0.0.1".into(), env: "old".into() };
+    std::fs::write(state.join(address_file("old")), serde_json::to_string(&stale).unwrap()).unwrap();
+    let dead_same_ver = Address { pid: 2, port: 1, token: "dead".into(), version: VERSION.into(), env: "dead-same".into() };
+    std::fs::write(state.join(address_file("dead-same")), serde_json::to_string(&dead_same_ver).unwrap()).unwrap();
+
+    let never_start = Path::new("/nonexistent/delegate_mcp");
+    for (env, task, after) in [("env-one", "t1", 1), ("env-two", "t2", 2)] {
+        let party = daemon::PartyHello { after, mode: "auto".into(), ..Default::default() };
+        let (mut read, _write) = proxy::connect_party_as(&state, env, Path::new("/repo"), Some(task.into()), party, never_start).await.expect("reaches the shared daemon");
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
+        let got: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(got, json!({ "dir": "/repo", "task": task, "after": after, "mode": "auto" }));
+    }
+}
+
+#[tokio::test]
+async fn two_existing_daemons_route_all_party_terminals_to_one_shared_board() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-no-split");
+    let door_a = Arc::new(EchoDoor { tag: "daemon-a".into(), ..Default::default() });
+    let door_b = Arc::new(EchoDoor { tag: "daemon-b".into(), ..Default::default() });
+    let (_da, _ma) = start_with_door_as(&state, "env-a", rule(never), Some(door_a)).await;
+    let (_db, _mb) = start_with_door_as(&state, "env-b", rule(never), Some(door_b)).await;
+
+    let never_start = Path::new("/nonexistent/delegate_mcp");
+    let mut tags = Vec::new();
+    for env in ["env-b", "env-a", "env-c"] {
+        let party = daemon::PartyHello { after: 0, mode: "auto".into(), ..Default::default() };
+        let (mut read, _write) = proxy::connect_party_as(&state, env, Path::new("/repo"), Some("t1".into()), party, never_start).await.expect("connects");
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
+        let got: Value = serde_json::from_str(line.trim()).unwrap();
+        tags.push(got["tag"].as_str().unwrap().to_string());
+    }
+    assert_eq!(tags, ["daemon-a", "daemon-a", "daemon-a"], "no split-brain even when terminal env matches daemon-b");
+}
+
+#[tokio::test]
+async fn active_party_daemon_stays_pinned_when_another_env_daemon_starts_later() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-pin");
+    let door_z = Arc::new(EchoDoor { tag: "daemon-z".into(), ..Default::default() });
+    let (_dz, _mz) = start_with_door_as(&state, "env-z", rule(never), Some(door_z)).await;
+
+    let never_start = Path::new("/nonexistent/delegate_mcp");
+    let connect_tag = |env: &str| {
+        let state = state.clone();
+        let env = env.to_string();
+        async move {
+            let party = daemon::PartyHello { after: 0, mode: "auto".into(), ..Default::default() };
+            let (mut read, _write) = proxy::connect_party_as(&state, &env, Path::new("/repo"), Some("t1".into()), party, never_start).await.expect("connects");
+            let mut line = String::new();
+            tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
+            serde_json::from_str::<Value>(line.trim()).unwrap()["tag"].as_str().unwrap().to_string()
+        }
+    };
+    assert_eq!(connect_tag("env-one").await, "daemon-z");
+
+    let door_a = Arc::new(EchoDoor { tag: "daemon-a".into(), ..Default::default() });
+    let (_da, _ma) = start_with_door_as(&state, "env-a", rule(never), Some(door_a)).await;
+    assert_eq!(connect_tag("env-a").await, "daemon-z", "later daemon with smaller env does not hijack active party board");
+}
+
+#[tokio::test]
+async fn a_waiting_party_door_stays_alive_past_idle_and_refreshes_window_on_new_wait() {
+    fn short_wait(connections: usize, counts: TaskCounts, quiet: Duration) -> bool {
+        connections == 0 && counts.running == 0 && quiet >= if counts.uncollected == 0 { Duration::from_millis(120) } else { Duration::from_millis(500) }
+    }
+
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-waiting");
+    let door = Arc::new(EchoDoor::default());
+    door.waiting.store(1, std::sync::atomic::Ordering::SeqCst);
+    let (daemon, _made) = start_with_door(&state, rule(short_wait), Some(door.clone())).await;
+
+    tokio::time::sleep(Duration::from_millis(260)).await;
+    assert!(!daemon.is_finished(), "waiting task stays alive past idle window");
+
+    door.waiting.store(2, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    assert!(!daemon.is_finished(), "new waiting task refreshed the waiting window");
+
+    door.waiting.store(0, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(3), daemon).await.expect("exits once waiting clears").unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_silent_stale_port_is_skipped_and_does_not_block_reaching_a_live_party_daemon() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-silent-stale");
+    let silent = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let silent_port = silent.local_addr().unwrap().port();
+    let _hold = tokio::spawn(async move {
+        let mut sockets = Vec::new();
+        while let Ok((s, _)) = silent.accept().await {
+            sockets.push(s);
+        }
+    });
+    let stale = Address { pid: 999_999, port: silent_port, token: "stale".into(), version: VERSION.into(), env: "000-stale".into() };
+    std::fs::write(state.join(address_file("000-stale")), serde_json::to_string(&stale).unwrap()).unwrap();
+
+    let door = Arc::new(EchoDoor { tag: "real".into(), ..Default::default() });
+    let (_d, _m) = start_with_door_as(&state, "zzz-real", rule(never), Some(door)).await;
+
+    let never_start = Path::new("/nonexistent/delegate_mcp");
+    let party = daemon::PartyHello { after: 0, mode: "auto".into(), ..Default::default() };
+    let (mut read, _write) = proxy::connect_party_as(&state, "any", Path::new("/repo"), Some("t1".into()), party, never_start).await.expect("reaches real daemon past silent stale port");
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(line.trim()).unwrap()["tag"], "real");
+}
+
+#[tokio::test]
+async fn idle_exit_closes_party_watchers_before_returning() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "close-idle");
+    let door = Arc::new(EchoDoor { close_delay: Some(Duration::from_millis(80)), ..Default::default() });
+    let (daemon, _made) = start_with_door(&state, rule(quiet_for_a_moment), Some(door.clone())).await;
+    tokio::time::timeout(Duration::from_secs(3), daemon).await.expect("exits after closing watchers").unwrap().unwrap();
+    assert_eq!(*door.closed.lock().unwrap(), vec!["idle"]);
+    assert!(door.watcher_closed.load(std::sync::atomic::Ordering::SeqCst), "close_watchers finished before run_with_party returned");
+}
+
+#[tokio::test]
+async fn superseded_exit_closes_party_watchers_with_superseded_reason() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "close-superseded");
+    let door = Arc::new(EchoDoor { close_delay: Some(Duration::from_millis(60)), ..Default::default() });
+    let (daemon, _made) = start_with_door(&state, rule(never), Some(door.clone())).await;
+    let newer = Address { pid: 1, port: 9, token: "t".into(), version: VERSION.into(), env: String::new() };
+    std::fs::write(state.join(address_file("")), serde_json::to_string(&newer).unwrap()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), daemon).await.expect("exits once superseded").unwrap().unwrap();
+    assert_eq!(*door.closed.lock().unwrap(), vec!["superseded"]);
+    assert!(door.watcher_closed.load(std::sync::atomic::Ordering::SeqCst), "close_watchers finished before run_with_party returned");
+}
+
+#[tokio::test]
+async fn hung_close_watchers_times_out_and_lets_daemon_exit() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "close-hung");
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let door = Arc::new(EchoDoor { close_gate: Some(gate), ..Default::default() });
+    let (daemon, _made) = start_with_door(&state, rule(quiet_for_a_moment), Some(door.clone())).await;
+    let started = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(4), daemon).await.expect("daemon exit is bounded despite hung close_watchers").unwrap().unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(1), "waited up to the 1s close timeout");
+    assert_eq!(*door.closed.lock().unwrap(), vec!["idle"]);
+    assert!(!door.watcher_closed.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn wants_party_planner_and_party_read_only_reach_owning_daemon_across_env_changes() {
+    struct OwnedDoor {
+        owned: String,
+    }
+    impl daemon::PartyDoor for OwnedDoor {
+        fn serve(&self, _dir: PathBuf, _task: Option<String>, _hello: daemon::PartyHello, _read: daemon::PartyRead, _write: daemon::PartyWrite) -> crate::application::ports::BoxFut<'static, ()> {
+            Box::pin(async {})
+        }
+        fn busy(&self) -> usize {
+            0
+        }
+        fn control(&self, conversation: &str, _dir: &Path) -> Option<Arc<dyn crate::application::ports::PartyControl>> {
+            (conversation == self.owned).then(|| Arc::new(super::FakeParty::default()) as Arc<dyn crate::application::ports::PartyControl>)
+        }
+    }
+
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-wants");
+    let (_non_party, _m0) = start_with_door_as(&state, "aaa-non-party-env", rule(never), None).await;
+    let door = Arc::new(OwnedDoor { owned: "party-live".into() });
+    let (_d, _m) = start_with_door_as(&state, "daemon-env", rule(never), Some(door)).await;
+
+    let planner_matching_non_party_env = Hello { env: "aaa-non-party-env".into(), wants_party: true, ..hello(Some("party-live")) };
+    let linked = proxy::reach_party_control(&state, &planner_matching_non_party_env).await.expect("owned party planner skips non-party daemon with matching env and reaches party daemon");
+    let (mut to_d, input) = tokio::io::duplex(1 << 16);
+    let (output, from_d) = tokio::io::duplex(1 << 16);
+    let pipe = tokio::spawn(proxy::pipe(linked, BufReader::new(input), output));
+    to_d.write_all(format!("{}\n", rpc(1, "tools/list", json!({}))).as_bytes()).await.unwrap();
+    drop(to_d);
+    pipe.await.unwrap().unwrap();
+    let mut lines = BufReader::new(from_d).lines();
+    let first: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    let names: Vec<&str> = first["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"delegate") && names.contains(&"party_start"), "planner gets both delegate and party tools: {names:?}");
+
+    let planner_foreign = Hello { env: "stripped-codex-env".into(), wants_party: true, ..hello(Some("not-owned")) };
+    assert!(proxy::reach_party_control(&state, &planner_foreign).await.is_none(), "non-owned conversation with different env must be refused");
+
+    let worker_party = Hello { env: "daemon-env".into(), wants_party: true, worker: Some("w1".into()), ..hello(Some("party-live")) };
+    assert!(proxy::reach_party_control(&state, &worker_party).await.is_none(), "worker cannot combine with wants_party");
+
+    let ro = Hello { env: "other-env".into(), party_read_only: true, ..hello(Some("party-live")) };
+    let linked_ro = proxy::reach_party_control(&state, &ro).await.expect("party_read_only admitted for owned chat");
+    let (mut to_ro, in_ro) = tokio::io::duplex(1 << 16);
+    let (out_ro, from_ro) = tokio::io::duplex(1 << 16);
+    let pipe_ro = tokio::spawn(proxy::pipe(linked_ro, BufReader::new(in_ro), out_ro));
+    to_ro.write_all(format!("{}\n", rpc(2, "tools/list", json!({}))).as_bytes()).await.unwrap();
+    drop(to_ro);
+    pipe_ro.await.unwrap().unwrap();
+    let mut lines_ro = BufReader::new(from_ro).lines();
+    let first_ro: Value = serde_json::from_str(&lines_ro.next_line().await.unwrap().unwrap()).unwrap();
+    let ro_names: Vec<&str> = first_ro["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(ro_names, ["party_list", "party_read", "party_wait"]);
 }

@@ -108,6 +108,12 @@ pub async fn build_desktop_engine_asking(
     .map(|s| s.with_gate(kael_orchestration::infrastructure::gate_settings::from_env()));
     let downgrade_after = envfile::lookup_f64("DOWNGRADE_AFTER", 2.0).max(0.0) as u32;
 
+    let mode = match crate::application::team_rules::Team::load_cap(&dir) {
+        Ok(cap) => kael_approval::domain::profile::Profile::of_mode(mode).capped_by(cap).mode(),
+        Err(_) => kael_approval::domain::profile::Profile::of_mode(mode)
+            .capped_by(Some(kael_approval::domain::profile::Profile::Locked))
+            .mode(),
+    };
     let mut engine = Engine::new(runtime, router, dir, engine_adapters::real())
         .with_working_tree(Arc::new(GitWorkingTree))
         .with_backend_factory(Box::new(run_backends_with_questions(true, questions)))
@@ -159,4 +165,11 @@ pub fn catalog_models() -> Vec<(ProviderId, &'static str)> {
 /// Catalog context window size in tokens for `(provider, model)`, when known.
 pub fn model_context_window(provider: ProviderId, model: &str) -> Option<u64> {
     model_table::find(provider, model).map(|spec| spec.context_tokens)
+}
+
+/// The calls that auto mode skipped for the workers of `engine`'s conversation, and that this
+/// program hasn't shown yet.
+pub fn workers_skipped(engine: &Engine) -> Vec<kael_approval::domain::auto_skip::Skipped> {
+    let place = kael_shared::infrastructure::jsonl_log::state_dir().zip(engine.conversation_key());
+    place.map(|(state, conversation)| kael_orchestration::infrastructure::grill_desk_file::take_skipped(&state, &conversation)).unwrap_or_default()
 }

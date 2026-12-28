@@ -1,12 +1,6 @@
 use crate::render::Notice;
 use super::*;
 
-/// `JEV_SHOW_THINKING=1` seeds whether the model's reasoning is printed; `/thinking`
-/// changes it for the session and keeps the choice.
-pub(super) fn show_thinking_from_env() -> bool {
-    kael_shared::infrastructure::env_file::lookup("JEV_SHOW_THINKING").is_some_and(|v| !v.is_empty() && v != "0")
-}
-
 /// The line an edit starts at, found by reading the file (never writing it): where the text
 /// being replaced is now, or where the new text is when the edit has already landed. `None`
 /// when neither is there (a new file, a path outside the project, a file too large to scan).
@@ -56,7 +50,9 @@ pub fn note_line(line: &str, style: Style) -> String {
             format!("  {} {text}", Notice::Done.paint(style))
         }
         Some(("verify", rest)) if rest.starts_with("running ") => format!("  {}", style.dim(&format!("\u{b7} {text}"))),
+        Some(("chat", rest)) => format!("  {}", style.dim(&format!("\u{b7} {rest}"))),
         Some(("team" | "folders", rest)) => format!("  {} {rest}", Notice::NeedsYou.paint(style)),
+        Some((tag @ "opencode-go", rest)) => format!("  {} {tag} {rest}", Notice::NeedsYou.paint(style)),
         _ => format!("  {} {text}", Notice::Failed.paint(style)),
     }
 }
@@ -74,19 +70,10 @@ pub(super) fn steered_line(text: &str, style: Style) -> String {
     format!("  {} {}{more} {}", uifmt::look::Look::new(style).ink("↳"), shown, style.dim("(taken into the running turn)"))
 }
 
-/// `JEV_TOOL_ROWS=all` prints every tool call as it comes, with its result and an edit's diff,
-/// instead of one row per run.
-pub(super) fn group_tool_runs() -> bool {
-    kael_shared::infrastructure::env_file::lookup("JEV_TOOL_ROWS").is_none_or(|v| !v.trim().eq_ignore_ascii_case("all"))
-}
-
 /// Calls that always print on their own: what is handed to a worker (orchestration is the
 /// thing to watch).
-pub(super) fn stands_alone(tool: &str) -> bool {
-    let t = tool.to_ascii_lowercase();
-    t == "delegate"
-        || t.ends_with("__delegate")
-        || matches!(t.as_str(), "agent" | "task" | "spawn_agent" | "invoke_subagent" | "subagent")
+pub(super) fn stands_alone(summary: &str) -> bool {
+    uifmt::roles::tool::is_delegate_call(summary)
 }
 
 /// The note that a call was allowed without asking (`✓ auto-allowed …`).

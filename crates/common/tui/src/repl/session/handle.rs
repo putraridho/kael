@@ -10,10 +10,17 @@ use crate::repl::session_cmds;
 use crate::views::status_facts as views;
 use kael_routing::domain::decide::Pin as ModelPin;
 
+/// Told instead of a yes that an AI gave itself.
+pub(crate) const IN_A_TURN: &str = "an AI's turn runs this Kael (KAEL_TURN is set), and only you can say yes to that. Type it in a terminal of your own";
+
 impl Repl {
     /// Run one line's worth of input.
     pub async fn handle(&mut self, cmd: Command, io: &mut Io<'_>) -> Flow {
         let style = self.out_style();
+        if self.in_a_turn && cmd.gives_a_yes(self.console.full_screen()) {
+            self.console.out(&format!("{} {IN_A_TURN}", Notice::Failed.paint(style)));
+            return Flow::Continue;
+        }
         match cmd {
             Command::Empty => {}
             Command::Quit => return Flow::Quit,
@@ -30,7 +37,11 @@ impl Repl {
             Command::Providers { refresh } => self.providers(refresh).await,
             Command::ProbeProviders => self.probe_providers().await,
             Command::SwitchProvider { provider, on } => self.switch_provider(provider, on),
-            Command::Mcp(cmd) => self.mcp(cmd),
+            Command::Mcp(cmd) => {
+                if let Some(plugin) = self.mcp(cmd) {
+                    self.page_of_plugin(&plugin);
+                }
+            }
             Command::Doctor => {
                 self.console.out(&style.dim("  checking the setup..."));
                 let text = self.doctor_text().await;
@@ -72,6 +83,20 @@ impl Repl {
                 self.console.out(&format!("  thinking: {}{then}", on_off(on)));
             }
             Command::ShowThinking => self.show_thinking(),
+            Command::SetTools(detail) => {
+                self.console.set_show_tools(detail);
+                self.remember_flag(crate::app::preferences::Flag::Tools, detail, "tools");
+                self.console.out(&format!("  tools: {}", if detail { "detail" } else { "minimal" }));
+            }
+            Command::ShowTools => self.show_tools(),
+            Command::ShowToolsLog => {
+                let log = self.console.turn_tool_log();
+                if log.is_empty() {
+                    self.console.out("  tools: no tool calls recorded in the last turn");
+                } else {
+                    self.page_out(&log.join("\n"));
+                }
+            }
             Command::Panel(name) => self.panel(name),
             Command::Trust(cmd) => self.trust(cmd),
             Command::SetMode(mode) => {
@@ -112,15 +137,10 @@ impl Repl {
             Command::Export(path) => self.export(path.as_deref()),
             Command::Copy => self.copy(),
             Command::Edit => return self.edit(io).await,
-            Command::Init => {
-                let wrote = session_cmds::scaffold_checks(self.engine.dir());
-                self.console.out(&format!("  {}", style.dim(&wrote)));
-                return self.canned(session_cmds::INIT_PROMPT, "/init", None, io).await;
-            }
-            Command::Memory => self.memory(),
+            Command::Init(cmd) => return self.init(cmd, io).await,
             Command::Review(focus) => {
                 let prompt = session_cmds::review_prompt(focus.as_deref());
-                return self.canned(&prompt, "/review", Some(kael_approval::domain::mode::Mode::Plan), io).await;
+                return self.canned(&prompt, &session_cmds::review_words(focus.as_deref()), "/review", Some(kael_approval::domain::mode::Mode::Plan), io).await;
             }
             Command::Config => self.page_out(&self.config_text()),
             Command::Agents(worker) => {
@@ -136,7 +156,8 @@ impl Repl {
             Command::Shell(command) => self.shell(&command, io).await,
             Command::Note(note) => self.note(&note),
             Command::Resume(query) => self.resume(query.as_deref()),
-            Command::Rename(name) => self.rename(name.as_deref()),
+            Command::Rename(Some(name)) => self.rename(&name),
+            Command::Rename(None) => self.rename_from_chat(io).await,
             Command::Sessions(cmd) => self.sessions(cmd),
             Command::Project(cmd) => return self.project(cmd, io).await,
             Command::Permissions(cmd) => self.permissions(cmd),
@@ -145,6 +166,7 @@ impl Repl {
                 self.diff(args.as_deref(), running, io);
             }
             Command::Rewind(turn) => self.rewind(turn, io),
+            Command::Skipped(cmd) => return self.skipped(cmd, io).await,
             Command::Fork(message) => self.fork(message),
             Command::Undo => self.undo(io).await,
             Command::Ext(cmd) => return self.ext_command(cmd, io).await,

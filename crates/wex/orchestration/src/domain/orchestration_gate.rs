@@ -328,6 +328,25 @@ impl Setup {
         }
         Some(attached)
     }
+
+    /// Attachment exposing only the `party_*` cross-chat orchestration tools for a `kael party`
+    /// turn whose normal delegation gate did not open (or read-only inspection in Plan mode).
+    pub fn party_attachment(&self, project: &Path, conversation: &str, pid: u32, read_only: bool) -> Option<McpAttachment> {
+        let bin = self.bin.as_ref()?;
+        if conversation.is_empty() {
+            return None;
+        }
+        let config_name = format!("mcp-delegate-{pid}-party-{}.json", super::leave::conversation_file_name(conversation));
+        let flag = if read_only { PARTY_READ_ONLY_FLAG } else { PARTY_ONLY_FLAG };
+        let args = vec![
+            "--dir".into(),
+            project.to_string_lossy().into_owned(),
+            "--conversation".into(),
+            conversation.to_string(),
+            flag.into(),
+        ];
+        Some(McpAttachment { name: MCP_NAME.to_string(), command: bin.to_path_buf(), args, config_path: self.config_dir.join(config_name), quiet: None })
+    }
 }
 
 /// Whether the planner `attached` serves is called back when its workers have ended.
@@ -335,7 +354,32 @@ pub fn calls_back(attached: &McpAttachment) -> bool {
     attached.args.iter().any(|a| a == CALL_BACK_FLAG)
 }
 
+/// Marks a planner attachment as originating from a `kael party` turn so its MCP proxy reaches
+/// the shared party daemon even when a provider CLI strips or overrides environment variables.
+pub fn with_party(mut attached: McpAttachment) -> McpAttachment {
+    if !attached.args.iter().any(|a| a == PARTY_FLAG) {
+        attached.args.push(PARTY_FLAG.into());
+    }
+    attached
+}
+
 const CALL_BACK_FLAG: &str = "--call-back";
+const PARTY_FLAG: &str = "--party";
+const PARTY_ONLY_FLAG: &str = "--party-only";
+const PARTY_READ_ONLY_FLAG: &str = "--party-read-only";
+
+/// Appended to a `kael party` turn's prompt when cross-chat `party_*` tools are attached,
+/// so one chat can act as a coordinator and run, read, steer, and wait on the other chats.
+pub const PARTY_ORCHESTRATE_NOTE: &str = "(kael party: You have cross-chat tools on the `kael` MCP server: \
+`party_list`, `party_read`, `party_start`, `party_send`, `party_wait`, `party_stop`, and `party_resolve`. \
+When the user asks you to check, start, run, steer, or coordinate other chats/tasks, use these tools directly. \
+Tasks you start run in parallel on the party board and inherit your permission mode (clamped to ask in another folder); \
+you can only steer chats whose permission mode is no higher than yours, and only the user can answer permission prompts.)";
+
+/// Plan-mode variant of [`PARTY_ORCHESTRATE_NOTE`]: read-only inspection across party chats.
+pub const PARTY_PLAN_NOTE: &str = "(kael party: You are in Plan mode. You can inspect other chats read-only with \
+`party_list`, `party_read`, and `party_wait` on the `kael` MCP server. \
+Starting, steering, stopping, or resolving other chats changes state and requires leaving Plan mode first.)";
 
 /// Put with the prompt of a planner that is called back: it overrules what every model is told
 /// about waiting for commands and never promising to come back
@@ -360,10 +404,12 @@ pub fn attachment(bin: &Path, project: &Path, planner: &ModelSpec, avoid: &[Stri
     if !avoid.is_empty() {
         args.extend(["--avoid".to_string(), avoid.join(",")]);
     }
+    let mut config_name = format!("mcp-delegate-{instance}.json");
     if let Some(conversation) = conversation.filter(|s| !s.is_empty()) {
         args.extend(["--conversation".to_string(), conversation.to_string()]);
+        config_name = format!("mcp-delegate-{instance}-{}.json", super::leave::conversation_file_name(conversation));
     }
-    McpAttachment { name: MCP_NAME.to_string(), command: bin.to_path_buf(), args, config_path: config_dir.join(format!("mcp-delegate-{instance}.json")), quiet: None }
+    McpAttachment { name: MCP_NAME.to_string(), command: bin.to_path_buf(), args, config_path: config_dir.join(config_name), quiet: None }
 }
 
 /// What a swarm's planner is told in front of the prompt, after who wants the swarm: to fan out
@@ -567,8 +613,13 @@ mod tests {
         let avoid = ["codex:gpt-6.2-sol".to_string(), "grok:grok-4.7".to_string()];
         let a = attachment(Path::new("/bin/delegate_mcp"), Path::new("/repo"), opus, &avoid, Some("1765500000000-4242"), Path::new("/state"), 42);
         assert_eq!(a.args[4..], ["--avoid", "codex:gpt-6.2-sol,grok:grok-4.7", "--conversation", "1765500000000-4242"]);
+        assert_eq!(a.config_path, Path::new("/state/mcp-delegate-42-1765500000000-4242.json"));
+        let b = attachment(Path::new("/bin/delegate_mcp"), Path::new("/repo"), opus, &[], Some("../escape"), Path::new("/state"), 42);
+        assert_ne!(a.config_path, b.config_path);
+        assert_eq!(b.config_path.parent(), Some(Path::new("/state")));
         let a = attachment(Path::new("/bin/delegate_mcp"), Path::new("/repo"), opus, &[], Some(""), Path::new("/state"), 42);
         assert_eq!(a.args.len(), 4, "an empty key is left off");
+        assert_eq!(a.config_path, Path::new("/state/mcp-delegate-42.json"));
         let setup = Setup { bin: None, config_dir: "/state".into(), gate: GateSettings::default(), call_back: false, grill: Default::default(), asked: Vec::new() };
         assert!(setup.attachment(Path::new("/repo"), opus, &[], None, 42).is_none());
         let setup = Setup { bin: Some("/bin/delegate_mcp".into()), call_back: true, ..setup };

@@ -870,7 +870,7 @@ impl Host {
             };
             host.tell_what_waits(eng);
             let report = {
-                let context = eng.summary_context();
+                let context = eng.summary_context(None);
                 context
                     .engine
                     .run_cancellable(&prompt, &mut ui, &cancel)
@@ -2275,7 +2275,7 @@ impl engine::Ui for TurnoutUi {
     }
 
     /// The person picked Full auto while its card was up, which answers it.
-    fn permission_allowed_by_mode(&mut self, req: &engine::PermissionRequest) {
+    fn permission_settled_by_mode(&mut self, req: &engine::PermissionRequest) {
         self.permission_withdrawn(req);
     }
 

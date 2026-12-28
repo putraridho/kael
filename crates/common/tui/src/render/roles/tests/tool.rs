@@ -68,3 +68,19 @@ use crate::render::ColorDepth;
         assert!(!row.contains("✗"), "a worker that ran and reported is not a failed call: {row:?}");
         assert_eq!(display_tool("mcp__kael__show_diff"), "Show diff");
     }
+
+    #[test]
+    fn provider_tool_names_and_mcp_calls_render_with_clean_verbs() {
+        let p = Path::new("/p");
+        assert_eq!(tool_row("read_file /p/src/lib.rs", p, OFF, 80), "       → read   src/lib.rs");
+        assert_eq!(tool_row("view_file /p/src/lib.rs", p, OFF, 80), "       → read   src/lib.rs");
+        assert_eq!(tool_row("edit_file /p/src/lib.rs", p, OFF, 80), "       → edit   src/lib.rs");
+        assert_eq!(tool_row("replace_file_content /p/src/lib.rs", p, OFF, 80), "       → edit   src/lib.rs");
+        assert_eq!(tool_row("write_file /p/src/new.rs", p, OFF, 80), "       → write  src/new.rs");
+        assert_eq!(tool_row("write_to_file /p/src/new.rs", p, OFF, 80), "       → write  src/new.rs");
+        assert_eq!(tool_row("run_shell_command cargo test", p, OFF, 80), "       → run    cargo test");
+        assert_eq!(tool_row("search_file_content needle", p, OFF, 80), "       → grep   needle");
+        assert_eq!(tool_row("list_directory /p/src", p, OFF, 80), "       → ls     src");
+        assert_eq!(tool_row("call_mcp_tool linear list_issues", p, OFF, 80), "       → linear·list_issues");
+        assert_eq!(tool_row("call_mcp_tool kael delegate write tests", p, OFF, 80), "       ⇉ write tests");
+    }

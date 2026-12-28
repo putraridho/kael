@@ -49,7 +49,7 @@ impl Repl {
             let style = self.console.err_style();
             self.console.err(&format!("  {}", style.dim(&format!("{there} is running a turn in this chat. Yours goes once it finishes; Esc keeps it back."))));
             let console = self.console.clone();
-            let free = move |stop: &AtomicBool| {
+            let free = move |stop: &std::sync::Arc<AtomicBool>| {
                 console.set_activity("waiting");
                 loop {
                     if stop.load(Ordering::SeqCst) {

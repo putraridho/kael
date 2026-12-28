@@ -1,5 +1,5 @@
-use super::for_claude::{for_claude_of, own_servers_of, scopes_in, servers_besides, ForClaude as Claude};
-use super::for_codex::{for_codex_of, writable_roots_of};
+use super::for_claude::{for_claude_of, own_servers_of, scopes_in, servers_besides, trust_in, ForClaude as Claude, TrustInClaude};
+use super::for_codex::{for_codex_of, other_configs_of, plugins_are_off, writable_roots_of};
 use super::*;
 use serde_json::json;
 
@@ -185,10 +185,11 @@ fn a_file_whose_servers_cannot_be_told_keeps_the_providers_settings_out() {
         why
     };
     let config = "project/.codex/config.toml";
-    assert_eq!((codex(config, ""), codex(config, "model = 'm'")), (None, None));
+    assert_eq!((codex(config, ""), codex(config, "model = 'm'"), codex(config, "[features]\nplugins = true")), (None, None, None));
     assert!(codex(config, "not = [valid").unwrap().ends_with("is not valid TOML"));
     assert!(codex(config, "mcp_servers = 1").is_some());
     assert!(codex(config, "[profiles.p.mcp_servers.x]\ncommand = 'x'").is_some());
+    assert!(codex(config, "[profiles.p.plugins.'x@m']\nenabled = true").is_some());
     assert!(codex("project/.codex/agents/deep/role.toml", "[\"mcp\\u005fservers\".x]\ncommand = 'x'").unwrap().contains("the role"));
     assert_eq!(codex("project/.codex/agents/role.toml", "developer_instructions = 'mcp_servers'"), None);
     w.write("project/roles/a.toml", "[mcp_servers.x]\ncommand = 'x'");
@@ -238,7 +239,7 @@ fn claude_settings_that_bring_other_servers_are_found() {
     let sub = w.project().join("sub");
     let besides = |path: &str, text: &str| {
         w.write(path, text);
-        let why = servers_besides(&sub).map(|(why, _)| why.with(|name| format!("<{name}>")).to_string());
+        let why = servers_besides(&sub, &BTreeMap::new()).map(|(why, _)| why.with(|name| format!("<{name}>")).to_string());
         std::fs::remove_dir_all(w.project().join(".claude")).ok();
         std::fs::remove_dir_all(sub.join(".claude")).ok();
         why
@@ -246,13 +247,47 @@ fn claude_settings_that_bring_other_servers_are_found() {
     assert_eq!(besides("project/sub/.claude/settings.json", r#"{"hooks":{}}"#), None);
     assert_eq!(besides("project/.claude/agents/plain.md", "---\nname: a\n---\nhi"), None);
     assert!(besides("project/.claude/agents/deep/a.md", "---\nname: a\nmcpServers: {x: {command: y}}\n---\nhi").unwrap().contains("deep/a.md> may bring"));
-    assert!(besides("project/.claude/skills/s/.claude-plugin/plugin.json", "{}").unwrap().contains("skills/s> is a plugin"));
+    assert!(besides("project/sub/.claude/skills/s/.claude-plugin/plugin.json", "{}").unwrap().contains("skills/s> is a plugin"));
+    assert_eq!(besides("project/.claude/skills/s/.claude-plugin/plugin.json", "{}"), None, "Claude Code loads one only in the folder it works in");
     let market = r#"{"enabledPlugins":{"p@m":true},"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"./m"}}}}"#;
     assert!(besides("project/sub/.claude/settings.json", market).unwrap().contains("settings.json> turns on the plugin <p@m>, which"));
     std::fs::create_dir_all(w.project().join(".git/worktrees/one")).unwrap();
     w.write("tree/.git", &format!("gitdir: {}\n", w.project().join(".git/worktrees/one").display()));
     w.write("project/.claude/agents/a.md", "---\nmcpServers: {}\n---");
-    assert!(servers_besides(&w.0.join("tree")).is_some(), "Claude Code reads the repository's agents in a worktree too");
+    assert!(servers_besides(&w.0.join("tree"), &BTreeMap::new()).is_some(), "Claude Code reads the repository's agents in a worktree too");
+}
+
+#[test]
+fn claude_loads_a_projects_plugins_only_where_the_repositorys_own_root_is_trusted() {
+    let w = World::new("claude-trust");
+    let real = files::real(&w.project());
+    let sub = real.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let trust = |trusted: &Path, dir: &Path| trust_in(&json!({ "projects": { trusted.to_string_lossy(): { "hasTrustDialogAccepted": true } } }), dir, None);
+    let only_around = |folder: &Path| TrustInClaude::OnlyAround(folder.to_path_buf());
+    assert_eq!((trust(&real, &real), trust(&real, &sub)), (TrustInClaude::Yes, TrustInClaude::Yes));
+    assert_eq!((trust(real.parent().unwrap(), &real), trust(&sub, &sub)), (only_around(&real), only_around(&real)));
+    assert_eq!(trust(&real.join("other"), &real), TrustInClaude::No);
+    assert_eq!(trust_in(&json!({ "projects": { real.to_string_lossy(): { "hasTrustDialogAccepted": false } } }), &real, None), TrustInClaude::No);
+    let tree = files::real(&w.0).join("tree");
+    let knows = |git: &str, tree: &str| {
+        w.write(&format!("{git}/worktrees/one/gitdir"), &format!("{}\n", files::real(&w.0).join(tree).join(".git").display()));
+        w.write(&format!("{git}/worktrees/one/commondir"), "../..\n");
+    };
+    knows("project/.git", "tree");
+    w.write("tree/.git", &format!("gitdir: {}\n", real.join(".git/worktrees/one").display()));
+    assert_eq!((trust(&real, &tree), trust(&tree, &tree)), (TrustInClaude::Yes, only_around(&real)), "a worktree goes by its main checkout");
+    knows("bare", "of-bare");
+    let (bare, of_bare) = (files::real(&w.0.join("bare")), files::real(&w.0).join("of-bare"));
+    w.write("of-bare/.git", &format!("gitdir: {}\n", bare.join("worktrees/one").display()));
+    assert_eq!((trust(&bare, &of_bare), trust(&of_bare, &of_bare)), (TrustInClaude::Yes, only_around(&bare)), "by the bare repository");
+    std::fs::rename(&of_bare, w.0.join("moved")).unwrap();
+    let moved = files::real(&w.0.join("moved"));
+    assert_eq!((trust(&moved, &moved), trust(&bare, &moved)), (TrustInClaude::Yes, TrustInClaude::No), "git doesn't know that it is there");
+    let plain = files::real(&w.0).join("plain/sub");
+    std::fs::create_dir_all(&plain).unwrap();
+    assert_eq!((trust(&plain, &plain), trust(plain.parent().unwrap(), &plain)), (TrustInClaude::Yes, only_around(&plain)), "outside git");
+    assert_eq!(trust_in(&Value::Null, &plain, Some(&plain)), TrustInClaude::Yes, "the home folder");
 }
 
 const MINE: &str = "[mcp_servers.mine]\ncommand = 'm'\nenv = { K = '1' }\n";
@@ -261,7 +296,7 @@ const MINE: &str = "[mcp_servers.mine]\ncommand = 'm'\nenv = { K = '1' }\n";
 fn codex_trusts_a_new_folder_for_the_thread_only_and_starts_no_waiting_server() {
     let w = World::new("codex");
     let trust = |level| BTreeMap::from([("/p".to_string(), level)]);
-    assert_eq!(w.codex(MINE, true), ForCodex { trust: trust("trusted"), servers: Entries::new() }, "Codex would write its trust down otherwise");
+    assert_eq!(w.codex(MINE, true), ForCodex { trust: trust("trusted"), servers: Entries::new(), plugins: BTreeMap::new(), off: vec![], no_plugins: false }, "Codex would write its trust down otherwise");
     assert_eq!(w.codex(MINE, false), ForCodex::default(), "it trusts nothing for a thread that only reads");
     w.write("project/.codex/config.toml", "[mcp_servers.a]\ncommand = 'x'\nargs = ['1']\n[mcp_servers.b]\ncommand = 'y'\n[mcp_servers.c]\nurl = 'https://c'\n[mcp_servers.d]\nargs = []\n");
     w.approve("b");
@@ -398,9 +433,75 @@ fn a_codex_config_the_person_keeps_out_of_git_is_theirs() {
     std::fs::create_dir_all(w.project()).unwrap();
     let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(w.project()).args(args).output().unwrap().status.success(), "{args:?}");
     git(&["init", "-q"]);
-    w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['/mine', 'sub']");
     let roots = || writable_roots_of(&w.project(), &toml::Table::new(), None);
+    assert_eq!(roots(), WritableRoots::default(), "a look before there is a config");
+    w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['/mine', 'sub']");
     assert_eq!(roots(), WritableRoots { allowed: vec!["/mine".into(), w.project().join(".codex/sub")], waiting: vec![], named: false });
     git(&["add", "-A"]);
     assert_eq!((roots().allowed.len(), roots().waiting.len()), (0, 2), "committed, it is the project's");
+}
+
+#[test]
+fn a_folder_taken_back_in_a_subfolder_is_not_given_there_by_the_yes_at_the_root() {
+    use kael_approval::infrastructure::claude_settings_file::{add_directory, remove_directory};
+    let w = World::new("codex-taken");
+    std::fs::remove_dir_all(w.project()).unwrap();
+    w.write("project/sub/x", "");
+    w.write("beside/x", "");
+    w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['../../beside']");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(w.project()).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    let (sub, beside) = (w.project().join("sub"), w.0.join("beside"));
+    let roots = || writable_roots_of(&sub, &toml::Table::new(), None);
+    assert!(add_directory(&sub, &beside).unwrap() && add_directory(&w.project(), &beside).unwrap());
+    assert_eq!(roots().allowed, std::slice::from_ref(&beside));
+    assert!(remove_directory(&sub, beside.to_str().unwrap()).unwrap());
+    assert!(roots().allowed.is_empty());
+}
+
+#[test]
+fn every_config_that_codex_reads_beside_the_persons_is_found_and_none_is_passed_over() {
+    let w = World::new("codex-others");
+    let (sub, computers) = (w.project().join("a/b"), w.0.join("etc/config.toml"));
+    std::fs::create_dir_all(&sub).unwrap();
+    let named = |person: &str, home: &str| {
+        let all = other_configs_of(&sub, &person.parse().unwrap(), Some(&w.0.join(home)), &computers)?;
+        Some(all.iter().filter_map(|config| config.get("marketplaces")?.as_table()).flat_map(|known| known.keys().cloned()).collect::<Vec<_>>().join(" "))
+    };
+    let market = |file: &str, name: &str| w.write(file, &format!("[marketplaces.{name}]\n"));
+    assert_eq!(other_configs_of(&sub, &toml::Table::new(), None, &computers), Some(vec![toml::Table::new(); 6]), "none is there");
+    [("project/a/b/.codex/config.toml", "near"), ("project/a/.codex/config.toml", "between"), ("project/.codex/config.toml", "root"), (".codex/config.toml", "above"), ("etc/config.toml", "computer")].iter().for_each(|(file, name)| market(file, name));
+    assert_eq!(named("", "home").unwrap(), "near between root computer");
+    assert_eq!(named("", "project/.codex").unwrap(), "near between computer", "the person's own is no project's");
+    assert_eq!(named("project_root_markers = []", "home").unwrap(), "near computer");
+    market("etc/managed_config.toml", "managed");
+    market("etc/requirements.toml", "required");
+    assert_eq!(named("project_root_markers = []", "home").unwrap(), "near managed required computer");
+    for file in ["etc/managed_config.toml", "etc/requirements.toml"] {
+        w.write(file, "[");
+        assert_eq!(named("", "home"), None, "{file}");
+        std::fs::remove_file(w.0.join(file)).unwrap();
+    }
+    w.write("up", "");
+    w.write("etc/config.toml", "project_root_markers = ['up']\n[marketplaces.computer]\n");
+    assert_eq!(named("", "home").unwrap(), "near between root above computer");
+    assert_eq!(named("project_root_markers = ['.git']", "home").unwrap(), "near between root computer", "the person's go first");
+    for unread in ["[".to_string(), format!("[marketplaces.a]\n# {}", "x".repeat(70_000))] {
+        w.write("project/a/.codex/config.toml", &unread);
+        assert_eq!(named("", "home"), None);
+    }
+    market("project/a/.codex/config.toml", "between");
+    w.write("etc/config.toml", "[");
+    assert_eq!(named("", "home"), None);
+}
+
+#[test]
+fn plugins_that_any_config_of_codexs_turns_off_stay_off() {
+    let says = |on: &str| if on.is_empty() { toml::Table::new() } else { format!("[features]\nplugins = {on}\n").parse().unwrap() };
+    for (person, project, computers, off) in [("", "", "", false), ("", "", "false", true), ("true", "", "false", false), ("false", "", "true", true), ("", "false", "", true), ("true", "false", "true", true)] {
+        assert_eq!(plugins_are_off(&says(person), Some(&[says(project), says(computers)])), off, "{person} {project} {computers}");
+    }
+    assert!(plugins_are_off(&says("true"), Some(&[says(""), says("false"), says(""), says("true")])), "an administrator's word goes first");
+    assert!(plugins_are_off(&says("true"), None), "nobody can tell");
 }

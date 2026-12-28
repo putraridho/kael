@@ -43,3 +43,15 @@ use crate::render::ColorDepth;
         assert!(tool_failed("Read", false, "") && !tool_failed("Read", true, "FAILED"));
         assert!(!tool_failed("Bash", true, "test result: FAILED. 1 failed"), "only the exit status says a command failed");
     }
+
+    #[test]
+    fn empty_group_with_running_call_shows_live_indicator_and_all_provider_kinds_fold() {
+        let g = ToolGroup::default();
+        let live = tool_group_live_row(&g, Some((ToolKind::Command, 1)), OFF, 80);
+        assert!(live.starts_with("       → run") && live.ends_with("● running 1"), "{live:?}");
+        assert_eq!(tool_kind("view_file"), ToolKind::File);
+        assert_eq!(tool_kind("replace_file_content"), ToolKind::Edit);
+        assert_eq!(tool_kind("grep_search"), ToolKind::Search);
+        assert_eq!(tool_kind("list_dir"), ToolKind::Directory);
+        assert_eq!(tool_kind("run_command"), ToolKind::Command);
+    }

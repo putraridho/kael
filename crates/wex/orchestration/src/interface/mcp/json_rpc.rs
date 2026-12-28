@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use super::tool_arguments::call_tool;
 use super::tool_schema::tools_list;
-use crate::application::ports::{DelegateApi, MailboxApi};
+use crate::application::ports::{DelegateApi, MailboxApi, PartyControl};
 use crate::domain::worker_mailbox::PLANNER;
 
 /// Protocol versions this server speaks, newest first. A client's requested version is
@@ -34,8 +34,12 @@ fn initialize_result(params: &Value) -> Value {
 /// Who is on the other end of a connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Role {
-    /// The planner: every tool.
+    /// The planner: every tool (plus `party_*` when connected to a party task).
     Planner,
+    /// A `kael party` chat whose normal delegation gate is closed: only `party_*` tools.
+    PartyOnly,
+    /// A `kael party` chat in Plan mode: only read-only `party_list`, `party_read`, `party_wait`.
+    PartyReadOnly,
     /// A worker with this id: only the messaging tools, as itself.
     Worker(String),
 }
@@ -44,19 +48,24 @@ impl Role {
     /// The name this connection sends and reads messages under.
     pub(super) fn mailbox_name(&self) -> &str {
         match self {
-            Role::Planner => PLANNER,
+            Role::Planner | Role::PartyOnly | Role::PartyReadOnly => PLANNER,
             Role::Worker(id) => id,
         }
     }
+
+    pub(super) fn is_party_only(&self) -> bool {
+        matches!(self, Role::PartyOnly | Role::PartyReadOnly)
+    }
 }
 
-/// What the protocol layer needs: the delegation API and the mailbox, for the one `role`
-/// that connected. Cloning shares them, which is how parallel `delegate` calls run
+/// What the protocol layer needs: the delegation API, mailbox, and optional party control,
+/// for the one `role` that connected. Cloning shares them, which is how parallel calls run
 /// concurrently.
 #[derive(Clone)]
 pub(super) struct Server {
     pub(super) api: Arc<dyn DelegateApi>,
     pub(super) mail: Arc<dyn MailboxApi>,
+    pub(super) party: Option<Arc<dyn PartyControl>>,
     pub(super) role: Role,
     /// Kael calls this planner back when its workers have ended, so `wait` never holds its
     /// turn: it collects what has ended.
@@ -82,7 +91,7 @@ pub(super) async fn handle(line: &str, server: &Server) -> Option<String> {
     Some(match method {
         "initialize" => rpc_result(&id, initialize_result(params)),
         "ping" => rpc_result(&id, json!({})),
-        "tools/list" => rpc_result(&id, tools_list(&server.role, server.called_back)),
+        "tools/list" => rpc_result(&id, tools_list(&server.role, server.called_back, server.party.is_some())),
         "tools/call" => match call_tool(server, params).await {
             Ok(result) => rpc_result(&id, result),
             Err(message) => rpc_error(&id, -32602, &message),

@@ -3,7 +3,8 @@
 //! ToolRequestUserInput{Params,Question,Response,Answer}.ts (2026-12-16).
 
 use serde_json::{json, Value};
-use kael_approval::domain::question::{Answer, Question, QuestionOption, QuestionRequest};
+use kael_approval::domain::auto_skip;
+use kael_approval::domain::question::{self, Answer, Question, QuestionOption, QuestionRequest, Reply};
 
 pub(super) fn request(id: String, params: &Value) -> Option<QuestionRequest> {
     let list = params["questions"].as_array()?;
@@ -30,10 +31,17 @@ pub(super) fn request(id: String, params: &Value) -> Option<QuestionRequest> {
 }
 
 /// Empty answers are Codex's skipped/unavailable response. Never turn a cancellation
-/// into text that might be mistaken for the person's choice.
+/// into text that might be mistaken for the person's choice. In auto mode the text says that
+/// nobody is there, and the model chooses.
 pub(super) fn result(req: &QuestionRequest, answers: &[Answer]) -> Value {
-    let kael_approval::domain::question::Reply::Answered(answers) = kael_approval::domain::question::reply(req, answers)
-        else { return json!({"answers": {}}) };
+    let answers = match question::reply(req, answers) {
+        Reply::Answered(answers) => answers,
+        Reply::PickYourself => {
+            let told: serde_json::Map<String, Value> = req.questions.iter().map(|q| (q.id.clone(), json!({"answers": [auto_skip::PICK_YOURSELF]}))).collect();
+            return json!({"answers": told});
+        }
+        Reply::Declined(_) | Reply::Cancelled | Reply::Unavailable => return json!({"answers": {}}),
+    };
     let result: serde_json::Map<String, Value> = answers.into_iter().map(|a| {
         let values: Vec<String> = a.values.into_iter().chain(a.text).collect();
         (a.id, json!({"answers": values}))

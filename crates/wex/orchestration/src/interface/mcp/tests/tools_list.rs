@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use super::{rig, rig_as, send};
+use super::{rig, rig_as, rig_party, send};
 use crate::interface::mcp::json_rpc::{Role, Server};
 
 #[tokio::test]
@@ -102,4 +102,35 @@ async fn a_planner_that_is_called_back_is_told_to_end_its_turn_and_its_wait_neve
     send(&called_back, call("wait", json!({ "task_ids": ["t1"], "timeout_seconds": 600 }))).await;
     assert_eq!(*api.collected.lock().unwrap(), [Some(vec!["t1".to_string()])]);
     assert!(api.waited.lock().unwrap().is_empty(), "it is never held");
+}
+
+#[tokio::test]
+async fn party_tools_are_listed_for_party_only_and_planner_but_never_workers() {
+    let ask = json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" });
+    let names_of = |r: serde_json::Value| -> Vec<String> {
+        r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+    };
+
+    let (party_only, _, _) = rig_party(Role::PartyOnly);
+    let po_res = send(&party_only, ask.clone()).await;
+    let po_tools = po_res["result"]["tools"].as_array().unwrap();
+    let po_names: Vec<String> = po_tools.iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(po_names, ["party_list", "party_read", "party_start", "party_send", "party_wait", "party_stop", "party_resolve"]);
+    assert!(!po_names.iter().any(|n| n == "party_answer" || n == "party_set_mode" || n == "delegate" || n == "merge"));
+    for destructive in ["party_stop", "party_resolve"] {
+        let tool = po_tools.iter().find(|t| t["name"] == destructive).unwrap();
+        assert_eq!(tool["annotations"]["destructiveHint"], json!(true), "{destructive} should be marked destructive");
+    }
+
+    let (party_ro, _, _) = rig_party(Role::PartyReadOnly);
+    let ro_names = names_of(send(&party_ro, ask.clone()).await);
+    assert_eq!(ro_names, ["party_list", "party_read", "party_wait"]);
+
+    let (planner, _, _) = rig_party(Role::Planner);
+    let pl_names = names_of(send(&planner, ask.clone()).await);
+    assert!(pl_names.contains(&"delegate".to_string()) && pl_names.contains(&"party_start".to_string()));
+
+    let (worker, _, _) = rig_party(Role::Worker("w1".into()));
+    let w_names = names_of(send(&worker, ask).await);
+    assert_eq!(w_names, ["send_message", "read_messages", "peers"]);
 }

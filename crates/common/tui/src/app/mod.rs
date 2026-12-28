@@ -9,6 +9,11 @@ pub mod layered_settings;
 pub mod panel_mod;
 /// What the last session left, kept in the state folder; shared with Turnout.
 pub use kael_turn::infrastructure::preferences;
+pub mod party;
+mod party_board;
+mod party_chat;
+mod party_frame;
+mod party_keys;
 pub mod screen_state;
 pub mod release_update;
 pub mod self_update;

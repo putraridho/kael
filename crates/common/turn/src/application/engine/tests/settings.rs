@@ -143,14 +143,33 @@ async fn plan_mode_stops_what_may_edit_and_goes_on_read_only() {
     assert_eq!(r.started().iter().map(|s| s.mode).collect::<Vec<_>>(), [Mode::Edit, Mode::Plan]);
 }
 
+#[tokio::test]
+async fn into_auto_mode_and_out_of_it_a_cli_starts_again_that_asks_differently_then() {
+    for (provider, from, to, attempts) in [
+        (Claude, Mode::Edit, Mode::Auto, 2),
+        (Claude, Mode::Ask, Mode::Auto, 2),
+        (Claude, Mode::Auto, Mode::Edit, 2),
+        (Codex, Mode::Edit, Mode::Auto, 2),
+        (Grok, Mode::Auto, Mode::Edit, 2),
+        (Claude, Mode::Edit, Mode::Edit, 1),
+    ] {
+        let repo = Repo::new("into-auto", true);
+        let mut r = ready_in(&repo.0, &[provider]);
+        r.engine.set_mode(from);
+        r.script(provider, ANSWERS_SOON);
+        let report = changed_meanwhile(&mut r, "add a retry", |e| e.set_mode(to)).await;
+        let modes: Vec<Mode> = r.started().iter().map(|s| s.mode).collect();
+        assert_eq!((report.status, modes.len(), *modes.last().unwrap()), (TurnStatus::Answered, attempts, to), "{provider} {from} to {to}");
+    }
+}
+
 /// Answers a moment after its first tool call.
 const ANSWERS_SOON: &str = "printf 'TOOL:Edit a.txt\\n'; sleep 0.4; printf 'FIN:the answer\\n'";
 
 #[tokio::test]
 async fn what_the_running_answer_can_follow_does_not_start_it_again() {
     let repo = Repo::new("stays", true);
-    let changes: [fn(&mut Engine); 5] = [
-        |e| e.set_mode(Mode::Auto),
+    let changes: [fn(&mut Engine); 4] = [
         |e| e.set_pin(Pin::Provider(Claude)),
         |e| e.set_effort(EffortSetting::Fixed(Effort::Medium)),
         |e| e.set_orchestrate(true),
@@ -215,7 +234,7 @@ fn a_mode_picked_while_a_message_is_compacted_first_counts_for_its_answer() {
     let (mut beside, base, to) = following(&mut r);
     beside.set_mode(Mode::Plan);
     {
-        let context = r.engine.summary_context();
+        let context = r.engine.summary_context(None);
         assert!(context.engine.stays_read_only());
         to.send_replace(beside.settings());
         context.engine.take_news();

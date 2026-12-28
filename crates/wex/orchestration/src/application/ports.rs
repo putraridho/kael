@@ -10,6 +10,7 @@ use std::time::Duration;
 use anyhow::Result;
 use serde_json::Value;
 
+use kael_backend::auto_skip::Skipped;
 use kael_backend::{Approver, BackendFactory, ProviderId, TurnError, TurnOutcome, TurnRequest};
 use kael_catalog::domain::model_table::{ModelSpec, TaskType};
 use kael_judgment::application::judge::Router;
@@ -149,8 +150,9 @@ pub trait StepBoard: Send + Sync {
 }
 
 /// What Kael and the delegate server tell each other about grilling, per conversation: whether
-/// the person wants it, the work that ran out of rounds and what to do with it, and what each
-/// grilling came to. Kael shows the questions, so it says it is there ([`GrillDesk::attend`]);
+/// the person wants it, the work that ran out of rounds and what to do with it, what each
+/// grilling came to, and the workers' calls that auto mode skipped. In auto mode nobody is asked, and
+/// the planner reviews what would have waited. Kael shows the questions, so it says it is there ([`GrillDesk::attend`]);
 /// the server waits for an answer only while it is. Real:
 /// [`crate::infrastructure::grill_desk_file::DeskFiles`]. Every method is a small file or two.
 pub trait GrillDesk: Send + Sync {
@@ -185,6 +187,10 @@ pub trait GrillDesk: Send + Sync {
     fn tell(&self, conversation: &str, news: &str);
     /// What was told since the last call, oldest first.
     fn take_news(&self, conversation: &str) -> Vec<String>;
+    /// Auto mode skipped a call of a worker, for the person to read.
+    fn skipped(&self, conversation: &str, skipped: &Skipped);
+    /// What was skipped since the last call, oldest first.
+    fn take_skipped(&self, conversation: &str) -> Vec<Skipped>;
 }
 
 /// The messages between the planner and the workers of one conversation. The delegate
@@ -346,10 +352,14 @@ pub trait WorkerPolicy: Send + Sync {
     fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool, leave: Leave) -> TurnRequest;
     /// Who answers the tool calls a worker's CLI asks Kael about, for a worker in `dir`.
     /// The rule; while the person watches the worker in Kael, what it refuses is put to them
-    /// instead (see [`Pilot`]). `leave` is asked at each call, since the person may change the
-    /// mode meanwhile, and `repo` is their own folder, where a worker never writes.
-    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow) -> Arc<dyn Approver>;
+    /// instead (see [`Pilot`]), but not with [`Leave::All`]: then its own answer stands, and
+    /// `on_skip` hears of each call it refuses. `leave` is asked at each call, since the person may
+    /// change the mode meanwhile, and `repo` is their own folder, where a worker never writes.
+    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow, on_skip: OnSkip) -> Arc<dyn Approver>;
 }
+
+/// Hears of each call that auto mode skipped, as it is refused.
+pub type OnSkip = Arc<dyn Fn(Skipped) + Send + Sync>;
 
 /// How far a worker may go at this moment.
 pub type LeaveNow = Arc<dyn Fn() -> Leave + Send + Sync>;
@@ -369,4 +379,26 @@ pub struct Adapters {
     pub policy: Arc<dyn WorkerPolicy>,
     /// Unix time in milliseconds.
     pub now: Box<dyn Fn() -> u64 + Send + Sync>,
+}
+
+/// How one `kael party` chat inspects and orchestrates the other chats on the board.
+/// Implemented by `PartyHost` in `kael-turn` so `kael-orchestration` never depends on it.
+pub trait PartyControl: Send + Sync {
+    /// List all party tasks (key, title, group, status, folder, summary, open question, workers)
+    /// and recurring schedules.
+    fn list(&self) -> BoxFut<'_, Result<String, String>>;
+    /// Read a task's status, plan todos, open question, active workers, and recent transcript.
+    fn read(&self, task: String, limit: usize) -> BoxFut<'_, Result<String, String>>;
+    /// Start a new background party chat in `dir` (default: caller's folder) inheriting the
+    /// caller's permission mode.
+    fn start(&self, prompt: String, dir: Option<String>, title: Option<String>) -> BoxFut<'_, Result<String, String>>;
+    /// Queue a follow-up message onto another party chat (reopening it if resolved).
+    fn send(&self, task: String, text: String) -> BoxFut<'_, Result<String, String>>;
+    /// Wait until the named tasks (or all other running tasks when `None`) finish their turn
+    /// or reach `waiting for you` / `failed` / `stopped`, up to `timeout`.
+    fn wait(&self, tasks: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>>;
+    /// Stop a running turn in another party chat.
+    fn stop(&self, task: String) -> BoxFut<'_, Result<String, String>>;
+    /// Mark another party chat resolved (stopping its running turn and withdrawing open questions).
+    fn resolve(&self, task: String) -> BoxFut<'_, Result<String, String>>;
 }

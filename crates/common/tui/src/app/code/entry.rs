@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use super::oneshot::{doctor, print_mode};
 use super::session::session;
-use super::shell_commands::{agents_command, check_command, ext_command, trial_command, uninstall_command, update_command};
+use super::shell_commands::{agents_command, check_command, ext_command, plugins_command, trial_command, uninstall_command, update_command};
 use super::term::{console_for, Term};
 use crate::app::key_setup::KeyAction;
 use crate::cli_args as cli;
@@ -21,6 +21,8 @@ use kael_shared::infrastructure::jsonl_log as log;
 pub enum Startup {
     Done(i32),
     Key { action: KeyAction, no_color: bool },
+    /// `kael party`: a terminal onto the daemon's party task of `dir`.
+    Party { dir: PathBuf, mode: Option<kael_approval::domain::mode::Mode>, web: bool, no_color: bool },
     Run(Box<RunState>),
 }
 
@@ -62,6 +64,12 @@ pub fn prepare() -> Startup {
             println!("kael {}", env!("CARGO_PKG_VERSION"));
             return Startup::Done(0);
         }
+        Action::Plugins { ref words, yes } => {
+            if let Ok(dir) = std::env::current_dir() {
+                apply_layered_settings(&args, &dir);
+            }
+            return Startup::Done(plugins_command(words, yes, args.no_color));
+        }
         Action::Ext(action) => return Startup::Done(ext_command(&action, args.no_color)),
         Action::Update { yes } => return Startup::Done(update_command(yes)),
         Action::Uninstall { yes } => return Startup::Done(uninstall_command(yes)),
@@ -79,6 +87,9 @@ pub fn prepare() -> Startup {
         }
     };
     let slip = apply_layered_settings(&args, &dir);
+    if let Action::Party { mode, web } = args.action {
+        return Startup::Party { dir, mode, web, no_color: args.no_color };
+    }
     let term = Term::detect(args.no_color);
     let guard = TerminalGuard::install();
     let state_dir = log::state_dir();
@@ -90,6 +101,21 @@ pub async fn run_prepared(startup: Startup) -> i32 {
     let run = match startup {
         Startup::Done(code) => return code,
         Startup::Key { action, no_color } => return crate::app::key_setup::key_command(action, no_color).await,
+        Startup::Party { dir, mode, web, no_color } => {
+            let saved = log::state_dir().and_then(|d| kael_approval::infrastructure::mode_store::load_saved(&d));
+            let explicit = mode.map(|m| m.name());
+            let default_mode = kael_approval::domain::mode::start(mode, saved);
+            if web {
+                return crate::app::party::party_web_command(&dir, explicit, default_mode.name()).await;
+            }
+            let term = Term::detect(no_color);
+            let _guard = TerminalGuard::install();
+            let state_dir = log::state_dir();
+            terminal::install_panic_hook(state_dir.as_ref().map(|d| d.join("panic.log")));
+            terminal::restore_on_termination();
+            crate::tty::background_query::resolve_background(term.interactive() && term.out_style.enabled);
+            return crate::app::party::party_command(&dir, explicit, default_mode.name(), term.out_style).await;
+        }
         Startup::Run(run) => *run,
     };
     let RunState { args, term, _terminal, state_dir, dir, slip } = run;

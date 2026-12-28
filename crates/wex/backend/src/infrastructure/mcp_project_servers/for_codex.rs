@@ -11,6 +11,7 @@ use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
 use super::super::codex::codex_plan::codex_home;
+use super::super::plugin_hold::Holds;
 use super::{files, trust_keys, Approval, Entries, Owner, ProjectFile, ProjectServer, ProjectServers, Why};
 
 /// For the thread's `config`.
@@ -21,6 +22,12 @@ pub struct ForCodex {
     /// `mcp_servers`: the project's servers as they were read, those without a yes switched
     /// off, and the person's own in place of one of the same name.
     pub servers: Entries,
+    /// `plugins.<id>.enabled`, for this thread only: see [`Holds`].
+    pub plugins: BTreeMap<String, bool>,
+    /// See [`Holds::off_in_codex`].
+    pub off: Vec<String>,
+    /// Whether a config that Codex reads there, the person's, the project's or this computer's, turns off all plugins.
+    pub no_plugins: bool,
 }
 
 /// What a thread in `dir` gets of the project's servers. `writes`: it may write there.
@@ -30,7 +37,9 @@ pub fn for_codex(dir: &Path, writes: bool) -> ForCodex {
     let real = files::real(dir);
     let read_from = files::up_to(&real, &root_markers(&person));
     folders.extend(read_from.iter().map(|f| f.to_string_lossy().into_owned()));
-    for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes)
+    let no_plugins = plugins_are_off(&person, other_configs(dir).as_deref());
+    let holds = Holds::of(dir, &[]);
+    ForCodex { off: holds.off_in_codex, plugins: holds.codex, no_plugins, ..for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes) }
 }
 
 /// The folders that Codex's configs let a thread write to besides its own.
@@ -68,8 +77,8 @@ pub(super) fn writable_roots_of(dir: &Path, person: &toml::Table, home: Option<&
         if own_home.as_ref() == Some(&files::real(&codex)) {
             continue;
         }
-        let config = files::text(&codex.join("config.toml")).ok().flatten().and_then(|text| text.parse::<toml::Table>().ok()).unwrap_or_default();
-        let entries = named(&config);
+        let config = files::text(&codex.join("config.toml")).ok().and_then(|text| text.unwrap_or_default().parse::<toml::Table>().ok());
+        let Some(entries) = config.as_ref().map(named) else { continue };
         let count = entries.len();
         let named = folders::Named { project: dir, holder: folder, file: ProjectFile::Codex.name(), entries };
         let settled = folders::settle(&SystemHost, named, || whose_codex_config(&SystemHost, folder), |entry| in_codex(&codex, entry));
@@ -77,7 +86,7 @@ pub(super) fn writable_roots_of(dir: &Path, person: &toml::Table, home: Option<&
         roots.allowed.extend(settled.given);
         roots.waiting.extend(settled.waiting);
         if own.is_empty() {
-            own = settled.own;
+            own = settled.own.iter().map(|entry| in_codex(&codex, entry)).collect();
         }
     }
     if let Some(home) = home.filter(|_| own.is_empty()) {
@@ -121,7 +130,62 @@ pub(super) fn for_codex_of(project: &ProjectServers, folders: &[String], person:
     ForCodex {
         trust: folders.iter().filter_map(trust).collect(),
         servers: project.of(ProjectFile::Codex).filter_map(|s| Some((s.name.clone(), entry_for(s, person)?))).collect(),
+        plugins: BTreeMap::new(),
+        off: Vec::new(),
+        no_plugins: false,
     }
+}
+
+/// Whether `config` turns `feature` off.
+pub(in crate::infrastructure) fn is_off(config: &toml::Table, feature: &str) -> bool {
+    config.get("features").and_then(|features| features.get(feature)) == Some(&toml::Value::Boolean(false))
+}
+
+/// Whether the configs that Codex reads turn off all plugins. `others`: see [`other_configs`]. The computer's
+/// counts where the person's says nothing, and any of the project's and of an administrator's counts. Where Kael can't tell, it is so.
+pub(super) fn plugins_are_off(person: &toml::Table, others: Option<&[toml::Table]>) -> bool {
+    let says = |config: &toml::Table| config.get("features")?.get("plugins")?.as_bool();
+    let Some([firm @ .., computers]) = others else { return true };
+    firm.iter().any(|config| says(config) == Some(false)) || says(person).or(says(computers)) == Some(false)
+}
+
+/// The configs that Codex reads in `dir` beside the person's: the project's, the two that an administrator
+/// puts beside this computer's, and that one, which is the last. `None` when Kael can't tell what one of
+/// them says.
+/// <https://learn.chatgpt.com/docs/config-file/config-basic#configuration-precedence>
+pub(in crate::infrastructure) fn other_configs(dir: &Path) -> Option<Vec<toml::Table>> {
+    let programs = std::env::var_os("ProgramData").filter(|_| cfg!(windows)).map(|data| Path::new(&data).join(r"OpenAI\Codex\config.toml"));
+    other_configs_of(&files::real(dir), &own_config(), codex_home().as_deref(), &programs.unwrap_or_else(|| "/etc/codex/config.toml".into()))
+}
+
+pub(super) fn other_configs_of(dir: &Path, person: &toml::Table, home: Option<&Path>, computers: &Path) -> Option<Vec<toml::Table>> {
+    let read = |text: Result<Option<String>, Why>| text.ok()?.unwrap_or_default().parse::<toml::Table>().ok();
+    let beside = |name: &str| read(files::settings_text(&computers.with_file_name(name), true));
+    let administrators = [beside("managed_config.toml")?, beside("requirements.toml")?];
+    let computers = read(files::settings_text(computers, true))?;
+    let own = home.map(files::real);
+    let markers = root_markers(if person.contains_key(ROOT_MARKERS) { person } else { &computers });
+    let folders = files::up_to(dir, &markers).into_iter().map(|folder| folder.join(".codex")).filter(|codex| own.as_ref() != Some(&files::real(codex)));
+    let projects: Option<Vec<toml::Table>> = folders.map(|codex| read(files::text(&codex.join("config.toml")))).collect();
+    projects.map(|all| [all, administrators.into(), vec![computers.clone()]].concat())
+}
+
+/// The plugins that the project's own configs switch on and off for Codex, the nearest folder's
+/// word last; nothing of a file that cannot be read, since Codex then goes without all of them.
+///
+/// FOUND with codex 0.180.0 (2026-12-25, `thread/start`): once the folder is trusted, one that is
+/// on there starts its servers although the person has the plugin off. `enabled` in the thread's
+/// config goes before both.
+pub(in crate::infrastructure) fn plugins_of_the_project(dir: &Path, home: Option<&Path>) -> BTreeMap<String, bool> {
+    let person = home.and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok()).and_then(|text| text.parse().ok()).unwrap_or_default();
+    let own = home.map(files::real);
+    let mut found = BTreeMap::new();
+    for folder in files::up_to(&files::real(dir), &root_markers(&person)).into_iter().rev().map(|folder| folder.join(".codex")).filter(|codex| own.as_ref() != Some(&files::real(codex))) {
+        let config = files::text(&folder.join("config.toml")).ok().flatten().and_then(|text| text.parse::<toml::Table>().ok()).unwrap_or_default();
+        let plugins = config.get("plugins").and_then(toml::Value::as_table).into_iter().flatten();
+        found.extend(plugins.map(|(id, entry)| (id.clone(), entry.get("enabled") != Some(&toml::Value::Boolean(false)))));
+    }
+    found
 }
 
 /// The entry for the thread's config. One without a yes goes along switched off, whether or not
@@ -144,14 +208,16 @@ pub(super) fn own_server(person: &toml::Table, name: &str) -> Option<Value> {
 }
 
 /// The person's own `config.toml` of Codex; empty when it is missing or not valid.
-pub(super) fn own_config() -> toml::Table {
+pub(in crate::infrastructure) fn own_config() -> toml::Table {
     let text = codex_home().and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok());
     text.and_then(|t| t.parse().ok()).unwrap_or_default()
 }
 
+const ROOT_MARKERS: &str = "project_root_markers";
+
 /// The names that mark a project's root for Codex, `.git` unless the person set others.
 pub(super) fn root_markers(person: &toml::Table) -> Vec<&str> {
-    match person.get("project_root_markers").and_then(toml::Value::as_array) {
+    match person.get(ROOT_MARKERS).and_then(toml::Value::as_array) {
         Some(markers) => markers.iter().filter_map(toml::Value::as_str).collect(),
         None => vec![".git"],
     }
@@ -198,14 +264,14 @@ fn sets_below(project: &Value, own: &Value) -> bool {
     project.iter().any(|(key, value)| own.get(key).is_none_or(|own| sets_below(value, own)))
 }
 
-const FIX_ROLE: &str = "Move its servers to .codex/config.toml, then /mcp approve";
+const FIX_ROLE: &str = "Move them to the top of .codex/config.toml, then /mcp approve, or /plugins for a plugin";
 
-/// Why the `.codex` folder in `folder` brings servers besides those of its config's
-/// `mcp_servers`, if it does: a profile, or a role with a config of its own.
+/// Why the `.codex` folder in `folder` brings servers or plugins besides those of its config's
+/// `mcp_servers` and `plugins`, if it does: a profile, or a role with a config of its own.
 pub(super) fn servers_besides(folder: &Path, config: &toml::Table) -> Found {
     let codex = folder.join(".codex");
-    if config.iter().any(|(key, value)| key != "mcp_servers" && names_servers(value)) {
-        return Some((Why::of(&codex.join("config.toml"), "brings MCP servers outside mcp_servers"), FIX_ROLE));
+    if config.iter().any(|(key, value)| key != "mcp_servers" && names_some(value)) {
+        return Some((Why::of(&codex.join("config.toml"), "has MCP servers or plugins in a place where Kael can't hold them back"), FIX_ROLE));
     }
     let mut roles = match files::below(&codex.join("agents"), ".toml") {
         Ok(found) => found,
@@ -224,16 +290,16 @@ pub(super) fn servers_besides(folder: &Path, config: &toml::Table) -> Found {
         let role = files::text(&file).and_then(|text| text.unwrap_or_default().parse::<toml::Table>().map_err(|_| Why::of(&file, "is not valid TOML")));
         match role {
             Err(why) => Some((why, super::FIX_FILE)),
-            Ok(role) => names_servers(&toml::Value::Table(role)).then(|| (Why::new("the role {} brings MCP servers of its own", [&file.display()]), FIX_ROLE)),
+            Ok(role) => names_some(&toml::Value::Table(role)).then(|| (Why::new("the role {} brings MCP servers or plugins of its own", [&file.display()]), FIX_ROLE)),
         }
     })
 }
 
-/// Whether there is an `mcp_servers` anywhere in `value`.
-fn names_servers(value: &toml::Value) -> bool {
+/// Whether there is an `mcp_servers` or a `plugins` anywhere in `value`.
+fn names_some(value: &toml::Value) -> bool {
     match value {
-        toml::Value::Table(table) => table.iter().any(|(key, value)| key == "mcp_servers" || names_servers(value)),
-        toml::Value::Array(values) => values.iter().any(names_servers),
+        toml::Value::Table(table) => table.iter().any(|(key, value)| key == "mcp_servers" || key == "plugins" && value.is_table() || names_some(value)),
+        toml::Value::Array(values) => values.iter().any(names_some),
         _ => false,
     }
 }

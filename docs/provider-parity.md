@@ -14,6 +14,7 @@ one of three kinds:
 | Feature | Claude | Codex (`app-server`) | Gemini CLI / Antigravity (`agy acp`) | Grok (`grok` / `grok agent stdio`) | DeepSeek (`dsh --profile acp` / Claude fallback) |
 | --- | --- | --- | --- | --- | --- |
 | Session create & resume | `--resume` | `thread/start`, `thread/resume` | `--resume` / `session/load` | `--resume` / `session/load` | `session/resume` (fallback `session/new`) / `--resume` |
+| Go on in a copy of a chat of its own app | `--resume` + `--fork-session` | `thread/fork` | none (chat as text) / `session/fork` (agy 1.5.23+) | `--resume` + `--fork-session` / `_x.ai/session/fork` | none (chat as text) |
 | Permission modes & host approval | `--permission-mode` + `control_request` | `sandbox` + `approvalPolicy` + `approvals.rs` | `--approval-mode` / `session/set_mode` (`Edit` mapped) | `--permission-mode` + `--allow` / `session/set_mode` (`Edit` mapped) | `session/request_permission` (`Bash`/`Edit` mapped) |
 | Streaming deltas | `--include-partial-messages` (`TextDelta`) | `item/agentMessage/delta` (`TextDelta` when enabled) | `message` delta / `agent_message_chunk` (`TextDelta`) | Headless: whole blocks / ACP: `agent_message_chunk` | `agent_message_chunk` (`TextDelta`) |
 | Tool call & result pairing | `Event::Call` + `Tool` + `Edit` + `ToolResult` | `Event::Call` + `Tool` + `Edit` (unified diff) + `ToolResult` | `Event::Call` + `Tool` + `ToolResult` (+ error `Hint`) / ACP `Event::Call` + all `diff`s | `Event::Call` + `Tool` + `ToolResult` + `Thinking` / ACP `Event::Call` + all `diff`s | ACP `Event::Call` + all `diff`s + `ToolResult` |
@@ -24,6 +25,13 @@ one of three kinds:
 | Compaction notice | `compact_boundary` -> `Event::Hint` | `thread/compacted` & `contextCompaction` -> `Event::Hint` | — | — | — |
 | Native sub-agents | `parent_tool_use_id` isolation | `collabAgentToolCall` (all `receiverThreadIds` + `thread/read` nicknames) | — | — | — |
 | User questions & elicitation | `AskUserQuestion` + `elicitation` | `requestUserInput` + `elicitation` | ACP `elicitation/create` | ACP `elicitation/create` | ACP `elicitation/create` |
+| Plugins in `/plugins` | On, off, project's | On, off, project's, hooks that wait | Installed (on or off is not known) | Its own, the project's and Claude's | — |
+| Adding and deleting a plugin | `claude plugin install`, `uninstall` | `codex plugin add`, `remove` | `agy plugin import` or `install`, `uninstall` | Claude's, or `grok plugin install`, `uninstall` | — |
+| Updating a plugin | `claude plugin marketplace update`, `update` | `codex plugin marketplace upgrade`, `add` again | `agy plugin uninstall`, then `import` or `install` | `grok plugin update`, or `uninstall` and `install` | — |
+| Turning a plugin on or off | `claude plugin enable`, `disable` | `enabled` in `config.toml` | Not in Kael: its state can't be read | `grok plugin enable`, `disable` for its own | — |
+| A plugin's skills and commands | Text sent by Kael | Text sent by Kael | Text sent by Kael | Text sent by Kael | Text sent by Kael |
+| Plugins that only a repo turns on | `enabledPlugins` in `--settings`, off until a yes | `config.plugins`, off until a yes (before 0.151 all plugins are off until then) | Told about, can't be held back | Grok's own folder trust | — |
+| A plugin that changed since a yes | `enabledPlugins` in `--settings` | `config.plugins` (before 0.151 all are off) | — | `disabled` in a `GROK_HOME` of its own | — |
 | User's own MCP, skills, hooks, plugins | `--setting-sources` | User config loaded | User config loaded | User config loaded | User config loaded |
 | Web search | `WebSearch` tool | `webSearch` (`query`, `action`, `result`) | CLI default | CLI default | CLI default |
 

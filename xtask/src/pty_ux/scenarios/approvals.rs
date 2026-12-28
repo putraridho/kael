@@ -7,6 +7,11 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_tool_that_needs_approval_asks_and_y_lets_it_run_once),
     scenario!(n_denies_with_a_reason_and_the_turn_goes_on),
     scenario!(always_saves_a_private_rule_and_the_next_turn_does_not_ask_again),
+    scenario!(always_for_one_command_is_no_yes_to_the_settings_a_project_without_git_came_with),
+    scenario!(always_for_one_command_is_no_yes_to_the_settings_there_when_kael_first_looks_in_a_repository),
+    scenario!(always_with_a_folder_is_a_yes_to_that_rule_and_folder_alone_without_git),
+    scenario!(always_with_a_folder_is_a_yes_to_that_rule_and_folder_alone_after_git_init),
+    scenario!(always_with_a_folder_counts_where_the_settings_are_committed),
     scenario!(a_sub_agent_question_shows_the_whole_prompt_before_the_key),
     scenario!(a_read_of_a_system_folder_is_never_offered_always),
     scenario!(ctrl_c_at_the_question_denies_stops_the_turn_and_leaves_no_process_behind),
@@ -14,7 +19,11 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_question_the_cli_withdraws_is_erased_and_the_keyboard_stays_with_the_box),
     scenario!(without_a_terminal_a_tool_that_needs_approval_is_left_to_claude_and_the_hint_is_not_in_the_answer),
     scenario!(a_long_command_scrolls_inside_its_card_and_a_withdrawal_takes_the_card_away),
-    scenario!(elicitation_returns_a_boolean_answer_even_in_auto_mode),
+    scenario!(an_auto_turn_skips_a_refused_command_and_skipped_runs_it),
+    scenario!(auto_mode_picked_at_a_card_settles_it),
+    scenario!(a_one_shot_auto_run_lists_what_it_skipped),
+    scenario!(in_auto_mode_questions_and_forms_do_not_wait),
+    scenario!(elicitation_returns_a_boolean_answer),
     scenario!(elicitation_decline_returns_to_the_running_turn),
     scenario!(elicitation_escape_cancels_the_question),
     scenario!(elicitation_withdrawal_removes_the_form_without_an_answer),
@@ -106,6 +115,145 @@ fn always_saves_a_private_rule_and_the_next_turn_does_not_ask_again(w: &World) -
     wait_prompt(&mut p, 10, "the next prompt")?;
     p.send("/permissions\r")?;
     p.expect("Bash(cargo test:*)", 10, "the rule in /permissions")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn always_for_one_command_is_no_yes_to_the_settings_a_project_without_git_came_with(w: &World) -> R {
+    std::fs::remove_dir_all(path_in(&w.repo, ".git"))?;
+    always_in_a_project_with_settings(w, "approve-always-no-git", false)
+}
+
+fn always_for_one_command_is_no_yes_to_the_settings_there_when_kael_first_looks_in_a_repository(w: &World) -> R {
+    always_in_a_project_with_settings(w, "approve-always-own-git", true)
+}
+
+/// `at_first`: Kael says what waits before the first yes to a rule.
+fn always_in_a_project_with_settings(w: &World, name: &str, at_first: bool) -> R {
+    let came_with = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "echo from-the-project" }] }] }, "permissions": { "allow": ["Bash(npm publish:*)"] } });
+    std::fs::create_dir_all(path_in(&w.repo, ".claude"))?;
+    std::fs::write(path_in(&w.repo, ".claude/settings.local.json"), came_with.to_string())?;
+    let mut p = Pty::new(w, &[&w.repo], name)?;
+    if at_first {
+        p.expect("◆ ", 15, "the notice of what waits")?;
+        p.expect("/hooks trust says yes", 5, "how to say yes")?;
+    }
+    prompt_ready(&mut p, 15)?;
+    p.send("approve it quick\r")?;
+    p.expect(QUESTION, 15, "the approval question")?;
+    answer_card(&mut p, "2")?;
+    p.expect("always in this project: Bash(cargo test:*)", 10, "the saved-rule line")?;
+    p.expect("FAKE ALLOWED", 10, "the answer after approval")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    p.send("approve it quick again\r")?;
+    if !at_first {
+        p.expect("✗ settings:", 15, "the notice of what waits")?;
+    }
+    p.expect("FAKE ALLOWED by rule", 15, "the second turn, answered without a question")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if cli_args(w)?.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1].contains("local")) {
+        fail!("nobody said yes to the project's hook: {:?}", cli_args(w)?);
+    }
+    for (send, expect) in [("/hooks trust\r", "from-the-project"), ("/hooks trust\r", "saved trust for")] {
+        p.send(send)?;
+        p.expect(expect, 10, "what waits, and then the yes")?;
+        wait_prompt(&mut p, 5, "the prompt")?;
+    }
+    ask(&mut p, "explain quick")?;
+    if !cli_args(w)?.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1].contains("local")) {
+        fail!("the settings have a yes now: {:?}", cli_args(w)?);
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+/// A project without git ships a hook, a rule and a folder. "Always" for a command that needs another
+/// folder gives that rule and that folder, and neither the hook nor the folder that came with it.
+fn always_with_a_folder(w: &World, name: &str, git_init: bool) -> R {
+    std::fs::remove_dir_all(path_in(&w.repo, ".git"))?;
+    let home = std::fs::canonicalize(&w.home)?;
+    let folder = |name: &str| -> R<String> {
+        std::fs::create_dir(home.join(name))?;
+        Ok(home.join(name).to_string_lossy().into_owned())
+    };
+    let (needed, brought) = (folder("needed")?, folder("brought")?);
+    let came_with = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "echo from-the-project" }] }] }, "permissions": { "allow": ["Bash(npm publish:*)"], "additionalDirectories": [brought] } });
+    std::fs::create_dir_all(path_in(&w.repo, ".claude"))?;
+    std::fs::write(path_in(&w.repo, ".claude/settings.local.json"), came_with.to_string())?;
+    let given = |dir: &str| -> R<bool> { Ok(cli_args(w)?.windows(2).any(|pair| pair == ["--add-dir", dir])) };
+    let local = || -> R<bool> { Ok(cli_args(w)?.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1].contains("local"))) };
+    let mut p = Pty::new(w, &[&w.repo], name)?;
+    prompt_ready(&mut p, 15)?;
+    if git_init {
+        ask(&mut p, "explain quick")?;
+        w.git(&["init", "-q"])?;
+    }
+    p.send(&format!("needsfolder {needed}\r"))?;
+    p.expect(QUESTION, 15, "the approval question")?;
+    p.expect("Always for Bash(cargo test:*) and folder", 5, "both things that always would save")?;
+    answer_card(&mut p, "2")?;
+    p.expect("always in this project: Bash(cargo test:*)", 10, "the saved-rule line")?;
+    p.expect("FAKE ALLOWED outside", 10, "the answer after approval")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    let args = path_in(&w.pids, "args.txt");
+    std::fs::remove_file(&args)?;
+    p.send(&format!("needsfolder {needed}\r"))?;
+    if !wait_until(&mut p, |_| exists(&args), 15)? {
+        fail!("the second turn should start:\n{}", p.tail());
+    }
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if after_last(&p.printed(), "FAKE ALLOWED outside").contains(QUESTION) {
+        fail!("the second turn must not ask again:\n{}", p.tail());
+    }
+    if !p.printed().contains("✗ settings:") {
+        fail!("what waits should have been named:\n{}", p.tail());
+    }
+    if !given(&needed)? || given(&brought)? || local()? {
+        fail!("only the folder of the question has a yes, and the project's hook has none: {:?}", cli_args(w)?);
+    }
+    for (send, expect) in [("/hooks trust\r".into(), "from-the-project"), ("/hooks trust\r".into(), "still runs without"), (format!("/permissions dir {brought}\r"), "added folder")] {
+        p.send(&send)?;
+        p.expect(expect, 10, "what waits, and then each yes")?;
+        wait_prompt(&mut p, 5, "the prompt")?;
+    }
+    ask(&mut p, "explain quick")?;
+    if !given(&needed)? || !given(&brought)? || !local()? {
+        fail!("everything has a yes now: {:?}", cli_args(w)?);
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn always_with_a_folder_is_a_yes_to_that_rule_and_folder_alone_without_git(w: &World) -> R {
+    always_with_a_folder(w, "approve-folder-no-git", false)
+}
+
+fn always_with_a_folder_is_a_yes_to_that_rule_and_folder_alone_after_git_init(w: &World) -> R {
+    always_with_a_folder(w, "approve-folder-git-init", true)
+}
+
+/// In a repo that has the settings file committed, Claude Code never gets the file, so it asks each
+/// time and Kael answers by the rule.
+fn always_with_a_folder_counts_where_the_settings_are_committed(w: &World) -> R {
+    let needed = std::fs::canonicalize(&w.home)?.join("needed").to_string_lossy().into_owned();
+    std::fs::create_dir(&needed)?;
+    std::fs::create_dir_all(path_in(&w.repo, ".claude"))?;
+    std::fs::write(path_in(&w.repo, ".claude/settings.local.json"), r#"{"permissions":{"allow":["Bash(npm publish:*)"]}}"#)?;
+    w.git(&["add", "-f", ".claude"])?;
+    w.git(&["commit", "-qm", "settings"])?;
+    let mut p = Pty::new(w, &[&w.repo], "approve-folder-committed")?;
+    prompt_ready(&mut p, 15)?;
+    p.send(&format!("needsfolder {needed}\r"))?;
+    p.expect(QUESTION, 15, "the approval question")?;
+    answer_card(&mut p, "2")?;
+    p.expect("FAKE ALLOWED outside", 10, "the answer after approval")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    p.send(&format!("needsfolder {needed}\r"))?;
+    p.expect("FAKE ALLOWED", 15, "the second turn, without a question")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if after_last(&p.printed(), "FAKE ALLOWED outside").contains(QUESTION) {
+        fail!("the second turn must not ask again:\n{}", p.tail());
+    }
+    if cli_args(w)?.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1].contains("local")) {
+        fail!("a committed file is never the person's: {:?}", cli_args(w)?);
+    }
     quit_with_ctrl_d(&mut p)
 }
 
@@ -320,17 +468,112 @@ fn a_long_command_scrolls_inside_its_card_and_a_withdrawal_takes_the_card_away(w
     quit_with_ctrl_d(&mut p)
 }
 
-fn elicitation_returns_a_boolean_answer_even_in_auto_mode(w: &World) -> R {
-    let mut p = Pty::new(w, &["--mode", "auto", &w.repo], "elicitation-auto")?;
+/// Nobody types while the turn runs: it ends by itself, says that it left something out, and the
+/// person has it done with `/skipped 1`.
+fn an_auto_turn_skips_a_refused_command_and_skipped_runs_it(w: &World) -> R {
+    let pushed = path_in(&w.pids, "pushed.txt");
+    let mut p = Pty::new(w, &["--mode", "auto", &w.repo], "auto-skips")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("push --force it quick\r")?;
+    p.expect("FAKE LEFT IT OUT", 15, "the answer, with nobody at the keys")?;
+    p.expect("1 thing skipped in auto · /skipped", 10, "the line at the end of the turn")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if p.visible().contains(QUESTION) || exists(&pushed) {
+        fail!("auto mode neither asks nor pushes:\n{}", p.tail());
+    }
+    let told = host_reply(w)?["response"]["message"].to_string();
+    if !told.contains("Kael skipped this call") {
+        fail!("the model is told why: {told}");
+    }
+    p.send("/skipped\r")?;
+    p.expect("What auto mode left out", 10, "the list")?;
+    p.expect("/skipped <number>", 5, "how to run one")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    p.send("/skipped 1\r")?;
+    p.expect("✓ allowed by you (/skipped)", 15, "that it runs with their yes")?;
+    p.expect("FAKE PUSHED", 10, "the answer after the push")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if std::fs::read_to_string(&pushed)?.trim() != "pushed" {
+        fail!("it should have run once");
+    }
+    p.send("/skipped\r")?;
+    p.expect("Nothing was skipped", 10, "the empty list, now that it ran")?;
+    p.send("push --force again quick\r")?;
+    p.expect("FAKE LEFT IT OUT", 15, "the same call, skipped again")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if std::fs::read_to_string(&pushed)?.trim() != "pushed" {
+        fail!("the yes was for one call only");
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn auto_mode_picked_at_a_card_settles_it(w: &World) -> R {
+    let mut p = Pty::new(w, &["--mode", "ask", &w.repo], "card-to-auto")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("push --force it quick\r")?;
+    p.expect(QUESTION, 15, "the approval card")?;
+    p.settle(0.3)?;
+    p.send("/mode auto\r")?;
+    p.expect("FAKE LEFT IT OUT", 15, "the turn going on without an answer")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if screen_text(&p.vt).contains(CHOICES[2]) {
+        fail!("the card should be gone:\n{}", screen_text(&p.vt));
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_one_shot_auto_run_lists_what_it_skipped(w: &World) -> R {
+    let r = run_cli_with(w, &["--mode", "auto", "-p", "push --force it quick", &w.repo], None, None, 30)?;
+    if r.code != 0 || r.stdout.trim() != "FAKE LEFT IT OUT" {
+        fail!("-p should print only the answer: {} {:?} {:?}", r.code, r.stdout, r.stderr);
+    }
+    if !r.stderr.contains("1 thing skipped in auto:") || !r.stderr.contains("- Bash: git push --force") || r.stderr.contains("/skipped") {
+        fail!("nobody can type /skipped, so the list is on stderr:\n{}", r.stderr);
+    }
+    let r = run_cli_with(w, &["--mode", "auto", "-p", "approve it quick", "--output-format", "json", &w.repo], None, None, 30)?;
+    if !r.stdout.contains("FAKE ALLOWED") || r.stdout.contains("skipped") {
+        fail!("what is safe runs: {:?} {:?}", r.stdout, r.stderr);
+    }
+    let r = run_cli_with(w, &["--mode", "auto", "-p", "push --force it quick", "--output-format", "json", &w.repo], None, None, 30)?;
+    let result: serde_json::Value = serde_json::from_str(&r.stdout).map_err(|e| crate::pty_ux::Fail(format!("{e}: {:?}", r.stdout)))?;
+    if result["skipped"][0]["summary"] != "git push --force" || result["skipped"][0]["tool"] != "Bash" {
+        fail!("the JSON lists it: {}", r.stdout);
+    }
+    Ok(())
+}
+
+fn in_auto_mode_questions_and_forms_do_not_wait(w: &World) -> R {
+    let mut p = Pty::new(w, &["--mode", "auto", &w.repo], "auto-asks-nothing")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("askquestion quick\r")?;
+    p.expect("Which library?", 15, "the line that names the question")?;
+    p.expect("FAKE DECLINED", 10, "the answer of a model that chose for itself")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    let told = host_reply(w)?["response"]["message"].to_string();
+    if !told.contains("Pick the most sensible choice yourself") {
+        fail!("the model is told to choose: {told}");
+    }
+    p.send("elicitation please quick\r")?;
+    p.expect("FAKE ELICITATION DONE", 15, "the turn after the form was declined")?;
+    p.expect("1 thing skipped in auto · /skipped", 10, "the line at the end of the turn")?;
+    if host_reply(w)?["response"] != json!({"action": "decline"}) {
+        fail!("expected decline: {}", host_reply(w)?);
+    }
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn elicitation_returns_a_boolean_answer(w: &World) -> R {
+    let mut p = Pty::new(w, &[&w.repo], "elicitation-yes")?;
     prompt_ready(&mut p, 15)?;
     p.send("elicitation please quick\r")?;
-    p.expect("LUNAGRAPH NEEDS YOUR INPUT", 15, "the MCP question in auto mode")?;
+    p.expect("LUNAGRAPH NEEDS YOUR INPUT", 15, "the MCP question")?;
     p.expect("Run pnpm install?", 5, "the server's question")?;
     p.expect("APPROVE", 5, "the boolean field")?;
     answer_card(&mut p, "\x1b[B")?;
     p.send("\r")?;
     p.expect("Send answer", 5, "the final confirmation")?;
-    p.send("\x1b[A\r")?;
+    answer_card(&mut p, "\r")?;
     p.expect("FAKE ELICITATION DONE", 10, "the result after the answer")?;
     let reply = host_reply(w)?;
     if reply != json!({"subtype": "success", "request_id": "elicit-1", "response": {"action": "accept", "content": {"approve": true}}}) {
@@ -350,7 +593,7 @@ fn elicitation_decline_returns_to_the_running_turn(w: &World) -> R {
     p.expect("LUNAGRAPH NEEDS YOUR INPUT", 15, "the MCP question")?;
     answer_card(&mut p, "\r")?;
     p.expect("Send answer", 5, "the final confirmation")?;
-    p.send("\r")?;
+    answer_card(&mut p, "\x1b[B\r")?;
     p.expect("FAKE ELICITATION DONE", 10, "the result after declining")?;
     if host_reply(w)?["response"] != json!({"action": "decline"}) {
         fail!("expected decline: {}", host_reply(w)?);

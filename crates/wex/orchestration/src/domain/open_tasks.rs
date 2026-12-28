@@ -38,6 +38,16 @@ impl OpenTasks {
 /// The message that has a planner collect finished work Kael left.
 pub const COLLECT_BY_HAND: &str = "swarm, collect the finished work";
 
+/// What a planner that is called back is asked.
+pub const COLLECT_PROMPT: &str = "[workers] Every task you handed to workers has ended. Call `wait` to collect the results: work whose tests passed \
+is merged into the working tree then. Review what needs your review, then finish what is left of the request those tasks were for, with more \
+workers if it needs them. The user may have sent other messages since you started them, and files may have changed. End with a short report of what \
+was done.";
+
+/// What it is told besides when the turn that did this before was cut short.
+pub const CUT_OFF: &str = " An earlier turn that did this was cut short, so some of their work may be merged already: look at the working tree \
+before you merge or change anything.";
+
 /// Who collects the finished pieces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Collects {
@@ -76,6 +86,10 @@ impl OpenWork {
     }
 }
 
+/// How long auto mode waits before it tries again to collect finished work, after the first try
+/// and after the next. In the other modes the person's next message is what it waits for.
+pub const TRY_AGAIN: [(std::time::Duration, &str); 2] = [(std::time::Duration::from_secs(60), "in a minute"), (std::time::Duration::from_secs(300), "in five minutes")];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +112,7 @@ mod tests {
         let tasks = |running, ended| OpenTasks { running, ended, planner: String::new(), noted_ms: 0, server: Owner { pid: 1, start: None }, asked: Vec::new(), grill: GrillMode::Off, cut_off: false };
         assert!(tasks(0, 2).ready());
         assert!(!tasks(1, 2).ready() && !tasks(0, 0).ready());
+        assert!(COLLECT_PROMPT.starts_with("[workers]"));
+        assert!(!CUT_OFF.is_empty());
     }
 }

@@ -27,6 +27,8 @@ use std::time::Duration;
         assert_eq!(folded_kind("shell cat a.rs"), Some(ToolKind::File));
         assert_eq!(folded_kind("Read a.rs"), Some(ToolKind::File));
         assert_eq!(command_of("Bash cargo test"), Some("cargo test"));
+        assert_eq!(command_of("Bash"), None);
+        assert_eq!(command_of("run_shell_command   "), None);
         assert_eq!(command_of("Read a.rs"), None);
     }
 

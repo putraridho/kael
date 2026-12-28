@@ -45,7 +45,13 @@ impl<U: Ui + 'static> RemoteAnswers<U> {
     /// from [`AskId::first_of_run`] now, so none reuses an earlier run's number.
     pub fn new(inner: U, board: Arc<dyn AskBoard>, clock: Clock, mode: Mode, pid: u32) -> Self {
         let first = AskId::first_of_run(pid, clock()).n;
-        Self { inner: Arc::new(Mutex::new(inner)), board, clock, mode, pid, next: Arc::new(AtomicU64::new(first)), elsewhere: Arc::default() }
+        Self::with_counter(inner, board, clock, mode, pid, Arc::new(AtomicU64::new(first)))
+    }
+
+    /// Like [`Self::new`], sharing `next` across turns in one process so concurrent turns keep
+    /// the real `pid` without colliding on `<pid>-<n>.json`.
+    pub fn with_counter(inner: U, board: Arc<dyn AskBoard>, clock: Clock, mode: Mode, pid: u32, next: Arc<AtomicU64>) -> Self {
+        Self { inner: Arc::new(Mutex::new(inner)), board, clock, mode, pid, next, elsewhere: Arc::default() }
     }
 
     fn next_id(&self) -> AskId {
@@ -164,6 +170,7 @@ impl<U: Ui + 'static> Ui for RemoteAnswers<U> {
         let (board, elsewhere, cli_id) = (Arc::clone(&self.board), Arc::clone(&self.elsewhere), req.id.clone());
         Box::pin(async move {
             tokio::select! {
+                biased;
                 answer = here => {
                     posted.settle(AnsweredBy::Terminal);
                     answer
@@ -195,8 +202,8 @@ impl<U: Ui + 'static> Ui for RemoteAnswers<U> {
         self.with(|u| u.permission_withdrawn(req));
     }
 
-    fn permission_allowed_by_mode(&mut self, req: &PermissionRequest) {
-        self.with(|u| u.permission_allowed_by_mode(req));
+    fn permission_settled_by_mode(&mut self, req: &PermissionRequest) {
+        self.with(|u| u.permission_settled_by_mode(req));
     }
 
     fn elicit(&mut self, req: &backend::ElicitationRequest) -> ElicitationReply {
@@ -216,6 +223,7 @@ impl<U: Ui + 'static> Ui for RemoteAnswers<U> {
         let (board, inner, req) = (Arc::clone(&self.board), Arc::clone(&self.inner), req.clone());
         Box::pin(async move {
             tokio::select! {
+                biased;
                 answers = here => {
                     posted.settle(AnsweredBy::Terminal);
                     answers
