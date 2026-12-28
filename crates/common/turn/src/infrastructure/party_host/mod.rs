@@ -333,7 +333,7 @@ struct Queued {
 
 enum RenameOp {
     Explicit(String),
-    Generate,
+    Generate(u64),
 }
 
 #[derive(Clone)]
@@ -403,6 +403,11 @@ pub(super) struct PartyTask {
     given_up_noted: AtomicU64,
     /// Set when the task is evicted from RAM or deleted so `work()` exits cleanly.
     closed: AtomicBool,
+    /// Set once the task receives an explicit name (`Everything` or `/rename <title>`),
+    /// so background auto-naming never overwrites it.
+    explicitly_named: AtomicBool,
+    /// Incremented on every explicit rename so in-flight background naming results are discarded.
+    rename_gen: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -424,6 +429,7 @@ impl PartyTask {
         let (rename_tx, rename_rx) = mpsc::unbounded_channel();
         let feed = Arc::new(TaskFeed::new(key.clone(), host.inner.clock.clone()));
         let questions = Arc::new(PartyQuestions::default());
+        let is_everything = key == EVERYTHING_KEY;
         let task = Arc::new(Self {
             key,
             dir,
@@ -448,6 +454,8 @@ impl PartyTask {
             collect_wake: tokio::sync::Notify::new(),
             given_up_noted: AtomicU64::new(u64::MAX),
             closed: AtomicBool::new(false),
+            explicitly_named: AtomicBool::new(is_everything),
+            rename_gen: AtomicU64::new(0),
         });
         feed.watch({
             let host = host.clone();
@@ -1315,8 +1323,8 @@ async fn work(
     let answers = Arc::new(AtomicU64::new(initial_turns));
     let mut turns = initial_turns;
     let mut last_blocked: Option<(u64, &'static str)> = None;
-    let mut naming: Option<tokio::task::JoinHandle<Box<dyn std::any::Any + Send>>> = None;
-    let mut asked_naming: Option<tokio::task::JoinHandle<AskedNameResult>> = None;
+    let mut naming: Option<(u64, tokio::task::JoinHandle<Box<dyn std::any::Any + Send>>)> = None;
+    let mut asked_naming: Option<(u64, tokio::task::JoinHandle<AskedNameResult>)> = None;
     let mut try_naming = task.key != EVERYTHING_KEY && initial_turns > 0 && runner.wants_session_name();
     loop {
         if task.is_closed() {
@@ -1327,31 +1335,34 @@ async fn work(
         while let Ok(op) = rename_rx.try_recv() {
             match op {
                 RenameOp::Explicit(name) => {
-                    if let Some(h) = naming.take() {
+                    if let Some((_, h)) = naming.take() {
                         h.abort();
                     }
-                    if let Some(h) = asked_naming.take() {
+                    if let Some((_, h)) = asked_naming.take() {
                         h.abort();
                     }
                     try_naming = false;
                     runner.set_explicit_name(&name);
                 }
-                RenameOp::Generate => {
-                    if let Some(h) = asked_naming.take() {
-                        h.abort();
-                    }
-                    if let Some(fut) = runner.start_asked_naming() {
-                        asked_naming = Some(tokio::spawn(fut));
-                    } else {
-                        task.feed.push(PartyEvent::Note { text: "Could not rename: naming is unavailable.".into() });
+                RenameOp::Generate(expected_gen) => {
+                    if task.rename_gen.load(Ordering::SeqCst) == expected_gen {
+                        if let Some((_, h)) = asked_naming.take() {
+                            h.abort();
+                        }
+                        if let Some(fut) = runner.start_asked_naming() {
+                            asked_naming = Some((expected_gen, tokio::spawn(fut)));
+                        } else {
+                            task.feed.push(PartyEvent::Note { text: "Could not rename: naming is unavailable.".into() });
+                        }
                     }
                 }
             }
         }
-        if try_naming && naming.is_none() {
+        if try_naming && naming.is_none() && !task.explicitly_named.load(Ordering::SeqCst) {
             try_naming = false;
+            let rename_gen = task.rename_gen.load(Ordering::SeqCst);
             if let Some(fut) = runner.start_naming() {
-                naming = Some(tokio::spawn(fut));
+                naming = Some((rename_gen, tokio::spawn(fut)));
             }
         }
         let next = match queue.try_recv() {
@@ -1370,7 +1381,7 @@ async fn work(
                 }
                 if let Some(open) = try_auto_collect(&host, &task, &*runner, &mut last_blocked) {
                     if run_collecting_turn(&host, &task, &mut *runner, &answers, &mut turns, open, &mut last_blocked).await {
-                        try_naming = task.key != EVERYTHING_KEY && runner.wants_session_name();
+                        try_naming = task.key != EVERYTHING_KEY && !task.explicitly_named.load(Ordering::SeqCst) && runner.wants_session_name();
                     }
                     continue;
                 }
@@ -1384,23 +1395,25 @@ async fn work(
                         if let Some(op) = op {
                             match op {
                                 RenameOp::Explicit(name) => {
-                                    if let Some(h) = naming.take() {
+                                    if let Some((_, h)) = naming.take() {
                                         h.abort();
                                     }
-                                    if let Some(h) = asked_naming.take() {
+                                    if let Some((_, h)) = asked_naming.take() {
                                         h.abort();
                                     }
                                     try_naming = false;
                                     runner.set_explicit_name(&name);
                                 }
-                                RenameOp::Generate => {
-                                    if let Some(h) = asked_naming.take() {
-                                        h.abort();
-                                    }
-                                    if let Some(fut) = runner.start_asked_naming() {
-                                        asked_naming = Some(tokio::spawn(fut));
-                                    } else {
-                                        task.feed.push(PartyEvent::Note { text: "Could not rename: naming is unavailable.".into() });
+                                RenameOp::Generate(expected_gen) => {
+                                    if task.rename_gen.load(Ordering::SeqCst) == expected_gen {
+                                        if let Some((_, h)) = asked_naming.take() {
+                                            h.abort();
+                                        }
+                                        if let Some(fut) = runner.start_asked_naming() {
+                                            asked_naming = Some((expected_gen, tokio::spawn(fut)));
+                                        } else {
+                                            task.feed.push(PartyEvent::Note { text: "Could not rename: naming is unavailable.".into() });
+                                        }
                                     }
                                 }
                             }
@@ -1410,17 +1423,18 @@ async fn work(
                     _ = task.collect_wake.notified() => None,
                     done = async {
                         match asked_naming.as_mut() {
-                            Some(handle) => handle.await,
+                            Some((_, handle)) => handle.await,
                             None => std::future::pending().await,
                         }
                     } => {
-                        asked_naming = None;
-                        if !task.is_closed() {
+                        let expected_gen = asked_naming.take().map_or(u64::MAX, |(g, _)| g);
+                        if !task.is_closed() && task.rename_gen.load(Ordering::SeqCst) == expected_gen {
                             match done {
                                 Ok(Ok((copy, name))) => {
                                     if let Some(title) = runner.take_asked_naming(copy, &name) {
-                                        host.rename_task(&task, title.clone());
-                                        task.feed.push(PartyEvent::Note { text: format!("renamed to: {title}") });
+                                        if host.rename_task_if_current(&task, title.clone(), expected_gen, true) {
+                                            task.feed.push(PartyEvent::Note { text: format!("renamed to: {title}") });
+                                        }
                                     }
                                 }
                                 Ok(Err(why)) => {
@@ -1433,15 +1447,18 @@ async fn work(
                     }
                     done = async {
                         match naming.as_mut() {
-                            Some(handle) => handle.await,
+                            Some((_, handle)) => handle.await,
                             None => std::future::pending().await,
                         }
                     } => {
-                        naming = None;
-                        if !task.is_closed() {
+                        let expected_gen = naming.take().map_or(u64::MAX, |(g, _)| g);
+                        if !task.is_closed()
+                            && !task.explicitly_named.load(Ordering::SeqCst)
+                            && task.rename_gen.load(Ordering::SeqCst) == expected_gen
+                        {
                             if let Ok(result) = done {
                                 if let Some(title) = runner.take_naming(result) {
-                                    host.rename_task(&task, title);
+                                    host.rename_task_if_current(&task, title, expected_gen, false);
                                 }
                             }
                         }
@@ -1457,14 +1474,14 @@ async fn work(
                 break;
             }
             if run_user_turn(&host, &task, &mut *runner, &answers, &mut turns, queued).await {
-                try_naming = task.key != EVERYTHING_KEY && runner.wants_session_name();
+                try_naming = task.key != EVERYTHING_KEY && !task.explicitly_named.load(Ordering::SeqCst) && runner.wants_session_name();
             }
         }
     }
-    if let Some(handle) = naming {
+    if let Some((_, handle)) = naming {
         handle.abort();
     }
-    if let Some(handle) = asked_naming {
+    if let Some((_, handle)) = asked_naming {
         handle.abort();
     }
 }
@@ -1952,10 +1969,25 @@ impl PartyHost {
         self.update_meta(task, |_| {});
     }
 
-    fn rename_task(&self, task: &PartyTask, title: String) {
+    fn rename_task_explicit(&self, task: &PartyTask, title: String) {
         self.update_meta(task, |meta| {
+            task.explicitly_named.store(true, Ordering::SeqCst);
+            task.rename_gen.fetch_add(1, Ordering::SeqCst);
             meta.title = title;
         });
+    }
+
+    fn rename_task_if_current(&self, task: &PartyTask, title: String, expected_gen: u64, allow_after_explicit: bool) -> bool {
+        let mut applied = false;
+        self.update_meta(task, |meta| {
+            if task.rename_gen.load(Ordering::SeqCst) == expected_gen
+                && (allow_after_explicit || !task.explicitly_named.load(Ordering::SeqCst))
+            {
+                meta.title = title;
+                applied = true;
+            }
+        });
+        applied
     }
 
     fn finish_turn_status(&self, task: &PartyTask, next_status: &str) {
@@ -2711,7 +2743,7 @@ impl PartyHost {
                         let _gate = self.gate(&key).await;
                         let loaded = lock(&self.inner.tasks).get(&key).cloned().filter(|t| !t.is_closed());
                         if let Some(task) = loaded {
-                            self.rename_task(&task, new_title.clone());
+                            self.rename_task_explicit(&task, new_title.clone());
                             let _ = task.rename_tx.send(RenameOp::Explicit(new_title.clone()));
                             let n = task.feed.push(PartyEvent::Note { text: format!("renamed to: {new_title}") });
                             PartyLine::Ack { id, n }
@@ -2738,7 +2770,8 @@ impl PartyHost {
                     let _gate = self.gate(&key).await;
                     match self.open_task_locked(&key, None).await {
                         Ok(task) => {
-                            let _ = task.rename_tx.send(RenameOp::Generate);
+                            let expected_gen = task.rename_gen.load(Ordering::SeqCst);
+                            let _ = task.rename_tx.send(RenameOp::Generate(expected_gen));
                             let n = task.feed.push(PartyEvent::Note { text: "Asking for a new name…".into() });
                             PartyLine::Ack { id, n }
                         }
@@ -5668,5 +5701,73 @@ mod tests {
         t3.send(&PartyCommand::Send { id: "s1".into(), text: "hello ghost".into() }).await;
         assert_eq!(answer_to(&mut t3, "s1").await, Err(TASK_NOT_FOUND.into()));
         assert_eq!(task_db::get(state.path(), &key).unwrap(), None, "deleted task must stay deleted");
+    }
+
+    #[tokio::test]
+    async fn explicit_rename_is_never_clobbered_by_in_flight_auto_naming() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let repo = kael_testkit::temp_folder::Dir::new();
+        let naming_started = Arc::new(tokio::sync::Notify::new());
+        let naming_release = Arc::new(tokio::sync::Notify::new());
+
+        struct RacingNameRunner {
+            started: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+            explicit: bool,
+        }
+        impl TurnRunner for RacingNameRunner {
+            fn run<'a>(&'a mut self, _prompt: &'a str, ui: &'a mut dyn Ui, _cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+                Box::pin(async move {
+                    ui.event(&Event::Text("done".into()));
+                    (TurnStatus::Answered, "done".into())
+                })
+            }
+            fn start_conversation(&mut self) -> String {
+                "race-rename-1".into()
+            }
+            fn wants_session_name(&self) -> bool {
+                !self.explicit
+            }
+            fn set_explicit_name(&mut self, _name: &str) {
+                self.explicit = true;
+            }
+            fn start_naming(&self) -> Option<BoxFut<'static, Box<dyn std::any::Any + Send>>> {
+                let started = Arc::clone(&self.started);
+                let release = Arc::clone(&self.release);
+                Some(Box::pin(async move {
+                    started.notify_one();
+                    release.notified().await;
+                    Box::new("Stale auto title".to_string()) as Box<dyn std::any::Any + Send>
+                }))
+            }
+            fn take_naming(&mut self, result: Box<dyn std::any::Any + Send>) -> Option<String> {
+                result.downcast::<String>().ok().map(|s| *s)
+            }
+        }
+
+        let s = Arc::clone(&naming_started);
+        let r = Arc::clone(&naming_release);
+        let make: MakeRunner = Arc::new(move |_dir, _mode| {
+            let started = Arc::clone(&s);
+            let release = Arc::clone(&r);
+            Box::pin(async move { Box::new(RacingNameRunner { started, release, explicit: false }) as Box<dyn TurnRunner> })
+        });
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+
+        let mut term = Terminal::open(port).await;
+        term.send(&PartyCommand::NewTask { id: "nt".into(), dir: repo.path().display().to_string(), text: "alpha job".into() }).await;
+        let key = term.wait_joined().await;
+        term.until_turn_ended(1).await;
+        naming_started.notified().await;
+
+        term.send(&PartyCommand::Rename { id: "rn".into(), task: key.clone(), title: Some("Alpha Task".into()) }).await;
+        naming_release.notify_one();
+        assert_eq!(answer_to(&mut term, "rn").await, Ok(()));
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let row = task_db::get(state.path(), &key).unwrap().expect("task row");
+        assert_eq!(row.title, "Alpha Task", "explicit rename must never be overwritten by in-flight auto-naming");
     }
 }

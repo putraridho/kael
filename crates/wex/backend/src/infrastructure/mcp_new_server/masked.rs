@@ -34,7 +34,8 @@ pub fn without_keys(words: &[&str]) -> String {
 
 /// [`without_keys`], where a quote can go on from one word to the next when `is_a_line`.
 fn hidden(words: &[&str], is_a_line: bool) -> String {
-    let mut shown: Vec<String> = Vec::new();
+    let mut shown: Vec<String> = Vec::with_capacity(words.len());
+    let mut recent = Recent::default();
     let mut next = Next::Plain;
     let mut open = None;
     let piped = piped(words);
@@ -54,28 +55,39 @@ fn hidden(words: &[&str], is_a_line: bool) -> String {
                 Next::Quoted(quote) => open_after(word, Some(quote)).map_or(Next::Plain, Next::Quoted),
                 _ if piped.contains_key(&at) => goes_on,
                 _ if SCHEMES.contains(&bare(word).to_ascii_lowercase().as_str()) => Next::Secret,
-                _ if says_a_secret_follows(word) || at > 0 && logs_in_to_redis(&shown, words[at - 1]) && !word.ends_with(';') => Next::Secret,
+                _ if says_a_secret_follows(word) || at > 0 && recent.logs_in_to_redis(shown.len(), words[at - 1]) && !word.ends_with(';') => Next::Secret,
                 _ => goes_on,
             };
             if shown.last().is_none_or(|last| !last.ends_with(HIDDEN)) {
-                shown.push(HIDDEN.into());
-            }
-            if let Some((pipe, last)) = piped.get(&at).copied().flatten().zip(shown.last_mut()) {
+                let mut entry = HIDDEN.to_string();
+                if let Some(pipe) = piped.get(&at).copied().flatten() {
+                    entry.push_str(&format!("|{}", without_key(pipe)));
+                }
+                recent.record(&shown, shown.len(), &entry);
+                shown.push(entry);
+            } else if let Some((pipe, last)) = piped.get(&at).copied().flatten().zip(shown.last_mut()) {
                 last.push_str(&format!("|{}", without_key(pipe)));
+                let last_idx = shown.len() - 1;
+                let updated = shown[last_idx].clone();
+                recent.record(&shown[..last_idx], last_idx, &updated);
             }
             continue;
         }
         let seen = match word.strip_prefix("-p") {
             _ if matches!(next, Next::Shell) => text_without_keys(word),
-            Some(password) if is_a_secrets_value(unquoted(password)) && !is_a_port(password) && takes_a_password(&shown) => {
+            Some(password) if is_a_secrets_value(unquoted(password)) && !is_a_port(password) && recent.takes_a_password(&shown) => {
                 next = goes_on;
-                shown.push(format!("-p{HIDDEN}"));
+                let entry = format!("-p{HIDDEN}");
+                recent.record(&shown, shown.len(), &entry);
+                shown.push(entry);
                 continue;
             }
-            _ => match flag_before_its_key(&shown, word) {
+            _ => match recent.flag_before_its_key(shown.len(), word) {
                 Some(flag) => {
                     next = goes_on;
-                    shown.push(format!("{flag}{HIDDEN}"));
+                    let entry = format!("{flag}{HIDDEN}");
+                    recent.record(&shown, shown.len(), &entry);
+                    shown.push(entry);
                     continue;
                 }
                 None => without_key(word),
@@ -83,14 +95,15 @@ fn hidden(words: &[&str], is_a_line: bool) -> String {
         };
         next = match word.split_once('=') {
             Some(_) if seen.ends_with(HIDDEN) => goes_on,
-            _ if ["--user", "--login", "--proxy-user"].contains(word) || is_a_short_flag(word, 'u') || is_a_short_flag(word, 'U') && runs(&shown, &["curl"]) => Next::Login,
-            _ if is_a_short_flag(word, 'b') && runs(&shown, &["curl"]) => Next::Cookies,
+            _ if ["--user", "--login", "--proxy-user"].contains(word) || is_a_short_flag(word, 'u') || is_a_short_flag(word, 'U') && recent.runs_curl(shown.len()) => Next::Login,
+            _ if is_a_short_flag(word, 'b') && recent.runs_curl(shown.len()) => Next::Cookies,
             _ if ["-c", "-lc", "-ic", "/c", "/C"].contains(word) => Next::Shell,
-            _ if *word == "-p" && takes_a_password(&shown) && !words.get(at + 1).is_some_and(|value| is_a_port(value)) => Next::Secret,
-            _ if PASSWORDS.iter().any(|(flag, programs)| flag == word && runs(&shown, programs)) || is_a_secret_setting(&shown, word) => Next::Secret,
-            _ if says_a_secret_follows(word) || logs_in_to_redis(&shown, word) || ["-b", "--body"].contains(word) && sets_githubs_secret(&shown) => Next::Secret,
+            _ if *word == "-p" && recent.takes_a_password(&shown) && !words.get(at + 1).is_some_and(|value| is_a_port(value)) => Next::Secret,
+            _ if recent.is_password_flag(shown.len(), word) || recent.is_a_secret_setting(&shown, word) => Next::Secret,
+            _ if says_a_secret_follows(word) || recent.logs_in_to_redis(shown.len(), word) || ["-b", "--body"].contains(word) && recent.sets_githubs_secret(shown.len()) => Next::Secret,
             _ => Next::Plain,
         };
+        recent.record(&shown, shown.len(), &seen);
         shown.push(seen);
     }
     shown.join(" ")
@@ -176,9 +189,6 @@ fn holds_cookies(word: &str) -> bool {
     word.split_once('=').is_some_and(|(_, value)| is_a_secrets_value(unquoted(value)))
 }
 
-/// Which programs take a password after a flag that is something else in others: `grep -a`, `ssh -w`.
-const PASSWORDS: [(&str, &[&str]); 3] = [("-a", &["redis-cli", "valkey-cli"]), ("-P", &["sqlcmd"]), ("-w", &["ldapsearch", "ldapmodify", "ldapadd", "ldapwhoami", "ldapdelete"])];
-
 /// The name of the program that `word` calls, by its path or behind a quote or a bracket.
 fn program(word: &str) -> &str {
     word.rsplit(['/', '\\', '=', '(', '\'', '"', '`', '|']).next().unwrap_or(word)
@@ -187,79 +197,177 @@ fn program(word: &str) -> &str {
 /// How many words before one are looked at to know its command: a line can go on without end.
 const REACH: usize = 100;
 
-/// The words of the last command in `words`, the last one first.
-fn last_command(words: &[String]) -> impl Iterator<Item = &str> {
-    words.iter().rev().take(REACH).map(String::as_str).take_while(|word| !word.ends_with([';', '|', '&']))
+/// Rolling O(1) index of the command words seen within the last `REACH` words of the current
+/// command (since the last `;`, `|`, or `&`).
+#[derive(Default)]
+struct Recent {
+    cmd_start: usize,
+    curl: Option<usize>,
+    redis: Option<usize>,
+    sqlcmd: Option<usize>,
+    ldap: Option<usize>,
+    gh: Option<usize>,
+    secret_set: Option<usize>,
+    config_tool: Option<usize>,
+    config_read: Option<usize>,
+    pass_prog: Option<usize>,
+    non_flags: [Option<usize>; 2],
 }
 
-/// Whether the command that `words` start runs one of `programs`.
-fn runs(words: &[String], programs: &[&str]) -> bool {
-    last_command(words).any(|word| programs.contains(&program(word)))
-}
+impl Recent {
+    fn win_start(&self, len: usize) -> usize {
+        self.cmd_start.max(len.saturating_sub(REACH))
+    }
 
-/// Whether the word after `word` is what `redis-cli AUTH` in the command that `words` start gets.
-fn logs_in_to_redis(words: &[String], word: &str) -> bool {
-    word.eq_ignore_ascii_case("auth") && runs(words, &["redis-cli", "valkey-cli"])
-}
+    fn has(&self, slot: Option<usize>, len: usize) -> bool {
+        slot.is_some_and(|at| at >= self.win_start(len))
+    }
 
-/// Whether the command that `words` start is `gh secret set`.
-fn sets_githubs_secret(words: &[String]) -> bool {
-    runs(words, &["gh"]) && last_command(words).zip(last_command(words).skip(1)).any(|pair| pair == ("set", "secret"))
-}
+    fn record(&mut self, before: &[String], idx: usize, word: &str) {
+        if word.ends_with([';', '|', '&']) {
+            self.cmd_start = idx + 1;
+            return;
+        }
+        let name = program(word);
+        if name == "curl" {
+            self.curl = Some(idx);
+        }
+        if matches!(name, "redis-cli" | "valkey-cli") {
+            self.redis = Some(idx);
+        }
+        if name == "sqlcmd" {
+            self.sqlcmd = Some(idx);
+        }
+        if matches!(name, "ldapsearch" | "ldapmodify" | "ldapadd" | "ldapwhoami" | "ldapdelete") {
+            self.ldap = Some(idx);
+        }
+        if name == "gh" {
+            self.gh = Some(idx);
+        }
+        if word == "set" && idx > self.cmd_start && before.last().is_some_and(|prev| prev == "secret") {
+            self.secret_set = Some(idx - 1);
+        }
+        if matches!(name, "git" | "npm" | "pnpm" | "yarn" | "aws" | "gcloud" | "pip" | "pip3") {
+            self.config_tool = Some(idx);
+        }
+        if matches!(word, "--get" | "--get-all" | "--unset" | "--unset-all") {
+            self.config_read = Some(idx);
+        }
+        if name == "login" || name.starts_with("mysql") || name.starts_with("mariadb") || MONGO.contains(&name) {
+            self.pass_prog = Some(idx);
+        }
+        if !word.starts_with('-') && self.non_flags[0] != Some(idx) {
+            self.non_flags = [Some(idx), self.non_flags[0]];
+        }
+    }
 
-/// The flag that `word` starts with, right before a key, where only the command that `words` start tells that
-/// it is one: `curl -Ume:password`.
-fn flag_before_its_key(words: &[String], word: &str) -> Option<&'static str> {
-    let has = |flag: &str, is_a_key: fn(&str) -> bool| word.strip_prefix(flag).is_some_and(is_a_key);
-    let is_one = |value: &str| is_a_secrets_value(unquoted(value));
-    let of_curl = [("-b", has("-b", holds_cookies)), ("-U", has("-U", |login| login.contains(':')))];
-    let of_gh = [("-b", has("-b", is_one)), ("--body=", has("--body=", is_one))];
-    let first = |flags: [(&'static str, bool); 2]| flags.into_iter().find(|(_, is_there)| *is_there).map(|(flag, _)| flag);
-    first(of_curl).filter(|_| runs(words, &["curl"])).or_else(|| first(of_gh).filter(|_| sets_githubs_secret(words)))
-}
+    fn runs_curl(&self, len: usize) -> bool {
+        self.has(self.curl, len)
+    }
 
-/// Whether `word` is the name of a setting that holds a key and is set by the command that `words` start:
-/// `npm config set //registry.npmjs.org/:_authToken`, `git config github.token`, but not `credential.helper`.
-fn is_a_secret_setting(words: &[String], word: &str) -> bool {
-    let mut before = last_command(words).filter(|word| !word.starts_with('-'));
-    let is_set = match before.next() {
-        Some("config") => true,
-        Some("set") => before.next().is_some_and(|word| ["config", "configure", "npm", "pnpm", "yarn"].contains(&word)),
-        _ => false,
-    };
-    let sets = runs(words, &["git", "npm", "pnpm", "yarn", "aws", "gcloud", "pip", "pip3"]) && !last_command(words).any(|word| ["--get", "--get-all", "--unset", "--unset-all"].contains(&word));
-    is_set && sets && !word.contains('=') && !word.trim_end_matches(['"', '\'']).ends_with([')', '`', ';']) && unquoted(word).rsplit(['/', ':', '.']).next().is_some_and(names_a_secret)
+    /// Whether the word after `word` is what `redis-cli AUTH` in the current command gets.
+    fn logs_in_to_redis(&self, len: usize, word: &str) -> bool {
+        word.eq_ignore_ascii_case("auth") && self.has(self.redis, len)
+    }
+
+    /// Whether the current command is `gh secret set`.
+    fn sets_githubs_secret(&self, len: usize) -> bool {
+        self.has(self.gh, len) && self.has(self.secret_set, len)
+    }
+
+    /// Which programs take a password after a flag that is something else in others: `grep -a`, `ssh -w`.
+    fn is_password_flag(&self, len: usize, word: &str) -> bool {
+        match word {
+            "-a" => self.has(self.redis, len),
+            "-P" => self.has(self.sqlcmd, len),
+            "-w" => self.has(self.ldap, len),
+            _ => false,
+        }
+    }
+
+    /// The flag that `word` starts with, right before a key, where only the current command tells
+    /// that it is one: `curl -Ume:password`.
+    fn flag_before_its_key(&self, len: usize, word: &str) -> Option<&'static str> {
+        if !word.starts_with('-') {
+            return None;
+        }
+        let has = |flag: &str, is_a_key: fn(&str) -> bool| word.strip_prefix(flag).is_some_and(is_a_key);
+        let is_one = |value: &str| is_a_secrets_value(unquoted(value));
+        let of_curl = [("-b", has("-b", holds_cookies)), ("-U", has("-U", |login| login.contains(':')))];
+        let of_gh = [("-b", has("-b", is_one)), ("--body=", has("--body=", is_one))];
+        let first = |flags: [(&'static str, bool); 2]| flags.into_iter().find(|(_, is_there)| *is_there).map(|(flag, _)| flag);
+        first(of_curl).filter(|_| self.runs_curl(len)).or_else(|| first(of_gh).filter(|_| self.sets_githubs_secret(len)))
+    }
+
+    /// Whether `word` is the name of a setting that holds a key and is set by the current command:
+    /// `npm config set //registry.npmjs.org/:_authToken`, `git config github.token`, but not `credential.helper`.
+    fn is_a_secret_setting(&self, shown: &[String], word: &str) -> bool {
+        if word.contains('=') || word.trim_end_matches(['"', '\'']).ends_with([')', '`', ';']) {
+            return false;
+        }
+        let len = shown.len();
+        let win = self.win_start(len);
+        let first = self.non_flags[0].filter(|&at| at >= win).map(|at| shown[at].as_str());
+        let is_set = match first {
+            Some("config") => true,
+            Some("set") => self.non_flags[1]
+                .filter(|&at| at >= win)
+                .is_some_and(|at| ["config", "configure", "npm", "pnpm", "yarn"].contains(&shown[at].as_str())),
+            _ => false,
+        };
+        if !is_set || !unquoted(word).rsplit(['/', ':', '.']).next().is_some_and(names_a_secret) {
+            return false;
+        }
+        self.has(self.config_tool, len) && !self.has(self.config_read, len)
+    }
+
+    /// Whether `-p` is a password in the current command: for `mysql` and `mongosh`, in
+    /// `docker login`, and right after `sshpass`. For most it is a port or a folder.
+    fn takes_a_password(&self, shown: &[String]) -> bool {
+        if self.pass_prog.is_some_and(|at| at >= self.cmd_start) {
+            return true;
+        }
+        shown.len() > self.cmd_start && shown.last().is_some_and(|word| program(word) == "sshpass")
+    }
 }
 
 /// Which of `words` are what a command gets as its password on a pipe, `echo … | docker login --password-stdin`,
 /// or in a here-string, each with what follows its pipe in the same word. What a command prints isn't known, so it stays, and so does the name of a variable.
 fn piped<'a>(words: &[&'a str]) -> BTreeMap<usize, Option<&'a str>> {
-    let start_of = |at: usize| {
-        let far = at.saturating_sub(REACH);
-        words[far..at].iter().rposition(|word| word.ends_with(['|', ';', '&'])).map_or(far, |end| far + end + 1)
-    };
     let is_a_key = |word: &str| is_a_secrets_value(unquoted(word)) && !["-ne", "-en", "%s", "%s\\n"].contains(&unquoted(word));
     let is_printed = |word: &&str| word.contains("$(") || word.contains('`');
     let takes_one = |command: &[&str]| {
         command.iter().any(|word| ["--password-stdin", "--with-token"].contains(&bare(word))) || command.windows(2).any(|pair| program(pair[0]) == "sudo" && ["-S", "--stdin"].contains(&pair[1]) || program(pair[0]) == "passwd" && pair[1] == "--stdin")
     };
     let mut found = BTreeMap::new();
+    let mut last_sep: Option<usize> = None;
+    let mut last_echo: Option<usize> = None;
     for (at, word) in words.iter().enumerate() {
+        let start = last_sep.map_or(0, |s| s + 1).max(at.saturating_sub(REACH));
         if let Some((before, after)) = word.split_once('|').filter(|(before, after)| !after.starts_with('|') && !before.ends_with('|')) {
-            let end = words[at + 1..].iter().take(REACH).position(|word| word.contains(['|', ';', '&'])).map_or(words.len().min(at + REACH), |end| at + 2 + end);
-            let gets_it: Vec<&str> = std::iter::once(after).chain(words[at + 1..end].iter().copied()).filter(|word| !word.is_empty()).collect();
-            let printed = Some(start_of(at)).filter(|_| takes_one(&gets_it)).and_then(|start| Some(start + 1 + words[start..at].iter().rposition(|word| ["echo", "printf"].contains(&program(word)))?));
-            if let Some(first) = printed.filter(|first| !words[*first..=at].iter().any(is_printed)) {
-                let first = first + words[first..at].iter().take_while(|word| !is_a_key(word)).count();
-                let mut open = None;
-                let end = (first..at).find(|at| { open = open_after(words[*at], open); open.is_none() }).map_or(at, |end| end + 1);
-                found.extend((first..end).filter(|at| is_a_key(words[*at])).map(|at| (at, None)));
-                found.extend(Some(at).filter(|_| (first == at || open.is_some()) && is_a_key(before) && !before.is_empty()).map(|at| (at, after_the_pipe(word, open))));
+            if let Some(echo_at) = last_echo.filter(|&e| e >= start) {
+                let end = words[at + 1..].iter().take(REACH).position(|word| word.contains(['|', ';', '&'])).map_or(words.len().min(at + REACH), |end| at + 2 + end);
+                let gets_it: Vec<&str> = std::iter::once(after).chain(words[at + 1..end].iter().copied()).filter(|word| !word.is_empty()).collect();
+                if takes_one(&gets_it) {
+                    let first = echo_at + 1;
+                    if !words[first..=at].iter().any(is_printed) {
+                        let first = first + words[first..at].iter().take_while(|word| !is_a_key(word)).count();
+                        let mut open = None;
+                        let end = (first..at).find(|at| { open = open_after(words[*at], open); open.is_none() }).map_or(at, |end| end + 1);
+                        found.extend((first..end).filter(|at| is_a_key(words[*at])).map(|at| (at, None)));
+                        found.extend(Some(at).filter(|_| (first == at || open.is_some()) && is_a_key(before) && !before.is_empty()).map(|at| (at, after_the_pipe(word, open))));
+                    }
+                }
             }
         }
         if let Some(said) = word.strip_prefix("<<<") {
             let key = if said.is_empty() { at + 1 } else { at };
-            found.extend(Some(key).filter(|key| takes_one(&words[start_of(at)..at]) && words.get(*key).is_some_and(|word| is_a_key(word.trim_start_matches('<')) && !is_printed(word))).map(|key| (key, None)));
+            found.extend(Some(key).filter(|key| takes_one(&words[start..at]) && words.get(*key).is_some_and(|word| is_a_key(word.trim_start_matches('<')) && !is_printed(word))).map(|key| (key, None)));
+        }
+        if word.ends_with(['|', ';', '&']) {
+            last_sep = Some(at);
+        } else if ["echo", "printf"].contains(&program(word)) {
+            last_echo = Some(at);
         }
     }
     found
@@ -277,16 +385,6 @@ const MONGO: [&str; 10] = ["mongo", "mongosh", "mongodump", "mongorestore", "mon
 /// `27017:27017`, `127.0.0.1:80:80`: what `docker run -p` takes, also for a container called `mongo`.
 fn is_a_port(word: &str) -> bool {
     word.contains(':') && word.chars().all(|c| c.is_ascii_digit() || ":.-".contains(c))
-}
-
-/// Whether `-p` is a password in the command that `words` start: for `mysql` and `mongosh`, in `docker login`, and
-/// right after `sshpass`. For most it is a port or a folder.
-fn takes_a_password(words: &[String]) -> bool {
-    let ends = |word: &String| word.ends_with([';', '|', '&']);
-    words.iter().rev().take_while(|word| !ends(word)).enumerate().any(|(before, word)| {
-        let name = program(word);
-        name == "login" || name == "sshpass" && before == 0 || ["mysql", "mariadb"].iter().any(|start| name.starts_with(start)) || MONGO.contains(&name)
-    })
 }
 
 /// `--api-key`, `Authorization:`, `Bearer`.
@@ -310,10 +408,18 @@ fn without_key(word: &str) -> String {
         }
         Some((scheme, rest)) => format!("{scheme}://{}", address(rest)),
         None if word.contains(['/', '\\']) && !word.contains(['=', ':']) => return path(word),
+        None if !word.contains('=') => return if holds_a_key(word) { HIDDEN.into() } else { word.into() },
         None => setting(word),
     };
-    let still = shown.replace(&format!("={HIDDEN}"), " ").replace(HIDDEN, "$K");
-    if shown.contains("/nix/store/") || !holds_a_key(&still) { shown } else { HIDDEN.into() }
+    if shown == HIDDEN || shown.contains("/nix/store/") {
+        return shown;
+    }
+    let still = if shown.contains(HIDDEN) {
+        std::borrow::Cow::Owned(shown.replace(&format!("={HIDDEN}"), " ").replace(HIDDEN, "$K"))
+    } else {
+        std::borrow::Cow::Borrowed(shown.as_str())
+    };
+    if !holds_a_key(&still) { shown } else { HIDDEN.into() }
 }
 
 /// One argument with spaces in it: all that follows a secret's name in `NAME=value` or
