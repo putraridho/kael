@@ -52,6 +52,8 @@ pub(super) struct EngineApprover<'a> {
     pub(super) hooks: &'a Arc<Hooks>,
     /// `CODE_ALLOWED_TOOLS`: calls these rules allow are not asked about.
     pub(super) allowed_tools: &'a [String],
+    /// Whether [`auto_guard`] filters calls in `auto` mode (`KAEL_AUTO_GUARD`).
+    pub(super) auto_guard: bool,
     /// The rules the person already saved, and where an "always" answer is saved.
     pub(super) rules: &'a dyn kael_approval::application::ports::RememberedRules,
     /// The project, home and temp folders and the disk they are on, for judging grants.
@@ -242,15 +244,21 @@ impl EngineApprover<'_> {
         }
     }
 
-    /// Settle a call with nobody to ask: it is allowed unless [`auto_guard`] refuses it.
-    /// `CODE_ALLOWED_TOOLS` is the person's yes to what cannot be undone, never to showing a secret or
-    /// to changing what runs later. A command that a sandbox stopped is not run again without it by
-    /// itself.
+    /// Settle a call with nobody to ask: it is allowed unless [`auto_guard`] refuses it (when
+    /// enabled). `CODE_ALLOWED_TOOLS` and saved `/permissions` rules allow what cannot be undone,
+    /// never showing a secret or changing what runs later. When `auto_guard` is off
+    /// (`KAEL_AUTO_GUARD=off`), calls and sandbox retries are allowed directly.
     fn decide_alone(&self, req: &PermissionRequest) -> Decision {
         if self.mode.get() == Mode::Plan && req.tool == plan_mode::SHOWS_THE_PLAN {
             self.said_no.store(true, std::sync::atomic::Ordering::SeqCst);
             self.hint(plan_mode::REFUSED_NOTE.to_string());
             return Decision::Deny { reason: plan_mode::ANSWER_INSTEAD.to_string() };
+        }
+        if !self.auto_guard {
+            if self.is_worth_a_line(req) {
+                self.hint(permission_request::auto_allowed(&req.summary));
+            }
+            return Decision::Allow;
         }
         let (places, blocked, command) = (&self.places, req.blocked_path.as_deref(), req.input.str_field("command"));
         let Some(refusal) = auto_guard::refuses(&req.tool, &req.input, blocked, places) else {
@@ -263,9 +271,15 @@ impl EngineApprover<'_> {
             }
             return Decision::Allow;
         };
-        if refusal.why == Why::CannotUndo && permission_rule::allowed_by(self.allowed_tools, &req.tool, command) {
-            self.hint(permission_request::allowed_by_setting(&req.summary));
-            return Decision::Allow;
+        if refusal.why == Why::CannotUndo {
+            if permission_rule::allowed_by(self.allowed_tools, &req.tool, command) {
+                self.hint(permission_request::allowed_by_setting(&req.summary));
+                return Decision::Allow;
+            }
+            if self.rules.remembered(&req.tool, &req.input, blocked, places).is_some() {
+                self.hint(permission_request::remembered_allowed(&req.summary));
+                return Decision::Allow;
+            }
         }
         let refusal = if self.skips.ran_already(req) {
             Refusal { what: format!("ran once already with the person's yes from /skipped: look first what it did. It {}", refusal.what), ..refusal }
@@ -328,7 +342,7 @@ impl EngineApprover<'_> {
                     if !protected
                         && (req.blocked_path.as_deref().is_none_or(|p| Path::new(p) == places.project || project_edit_target(p, places))
                             || req.tool != "Bash")
-                        && !(self.unattended() && auto_guard::refuses(&here.tool, &here.input, here.blocked_path.as_deref(), places).is_some()) =>
+                        && !(self.unattended() && self.auto_guard && auto_guard::refuses(&here.tool, &here.input, here.blocked_path.as_deref(), places).is_some()) =>
                 {
                     return Decision::Allow;
                 }

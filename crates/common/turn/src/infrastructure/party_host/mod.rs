@@ -368,7 +368,7 @@ fn one_line_summary(text: &str) -> Option<String> {
         .find(|l| !l.is_empty())
 }
 
-struct PartyTask {
+pub(super) struct PartyTask {
     key: String,
     dir: PathBuf,
     mode: Mutex<Mode>,
@@ -508,6 +508,9 @@ impl PartyTask {
     /// Queue `text` for the model, shown as `shown`.
     fn queue(&self, shown: String, text: String, pass: Option<usize>) -> Option<u64> {
         let queue = lock(&self.queue);
+        if self.is_closed() {
+            return None;
+        }
         let (id, cancel) = (self.queued.fetch_add(1, Ordering::SeqCst), Cancel::new());
         lock(&self.pending).push((id, cancel.clone()));
         self.working.fetch_add(1, Ordering::SeqCst);
@@ -533,6 +536,7 @@ impl PartyTask {
     }
 
     fn close(&self) {
+        let _queue = lock(&self.queue);
         self.closed.store(true, Ordering::SeqCst);
         self.collect_wake.notify_one();
     }
@@ -1079,6 +1083,7 @@ impl Drop for WorkCleanup<'_> {
             if tasks.get(&self.task.key).is_some_and(|t| std::ptr::eq(t.as_ref(), self.task)) {
                 tasks.remove(&self.task.key);
             }
+            self.task.close();
         }
     }
 }
@@ -1314,6 +1319,9 @@ async fn work(
     let mut asked_naming: Option<tokio::task::JoinHandle<AskedNameResult>> = None;
     let mut try_naming = task.key != EVERYTHING_KEY && initial_turns > 0 && runner.wants_session_name();
     loop {
+        if task.is_closed() {
+            break;
+        }
         let queue = &mut *cleanup.queue;
         runner.set_mode(task.mode());
         while let Ok(op) = rename_rx.try_recv() {
@@ -1350,6 +1358,13 @@ async fn work(
             Ok(q) => Some(q),
             Err(mpsc::error::TryRecvError::Disconnected) => break,
             Err(mpsc::error::TryRecvError::Empty) => {
+                if task.working.load(Ordering::SeqCst) == 0
+                    && task.feed.terminals() == 0
+                    && lock(&task.meta).group == "resolved"
+                {
+                    let _gate = host.gate(&task.key).await;
+                    host.evict_if_idle(&task.key);
+                }
                 if task.is_closed() {
                     break;
                 }
@@ -1400,17 +1415,19 @@ async fn work(
                         }
                     } => {
                         asked_naming = None;
-                        match done {
-                            Ok(Ok((copy, name))) => {
-                                if let Some(title) = runner.take_asked_naming(copy, &name) {
-                                    host.rename_task(&task, title.clone());
-                                    task.feed.push(PartyEvent::Note { text: format!("renamed to: {title}") });
+                        if !task.is_closed() {
+                            match done {
+                                Ok(Ok((copy, name))) => {
+                                    if let Some(title) = runner.take_asked_naming(copy, &name) {
+                                        host.rename_task(&task, title.clone());
+                                        task.feed.push(PartyEvent::Note { text: format!("renamed to: {title}") });
+                                    }
                                 }
+                                Ok(Err(why)) => {
+                                    task.feed.push(PartyEvent::Note { text: format!("Could not rename: {why}") });
+                                }
+                                Err(_) => {}
                             }
-                            Ok(Err(why)) => {
-                                task.feed.push(PartyEvent::Note { text: format!("Could not rename: {why}") });
-                            }
-                            Err(_) => {}
                         }
                         None
                     }
@@ -1421,9 +1438,11 @@ async fn work(
                         }
                     } => {
                         naming = None;
-                        if let Ok(result) = done {
-                            if let Some(title) = runner.take_naming(result) {
-                                host.rename_task(&task, title);
+                        if !task.is_closed() {
+                            if let Ok(result) = done {
+                                if let Some(title) = runner.take_naming(result) {
+                                    host.rename_task(&task, title);
+                                }
                             }
                         }
                         None
@@ -1432,6 +1451,11 @@ async fn work(
             }
         };
         if let Some(queued) = next {
+            if task.is_closed() {
+                task.forget(queued.id);
+                task.working.fetch_sub(1, Ordering::SeqCst);
+                break;
+            }
             if run_user_turn(&host, &task, &mut *runner, &answers, &mut turns, queued).await {
                 try_naming = task.key != EVERYTHING_KEY && runner.wants_session_name();
             }
@@ -1869,6 +1893,9 @@ impl PartyHost {
     fn update_meta(&self, task: &PartyTask, edit: impl FnOnce(&mut TaskMeta)) {
         let notify = {
             let _serial = lock(&task.status_lock);
+            if task.is_closed() {
+                return;
+            }
             let change = {
                 let mut meta = lock(&task.meta);
                 let prev_group = meta.group.clone();
@@ -2014,19 +2041,14 @@ impl PartyHost {
 
     /// `given`: the mode the person opens it with, if they gave one; otherwise it keeps its own.
     async fn open_task(&self, key: &str, given: Option<Mode>) -> Result<Arc<PartyTask>, &'static str> {
-        let there = || {
-            let existing = lock(&self.inner.tasks).get(key).cloned()?;
-            if existing.is_closed() {
-                return None;
-            }
-            self.follow_mode(&existing, given);
-            Some(existing)
-        };
-        if let Some(existing) = there() {
-            return Ok(existing);
-        }
         let _gate = self.gate(key).await;
-        if let Some(existing) = there() {
+        self.open_task_locked(key, given).await
+    }
+
+    /// Loads or returns the live task `key`. Caller MUST hold `self.gate(key)`.
+    async fn open_task_locked(&self, key: &str, given: Option<Mode>) -> Result<Arc<PartyTask>, &'static str> {
+        if let Some(existing) = lock(&self.inner.tasks).get(key).cloned().filter(|t| !t.is_closed()) {
+            self.follow_mode(&existing, given);
             return Ok(existing);
         }
         let state_dir = self.inner.state_dir.as_ref().ok_or(TASK_NOT_FOUND)?;
@@ -2070,7 +2092,8 @@ impl PartyHost {
 
     /// Opens the pinned `Everything` coordinator chat, creating it idle in `dir` on first open.
     async fn open_or_create_everything(&self, dir: &Path, given: Option<Mode>, create_mode: Mode) -> Result<Arc<PartyTask>, &'static str> {
-        match self.open_task(EVERYTHING_KEY, given).await {
+        let _gate = self.gate(EVERYTHING_KEY).await;
+        match self.open_task_locked(EVERYTHING_KEY, given).await {
             Ok(existing) => {
                 self.update_meta(&existing, |meta| {
                     if meta.group == "resolved" {
@@ -2081,16 +2104,6 @@ impl PartyHost {
             }
             Err(SUGGESTION_FIRST) => return Err(SUGGESTION_FIRST),
             Err(_) => {}
-        }
-        let _gate = self.gate(EVERYTHING_KEY).await;
-        if let Some(existing) = lock(&self.inner.tasks).get(EVERYTHING_KEY).cloned().filter(|t| !t.is_closed()) {
-            self.follow_mode(&existing, given);
-            self.update_meta(&existing, |meta| {
-                if meta.group == "resolved" {
-                    meta.group = "important".into();
-                }
-            });
-            return Ok(existing);
         }
         if self.suggested(EVERYTHING_KEY) {
             return Err(SUGGESTION_FIRST);
@@ -2134,34 +2147,36 @@ impl PartyHost {
         lock(&self.inner.tasks).values().cloned().collect()
     }
 
+    /// Evicts a resolved task with zero terminals and zero running turns from RAM.
+    /// Caller MUST hold `self.gate(key)`.
     pub(super) fn evict_if_idle(&self, key: &str) {
-        if self.inner.state_dir.is_none() {
+        if self.inner.state_dir.is_none() || key == EVERYTHING_KEY {
             return;
         }
-        let evicted = {
-            let mut tasks = lock(&self.inner.tasks);
-            let Some(task) = tasks.get(key) else { return };
-            if task.feed.terminals() == 0
-                && task.working.load(Ordering::SeqCst) == 0
-                && lock(&task.meta).group == "resolved"
-            {
-                tasks.remove(key)
-            } else {
-                None
-            }
+        let Some(task) = lock(&self.inner.tasks).get(key).cloned() else {
+            return;
         };
-        if let Some(task) = evicted {
+        let _serial = lock(&task.status_lock);
+        let mut tasks = lock(&self.inner.tasks);
+        if !tasks.get(key).is_some_and(|cur| Arc::ptr_eq(cur, &task)) {
+            return;
+        }
+        if task.feed.terminals() == 0
+            && task.working.load(Ordering::SeqCst) == 0
+            && lock(&task.meta).group == "resolved"
+        {
             task.close();
+            tasks.remove(key);
         }
     }
 
     /// Prunes resolved tasks older than the configured TTL (`KAEL_PARTY_RESOLVED_DAYS`, default
     /// 14 days; `0` disables pruning), keeping `Everything` and tasks with open terminals.
-    pub fn prune_old_resolved(&self) -> Vec<String> {
-        self.prune_old_resolved_with_ttl(resolved_ttl_ms())
+    pub async fn prune_old_resolved(&self) -> Vec<String> {
+        self.prune_old_resolved_with_ttl(resolved_ttl_ms()).await
     }
 
-    fn prune_old_resolved_with_ttl(&self, ttl_ms: Option<u64>) -> Vec<String> {
+    async fn prune_old_resolved_with_ttl(&self, ttl_ms: Option<u64>) -> Vec<String> {
         let Some(ttl) = ttl_ms else {
             return Vec::new();
         };
@@ -2169,36 +2184,42 @@ impl PartyHost {
             return Vec::new();
         };
         let cutoff = (self.inner.clock)().saturating_sub(ttl);
-        let mut keep: Vec<String> = vec![EVERYTHING_KEY.to_string()];
-        {
-            let tasks = lock(&self.inner.tasks);
-            for (key, task) in tasks.iter() {
-                if key != EVERYTHING_KEY && (task.feed.terminals() > 0 || task.working.load(Ordering::SeqCst) > 0) {
-                    keep.push(key.clone());
-                }
-            }
-        }
-        let keep_refs: Vec<&str> = keep.iter().map(String::as_str).collect();
-        let Ok(deleted) = task_db::prune_resolved(state_dir, cutoff, &keep_refs) else {
+        let Ok(candidates) = task_db::stale_resolved_keys(state_dir, cutoff) else {
             return Vec::new();
         };
-        if !deleted.is_empty() {
-            let mut removed = Vec::new();
-            {
-                let mut tasks = lock(&self.inner.tasks);
-                for key in &deleted {
-                    let remove = tasks.get(key).is_some_and(|t| t.feed.terminals() == 0);
-                    if remove {
-                        if let Some(task) = tasks.remove(key) {
-                            removed.push(task);
-                        }
-                    }
+        let mut deleted = Vec::new();
+        for key in candidates {
+            if key == EVERYTHING_KEY {
+                continue;
+            }
+            let _gate = self.gate(&key).await;
+            let mem = lock(&self.inner.tasks).get(&key).cloned();
+            if let Some(task) = mem {
+                let _serial = lock(&task.status_lock);
+                let idle_and_stale = {
+                    let meta = lock(&task.meta);
+                    task.feed.terminals() == 0
+                        && task.working.load(Ordering::SeqCst) == 0
+                        && meta.group == "resolved"
+                        && meta.updated_ms < cutoff
+                };
+                if !idle_and_stale {
+                    continue;
                 }
-            }
-            for task in removed {
-                task.stop();
+                if !matches!(task_db::delete_if_resolved_before(state_dir, &key, cutoff), Ok(true)) {
+                    continue;
+                }
                 task.close();
+                lock(&self.inner.tasks).remove(&key);
+                drop(_serial);
+                self.stop_workers(&key);
+                deleted.push(key);
+            } else if matches!(task_db::delete_if_resolved_before(state_dir, &key, cutoff), Ok(true)) {
+                self.stop_workers(&key);
+                deleted.push(key);
             }
+        }
+        if !deleted.is_empty() {
             self.broadcast_board();
         }
         deleted
@@ -2240,9 +2261,9 @@ impl PartyDoor for PartyHost {
             return;
         }
         self.look_at_schedules();
-        self.prune_old_resolved();
         let host = self.clone();
         tokio::spawn(async move {
+            host.prune_old_resolved().await;
             let mut every = tokio::time::interval(host.inner.schedule_every);
             let mut last_prune = tokio::time::Instant::now();
             every.tick().await;
@@ -2251,7 +2272,7 @@ impl PartyDoor for PartyHost {
                 host.look_at_schedules();
                 if host.inner.state_dir.is_some() && last_prune.elapsed() >= Duration::from_secs(3600) {
                     last_prune = tokio::time::Instant::now();
-                    host.prune_old_resolved();
+                    host.prune_old_resolved().await;
                 }
             }
         });
@@ -2312,44 +2333,88 @@ impl PartyHost {
     }
 
     async fn detach_except(&self, active: &mut Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)>, keep_key: Option<&str>) {
+        if active.as_ref().is_some_and(|(prev, _)| keep_key == Some(prev.key.as_str())) {
+            return;
+        }
         if let Some((prev, rx)) = active.take() {
             drop(rx);
             prev.feed.push(PartyEvent::Terminals { count: prev.feed.terminals() });
-            if keep_key != Some(prev.key.as_str()) {
-                let _gate = self.gate(&prev.key).await;
-                self.evict_if_idle(&prev.key);
-            }
+            let _gate = self.gate(&prev.key).await;
+            self.evict_if_idle(&prev.key);
         }
     }
 
     async fn attach_task(
         &self,
-        task: Arc<PartyTask>,
+        mut task: Arc<PartyTask>,
         after: u64,
-        ack_id: Option<String>,
-        ack_n: Option<u64>,
+        ack: Option<(String, Option<u64>)>,
+        given: Option<Mode>,
         active: &mut Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)>,
         write: &mut PartyWrite,
-    ) -> bool {
+    ) -> Result<bool, &'static str> {
         self.detach_except(active, Some(&task.key)).await;
-        let mut joined = task.feed.join(after);
-        if let Some(id) = ack_id {
-            let n = ack_n.unwrap_or(joined.last);
-            if send(write, &PartyLine::Ack { id, n }).await.is_err() {
-                return false;
+        let mut joined = {
+            let _gate = self.gate(&task.key).await;
+            let still_live = lock(&self.inner.tasks)
+                .get(&task.key)
+                .is_some_and(|cur| Arc::ptr_eq(cur, &task))
+                && !task.is_closed();
+            if !still_live {
+                task = self.open_task_locked(&task.key, given).await?;
             }
-        }
-        if send(write, &task.joined_line(joined.first, joined.last)).await.is_err() {
-            return false;
-        }
-        for missed in std::mem::take(&mut joined.missed) {
-            if send(write, &PartyLine::Event(missed)).await.is_err() {
-                return false;
+            let joined = task.feed.join(after);
+            if let Some((prev, rx)) = active.take() {
+                drop(rx);
+                if prev.key != task.key {
+                    prev.feed.push(PartyEvent::Terminals { count: prev.feed.terminals() });
+                }
             }
+            joined
+        };
+        let send_failed = async {
+            if let Some((id, ack_n)) = ack {
+                let n = ack_n.unwrap_or(joined.last);
+                if send(write, &PartyLine::Ack { id, n }).await.is_err() {
+                    return true;
+                }
+            }
+            if send(write, &task.joined_line(joined.first, joined.last)).await.is_err() {
+                return true;
+            }
+            for missed in std::mem::take(&mut joined.missed) {
+                if send(write, &PartyLine::Event(missed)).await.is_err() {
+                    return true;
+                }
+            }
+            false
+        }
+        .await;
+        if send_failed {
+            drop(joined.live);
+            task.feed.push(PartyEvent::Terminals { count: task.feed.terminals() });
+            let _gate = self.gate(&task.key).await;
+            self.evict_if_idle(&task.key);
+            return Ok(false);
         }
         task.feed.push(PartyEvent::Terminals { count: task.feed.terminals() });
         *active = Some((task, joined.live));
-        true
+        Ok(true)
+    }
+
+    async fn attach_or_refuse(
+        &self,
+        task: Arc<PartyTask>,
+        ack: (String, Option<u64>),
+        given: Option<Mode>,
+        active: &mut Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)>,
+        write: &mut PartyWrite,
+    ) -> bool {
+        let ack_id = ack.0.clone();
+        match self.attach_task(task, 0, Some(ack), given, active, write).await {
+            Ok(ok) => ok,
+            Err(why) => send(write, &PartyLine::Refused { id: ack_id, why: why.into() }).await.is_ok(),
+        }
     }
 
     async fn serve_terminal(&self, dir: PathBuf, asked: Option<String>, hello: PartyHello, read: PartyRead, mut write: PartyWrite) {
@@ -2365,8 +2430,12 @@ impl PartyHost {
             } else {
                 self.open_task(&key, explicit).await
             };
-            match opened {
-                Ok(task) => self.attach_task(task, after, None, None, &mut active, &mut write).await,
+            let attached = match opened {
+                Ok(task) => self.attach_task(task, after, None, explicit, &mut active, &mut write).await,
+                Err(why) => Err(why),
+            };
+            match attached {
+                Ok(ok) => ok,
                 Err(why) => {
                     let empty = PartyLine::Joined {
                         task: String::new(),
@@ -2446,6 +2515,10 @@ impl PartyHost {
                 if text.trim().is_empty() {
                     return send(write, &PartyLine::Refused { id, why: "the message is empty".into() }).await.is_ok();
                 }
+                if active.as_ref().is_some_and(|(task, _)| task.is_closed()) {
+                    *active = None;
+                    return send(write, &PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }).await.is_ok();
+                }
                 if let Some(word) = skipped_command(&text) {
                     let said = active.as_ref().map_or_else(|| Err("no task open".to_string()), |(task, _)| task.skipped(word));
                     let answer = said.map_or_else(|why| PartyLine::Refused { id: id.clone(), why }, |n| PartyLine::Ack { id: id.clone(), n });
@@ -2453,7 +2526,13 @@ impl PartyHost {
                 }
                 if let Some((task, _)) = active.as_ref() {
                     let Some(n) = task.send(text) else {
-                        return send(write, &PartyLine::Refused { id, why: "task is no longer running".into() }).await.is_ok();
+                        let why = if task.is_closed() {
+                            *active = None;
+                            TASK_NOT_FOUND
+                        } else {
+                            "task is no longer running"
+                        };
+                        return send(write, &PartyLine::Refused { id, why: why.into() }).await.is_ok();
                     };
                     self.update_meta(task, |meta| {
                         if meta.group == "resolved" {
@@ -2466,29 +2545,40 @@ impl PartyHost {
                     let Some(n) = task.send(text) else {
                         return send(write, &PartyLine::Refused { id, why: "task failed to start".into() }).await.is_ok();
                     };
-                    self.attach_task(task, 0, Some(id), Some(n), active, write).await
+                    self.attach_or_refuse(task, (id, Some(n)), *explicit, active, write).await
                 }
             }
             PartyCommand::SendTask { id, task: key, text } => {
                 if text.trim().is_empty() {
                     return send(write, &PartyLine::Refused { id, why: "the message is empty".into() }).await.is_ok();
                 }
-                match self.open_task(&key, *explicit).await {
-                    Ok(task) => {
-                        let Some(n) = task.send(text) else {
-                            return send(write, &PartyLine::Refused { id, why: "task is no longer running".into() }).await.is_ok();
-                        };
-                        self.update_meta(&task, |meta| {
-                            if meta.group == "resolved" {
-                                meta.group = "important".into();
+                let result = {
+                    let _gate = self.gate(&key).await;
+                    match self.open_task_locked(&key, *explicit).await {
+                        Ok(task) => match task.send(text) {
+                            Some(n) => {
+                                self.update_meta(&task, |meta| {
+                                    if meta.group == "resolved" {
+                                        meta.group = "important".into();
+                                    }
+                                });
+                                Ok(n)
                             }
-                        });
-                        send(write, &PartyLine::Ack { id, n }).await.is_ok()
+                            None => Err("task is no longer running"),
+                        },
+                        Err(why) => Err(why),
                     }
+                };
+                match result {
+                    Ok(n) => send(write, &PartyLine::Ack { id, n }).await.is_ok(),
                     Err(why) => send(write, &PartyLine::Refused { id, why: why.into() }).await.is_ok(),
                 }
             }
             PartyCommand::Stop { id } => {
+                if active.as_ref().is_some_and(|(task, _)| task.is_closed()) {
+                    *active = None;
+                    return send(write, &PartyLine::Refused { id, why: "nothing is running".into() }).await.is_ok();
+                }
                 let stopped = active.as_ref().is_some_and(|(task, _)| {
                     let turn_stopped = task.stop();
                     let workers_stopped = self.stop_workers(&task.key);
@@ -2511,17 +2601,17 @@ impl PartyHost {
                 let Some(n) = task.send(text) else {
                     return send(write, &PartyLine::Refused { id, why: "task failed to start".into() }).await.is_ok();
                 };
-                self.attach_task(task, 0, Some(id), Some(n), active, write).await
+                self.attach_or_refuse(task, (id, Some(n)), *explicit, active, write).await
             }
             PartyCommand::Open { id, task: key } if key == EVERYTHING_KEY => {
                 match self.open_or_create_everything(default_dir, *explicit, mode).await {
-                    Ok(task) => self.attach_task(task, 0, Some(id), None, active, write).await,
+                    Ok(task) => self.attach_or_refuse(task, (id, None), *explicit, active, write).await,
                     Err(why) => send(write, &PartyLine::Refused { id, why: why.into() }).await.is_ok(),
                 }
             }
             PartyCommand::Open { id, task: key } => {
                 match self.open_task(&key, *explicit).await {
-                    Ok(task) => self.attach_task(task, 0, Some(id), None, active, write).await,
+                    Ok(task) => self.attach_or_refuse(task, (id, None), *explicit, active, write).await,
                     Err(why) => send(write, &PartyLine::Refused { id, why: why.into() }).await.is_ok(),
                 }
             }
@@ -2529,7 +2619,7 @@ impl PartyHost {
             PartyCommand::Reopen { id, task: key } => self.update_task_group(id, &key, "important", false, write).await,
             PartyCommand::Delete { id, task: key } => self.delete_task(id, &key, active, write).await,
             PartyCommand::Accept { id, task: key } => match self.accept(&key, mode).await {
-                Ok((task, n)) => self.attach_task(task, 0, Some(id), Some(n), active, write).await,
+                Ok((task, n)) => self.attach_or_refuse(task, (id, Some(n)), *explicit, active, write).await,
                 Err(why) => send(write, &PartyLine::Refused { id, why }).await.is_ok(),
             },
             PartyCommand::Dismiss { id, task: key } => {
@@ -2541,7 +2631,13 @@ impl PartyHost {
             }
             PartyCommand::WebLink { id } => self.issue_web_link(id, write).await,
             PartyCommand::SetMode { id, task: key, mode: name } => {
-                let open = active.as_ref().map(|(task, _)| task).filter(|task| task.key == key);
+                if active.as_ref().is_some_and(|(task, _)| task.is_closed()) {
+                    *active = None;
+                    if !key.is_empty() {
+                        return send(write, &PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }).await.is_ok();
+                    }
+                }
+                let open = active.as_ref().map(|(task, _)| task.clone()).filter(|task| task.key == key);
                 let answer = match (name.parse::<Mode>(), open) {
                     (Err(why), _) => PartyLine::Refused { id, why: why.to_string() },
                     (Ok(picked), _) if key.is_empty() => {
@@ -2551,20 +2647,30 @@ impl PartyHost {
                         PartyLine::Ack { id, n: 0 }
                     }
                     (Ok(picked), Some(task)) => {
-                        let (allowed, note) = self.cap_mode(&task.dir, picked);
-                        let n = task.set_mode(allowed);
-                        self.save_mode(task);
-                        self.sync_mode_file(task);
-                        if let Some(text) = note {
-                            task.feed.push(PartyEvent::Note { text });
+                        let _gate = self.gate(&task.key).await;
+                        if task.is_closed() {
+                            *active = None;
+                            PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }
+                        } else {
+                            let (allowed, note) = self.cap_mode(&task.dir, picked);
+                            let n = task.set_mode(allowed);
+                            self.save_mode(&task);
+                            self.sync_mode_file(&task);
+                            if let Some(text) = note {
+                                task.feed.push(PartyEvent::Note { text });
+                            }
+                            PartyLine::Ack { id, n }
                         }
-                        PartyLine::Ack { id, n }
                     }
                     (Ok(_), None) => PartyLine::Refused { id, why: "that task is not open here".into() },
                 };
                 send(write, &answer).await.is_ok()
             }
             PartyCommand::Answer { id, question, choice } => {
+                if active.as_ref().is_some_and(|(task, _)| task.is_closed()) {
+                    *active = None;
+                    return send(write, &PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }).await.is_ok();
+                }
                 let answer = match active.as_ref() {
                     None => PartyLine::Refused { id, why: "no task open".into() },
                     Some((task, _)) => answer_question(task, id, question, choice),
@@ -2572,7 +2678,7 @@ impl PartyHost {
                 send(write, &answer).await.is_ok()
             }
             PartyCommand::AnswerTask { id, task: key, question, choice } => {
-                let loaded = lock(&self.inner.tasks).get(&key).cloned();
+                let loaded = lock(&self.inner.tasks).get(&key).cloned().filter(|t| !t.is_closed());
                 let answer = match loaded {
                     Some(task) => answer_question(&task, id, question, choice),
                     None => {
@@ -2585,34 +2691,45 @@ impl PartyHost {
             PartyCommand::Rename { id, task: key, title } => {
                 let explicit_title = title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(task_db::title_from);
                 if let Some(new_title) = explicit_title {
-                    let loaded = lock(&self.inner.tasks).get(&key).cloned();
-                    if let Some(task) = loaded {
-                        self.rename_task(&task, new_title.clone());
-                        let _ = task.rename_tx.send(RenameOp::Explicit(new_title.clone()));
-                        let n = task.feed.push(PartyEvent::Note { text: format!("renamed to: {new_title}") });
-                        return send(write, &PartyLine::Ack { id, n }).await.is_ok();
-                    }
-                    if let Some(state_dir) = &self.inner.state_dir {
-                        if let Ok(Some(mut row)) = task_db::get(state_dir, &key) {
-                            if row.group == task_db::SUGGESTED {
-                                return send(write, &PartyLine::Refused { id, why: SUGGESTION_FIRST.into() }).await.is_ok();
+                    let answer = {
+                        let _gate = self.gate(&key).await;
+                        let loaded = lock(&self.inner.tasks).get(&key).cloned().filter(|t| !t.is_closed());
+                        if let Some(task) = loaded {
+                            self.rename_task(&task, new_title.clone());
+                            let _ = task.rename_tx.send(RenameOp::Explicit(new_title.clone()));
+                            let n = task.feed.push(PartyEvent::Note { text: format!("renamed to: {new_title}") });
+                            PartyLine::Ack { id, n }
+                        } else if let Some(state_dir) = &self.inner.state_dir {
+                            match task_db::get(state_dir, &key) {
+                                Ok(Some(row)) if row.group == task_db::SUGGESTED => {
+                                    PartyLine::Refused { id, why: SUGGESTION_FIRST.into() }
+                                }
+                                Ok(Some(mut row)) => {
+                                    row.title = new_title;
+                                    self.persist_row(&row);
+                                    self.broadcast_board();
+                                    PartyLine::Ack { id, n: 0 }
+                                }
+                                _ => PartyLine::Refused { id, why: TASK_NOT_FOUND.into() },
                             }
-                            row.title = new_title;
-                            self.persist_row(&row);
-                            self.broadcast_board();
-                            return send(write, &PartyLine::Ack { id, n: 0 }).await.is_ok();
+                        } else {
+                            PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }
                         }
-                    }
-                    return send(write, &PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }).await.is_ok();
+                    };
+                    return send(write, &answer).await.is_ok();
                 }
-                match self.open_task(&key, None).await {
-                    Ok(task) => {
-                        let _ = task.rename_tx.send(RenameOp::Generate);
-                        let n = task.feed.push(PartyEvent::Note { text: "Asking for a new name…".into() });
-                        send(write, &PartyLine::Ack { id, n }).await.is_ok()
+                let answer = {
+                    let _gate = self.gate(&key).await;
+                    match self.open_task_locked(&key, None).await {
+                        Ok(task) => {
+                            let _ = task.rename_tx.send(RenameOp::Generate);
+                            let n = task.feed.push(PartyEvent::Note { text: "Asking for a new name…".into() });
+                            PartyLine::Ack { id, n }
+                        }
+                        Err(why) => PartyLine::Refused { id, why: why.into() },
                     }
-                    Err(why) => send(write, &PartyLine::Refused { id, why: why.into() }).await.is_ok(),
-                }
+                };
+                send(write, &answer).await.is_ok()
             }
         }
     }
@@ -2708,29 +2825,46 @@ impl PartyHost {
         } else {
             return send(write, &PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }).await.is_ok();
         };
-        if let Some(state_dir) = &self.inner.state_dir {
-            if task_db::delete(state_dir, key).is_err() {
+        if let Some(task) = closed_task {
+            let deleted_ok = {
+                let _serial = lock(&task.status_lock);
+                let ok = self
+                    .inner
+                    .state_dir
+                    .as_deref()
+                    .is_none_or(|state_dir| task_db::delete(state_dir, key).is_ok());
+                if ok {
+                    task.close();
+                    lock(&self.inner.tasks).remove(key);
+                }
+                ok
+            };
+            if !deleted_ok {
                 return send(write, &PartyLine::Refused { id, why: "could not read the board".into() }).await.is_ok();
             }
-        }
-        self.stop_workers(key);
-        if let Some(task) = closed_task {
+            self.stop_workers(key);
             task.stop();
             for qid in task.questions.abandon_all() {
                 task.feed.push(PartyEvent::QuestionWithdrawn { id: qid });
             }
-            lock(&self.inner.tasks).remove(key);
             if active.as_ref().is_some_and(|(t, _)| t.key == key) {
                 if let Some((prev, rx)) = active.take() {
                     drop(rx);
                     prev.feed.push(PartyEvent::Terminals { count: prev.feed.terminals() });
                 }
             }
-            task.close();
-        } else if active.as_ref().is_some_and(|(t, _)| t.key == key) {
-            if let Some((prev, rx)) = active.take() {
-                drop(rx);
-                prev.feed.push(PartyEvent::Terminals { count: prev.feed.terminals() });
+        } else {
+            if let Some(state_dir) = &self.inner.state_dir {
+                if task_db::delete(state_dir, key).is_err() {
+                    return send(write, &PartyLine::Refused { id, why: "could not read the board".into() }).await.is_ok();
+                }
+            }
+            self.stop_workers(key);
+            if active.as_ref().is_some_and(|(t, _)| t.key == key) {
+                if let Some((prev, rx)) = active.take() {
+                    drop(rx);
+                    prev.feed.push(PartyEvent::Terminals { count: prev.feed.terminals() });
+                }
             }
         }
         self.broadcast_board();
@@ -5432,12 +5566,76 @@ mod tests {
         term.send(&PartyCommand::Open { id: "o1".into(), task: "old-open".into() }).await;
         assert_eq!(term.wait_joined().await, "old-open");
 
-        assert!(host.prune_old_resolved_with_ttl(None).is_empty(), "TTL=None disables pruning");
-        let pruned = host.prune_old_resolved_with_ttl(Some(RESOLVED_TTL_MS));
+        assert!(host.prune_old_resolved_with_ttl(None).await.is_empty(), "TTL=None disables pruning");
+        let pruned = host.prune_old_resolved_with_ttl(Some(RESOLVED_TTL_MS)).await;
         assert_eq!(pruned, vec!["old-idle".to_string()]);
         assert_eq!(task_db::get(state.path(), "old-idle").unwrap(), None);
         assert!(task_db::get(state.path(), EVERYTHING_KEY).unwrap().is_some(), "Everything must never be pruned");
         assert!(task_db::get(state.path(), "old-open").unwrap().is_some(), "task with open terminal must not be pruned");
         assert!(task_db::get(state.path(), "fresh-res").unwrap().is_some(), "fresh resolved task must not be pruned");
+    }
+
+    #[tokio::test]
+    async fn resolving_a_working_task_evicts_it_once_cancelled_turn_unwinds() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let repo = kael_testkit::temp_folder::Dir::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let make = made_runner(Duration::from_secs(5), runs);
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+
+        let mut t1 = Terminal::open(port).await;
+        t1.send(&PartyCommand::NewTask { id: "nt1".into(), dir: repo.path().display().to_string(), text: "slow job".into() }).await;
+        let key = t1.wait_joined().await;
+        drop(t1);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let mut t2 = Terminal::open(port).await;
+        t2.send(&PartyCommand::Resolve { id: "res".into(), task: key.clone() }).await;
+        assert_eq!(answer_to(&mut t2, "res").await, Ok(()));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while lock(&host.inner.tasks).contains_key(&key) {
+            assert!(tokio::time::Instant::now() < deadline, "resolved task leaked in memory after cancelled turn unwound");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let row = task_db::get(state.path(), &key).unwrap().expect("still in task_db");
+        assert_eq!(row.group, "resolved");
+    }
+
+    #[tokio::test]
+    async fn deleted_task_cannot_be_resurrected_by_stale_terminal_commands() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let repo = kael_testkit::temp_folder::Dir::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let make = made_runner(Duration::from_millis(5), runs);
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+
+        let mut t1 = Terminal::open(port).await;
+        t1.send(&PartyCommand::NewTask { id: "nt1".into(), dir: repo.path().display().to_string(), text: "job".into() }).await;
+        let key = t1.wait_joined().await;
+        t1.until_turn_ended(1).await;
+
+        let mut t3 = Terminal::open(port).await;
+        t3.send(&PartyCommand::Open { id: "o3".into(), task: key.clone() }).await;
+        assert_eq!(t3.wait_joined().await, key);
+
+        let mut t2 = Terminal::open(port).await;
+        t2.send(&PartyCommand::Resolve { id: "r1".into(), task: key.clone() }).await;
+        assert_eq!(answer_to(&mut t2, "r1").await, Ok(()));
+        t2.send(&PartyCommand::Delete { id: "d1".into(), task: key.clone() }).await;
+        assert_eq!(answer_to(&mut t2, "d1").await, Ok(()));
+        assert_eq!(task_db::get(state.path(), &key).unwrap(), None);
+
+        t1.send(&PartyCommand::SetMode { id: "sm".into(), task: key.clone(), mode: "auto".into() }).await;
+        assert_eq!(answer_to(&mut t1, "sm").await, Err(TASK_NOT_FOUND.into()));
+        assert_eq!(task_db::mode(state.path(), &key).unwrap(), None, "SetMode must not resurrect task_modes");
+
+        t3.send(&PartyCommand::Send { id: "s1".into(), text: "hello ghost".into() }).await;
+        assert_eq!(answer_to(&mut t3, "s1").await, Err(TASK_NOT_FOUND.into()));
+        assert_eq!(task_db::get(state.path(), &key).unwrap(), None, "deleted task must stay deleted");
     }
 }

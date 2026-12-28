@@ -33,6 +33,7 @@ impl Repl {
         let set = |name: &str| if envfile::lookup(name).is_some_and(|v| !v.is_empty()) { "set" } else { "not set" }.to_string();
         let mut env = vec![
             row("CODE_ALLOWED_TOOLS", shown("CODE_ALLOWED_TOOLS"), "tools allowed without asking"),
+            row("KAEL_AUTO_GUARD", shown("KAEL_AUTO_GUARD"), "auto mode guardrail (off disables skips)"),
             row("DOWNGRADE_AFTER", shown("DOWNGRADE_AFTER"), "turns before a cheaper tier is tried"),
             row("CODE_STRONG_THRESHOLD", shown("CODE_STRONG_THRESHOLD"), "when routing is off: hard-task cut-off"),
             row("JEV_CHAINS", set("JEV_CHAINS"), "model order per task (JSON)"),

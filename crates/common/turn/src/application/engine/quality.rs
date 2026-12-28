@@ -233,6 +233,7 @@ impl Engine {
             persons_mode: &persons_mode,
             hooks: &self.hooks,
             allowed_tools: &self.allowed_tools,
+            auto_guard: self.auto_guard,
             rules: &*self.remembered_rules,
             places: self.places(),
             plans: None,

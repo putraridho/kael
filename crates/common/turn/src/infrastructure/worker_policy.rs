@@ -76,10 +76,12 @@ impl WorkerPolicy for GuardedWorkers {
 
     fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow, on_skip: OnSkip) -> Arc<dyn Approver> {
         let allowed_tools = permission_rule::split_rules(&kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS").unwrap_or_default());
+        let auto_guard = !kael_shared::infrastructure::env_file::lookup("KAEL_AUTO_GUARD")
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no"));
         let home = std::env::var("HOME").ok();
         let setting = claude_settings_file::plans_directory(&kael_shared::infrastructure::system_host::SystemHost, dir, home.as_deref().map(Path::new));
         let plans = plan_mode::plans_folder(setting.as_deref(), dir, kael_shared::infrastructure::env_file::lookup("CLAUDE_CONFIG_DIR"), home.clone());
-        Arc::new(WorkerApprover { home: home.map(PathBuf::from), allowed_tools, read_only, dir: dir.to_path_buf(), plans, repo: repo.to_path_buf(), leave, on_skip, shell: KeptFolder::default() })
+        Arc::new(WorkerApprover { home: home.map(PathBuf::from), allowed_tools, auto_guard, read_only, dir: dir.to_path_buf(), plans, repo: repo.to_path_buf(), leave, on_skip, shell: KeptFolder::default() })
     }
 }
 
@@ -100,6 +102,8 @@ impl WorkerPolicy for GuardedWorkers {
 /// passed to `on_skip`.
 pub struct WorkerApprover {
     pub allowed_tools: Vec<String>,
+    /// Whether [`auto_guard`] filters worker calls in auto mode (`KAEL_AUTO_GUARD`, default on).
+    pub auto_guard: bool,
     pub read_only: bool,
     /// The worker's own folder: its git worktree.
     pub dir: PathBuf,
@@ -315,7 +319,8 @@ impl WorkerApprover {
             Decision::Deny { reason: plan_mode::REFUSED_WORKER.to_string() }
         } else if self.read_only && (self.leave)() == Leave::All {
             let only_reads = || Refusal::new(Why::LeavesCopy, "is more than a worker that only reads may do").instead(format!("Look with commands that only read, in {}.", self.dir.display()));
-            self.skip(req, &auto_guard::refuses(&req.tool, &req.input, req.blocked_path.as_deref(), &self.places()).unwrap_or_else(only_reads))
+            let guarded = self.auto_guard.then(|| auto_guard::refuses(&req.tool, &req.input, req.blocked_path.as_deref(), &self.places())).flatten();
+            self.skip(req, &guarded.unwrap_or_else(only_reads))
         } else {
             Decision::Deny { reason: NO_ONE_TO_ASK.to_string() }
         }
@@ -372,7 +377,7 @@ impl WorkerApprover {
     /// refuses everywhere comes first, as far as the person's own setting cannot allow it, then
     /// what keeps a worker in its copy, whose advice helps it more than that a push is final.
     fn refused_in_auto(&self, req: &PermissionRequest) -> Option<Refusal> {
-        let guarded = auto_guard::refuses(&req.tool, &req.input, req.blocked_path.as_deref(), &self.places());
+        let guarded = self.auto_guard.then(|| auto_guard::refuses(&req.tool, &req.input, req.blocked_path.as_deref(), &self.places())).flatten();
         if guarded.as_ref().is_some_and(|refusal| refusal.why != Why::CannotUndo) {
             return guarded;
         }
@@ -952,7 +957,7 @@ mod tests {
     }
 
     fn worker(allowed: &[&str], read_only: bool) -> WorkerApprover {
-        WorkerApprover { allowed_tools: allowed.iter().map(|s| s.to_string()).collect(), read_only, dir: PathBuf::from("/state/worktrees/w1"), plans: Some("/home/u/.claude/plans".into()), repo: "/home/u/app".into(), home: Some("/home/u".into()), leave: Arc::new(|| Leave::Usual), on_skip: Arc::new(|_| {}), shell: KeptFolder::default() }
+        WorkerApprover { allowed_tools: allowed.iter().map(|s| s.to_string()).collect(), auto_guard: true, read_only, dir: PathBuf::from("/state/worktrees/w1"), plans: Some("/home/u/.claude/plans".into()), repo: "/home/u/app".into(), home: Some("/home/u".into()), leave: Arc::new(|| Leave::Usual), on_skip: Arc::new(|_| {}), shell: KeptFolder::default() }
     }
 
     fn edit(file: &str) -> PermissionRequest {

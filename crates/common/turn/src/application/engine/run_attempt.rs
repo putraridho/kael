@@ -256,7 +256,7 @@ impl Engine {
         let result = {
             let shared_ui: SharedUi = Mutex::new(&mut *ui);
             let workers_wait = || told.as_ref().and_then(|file| host.read_text(file).ok()).is_some_and(|mode| Leave::of_mode(&mode) == Leave::Asks);
-            let approver = EngineApprover { asks_about_reads: provider == ProviderId::Codex, workers_wait: &workers_wait, ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, persons_mode: &persons_mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, plans, plan: watch.as_ref(), saved_rule: Default::default(), said_no: Default::default(), skipped: Default::default(), skips_made: Default::default(), skips: &self.skips, shell, repeats: Default::default(), gets_nowhere: Default::default(), open: Default::default() };
+            let approver = EngineApprover { asks_about_reads: provider == ProviderId::Codex, workers_wait: &workers_wait, ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, persons_mode: &persons_mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, auto_guard: self.auto_guard, rules: &*self.remembered_rules, places, plans, plan: watch.as_ref(), saved_rule: Default::default(), said_no: Default::default(), skipped: Default::default(), skips_made: Default::default(), skips: &self.skips, shell, repeats: Default::default(), gets_nowhere: Default::default(), open: Default::default() };
             let (hooks, so_far) = (&self.hooks, &self.so_far);
             let (guards, now, dir, model) = (&self.guards, &self.now, &self.dir, chosen.spec.id);
             let prepare = move |text: &str| {

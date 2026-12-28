@@ -68,7 +68,7 @@ pub(super) fn refuses(simple: &Simple, tags: &[String]) -> Option<Refusal> {
             let named = !operands.is_empty() && operands.iter().all(|path| !path.starts_with(['.', '/', '~', '*', '$']));
             if named { None } else { no("deletes files that git ignores, such as .env", "Leave out -x, or delete the build folder by its name.") }
         }
-        "stash" if matches!(operands.first(), Some(&("clear" | "drop"))) => no("deletes stashed work", "Leave the stash as it is."),
+        "stash" if operands.first() == Some(&"clear") => no("deletes all stashed work", "Leave the stash as it is."),
         "reflog" if matches!(operands.first(), Some(&("expire" | "delete"))) => no("deletes what brings lost commits back", "Leave it as it is."),
         "gc" if args.iter().any(|arg| arg.starts_with("--prune=") && arg != "--prune=never") || (rest.has(&["--prune"]) && !operands.is_empty()) => no("deletes commits that are on no branch", "Run git gc without --prune."),
         "prune" if !rest.letter('n') => no("deletes commits that are on no branch", "Leave them; git gc drops old ones by itself."),
@@ -81,10 +81,23 @@ pub(super) fn refuses(simple: &Simple, tags: &[String]) -> Option<Refusal> {
     }
 }
 
+fn is_default_branch(name: &str) -> bool {
+    let target = name.rsplit(':').next().unwrap_or(name);
+    let target = target.strip_prefix("refs/heads/").unwrap_or(target);
+    matches!(target, "main" | "master")
+}
+
 fn pushes(simple: &Simple, rest: &Simple, tags: &[String]) -> Option<Refusal> {
     let operands = rest.operands();
     let refs = operands.get(1..).unwrap_or_default();
-    let forced = rest.letter('f') || rest.args.iter().any(|arg| arg == "--force" || arg.starts_with("--force-with-lease") || arg == "--mirror") || operands.iter().any(|arg| arg.starts_with('+'));
+    let lease_on_default = rest.args.iter().any(|arg| {
+        arg.strip_prefix("--force-with-lease=").is_some_and(|spec| is_default_branch(spec.split(':').next().unwrap_or(spec)))
+            || (arg == "--force-with-lease" && refs.iter().any(|r| is_default_branch(r)))
+    });
+    let forced = rest.letter('f')
+        || rest.args.iter().any(|arg| arg == "--force" || arg == "--mirror")
+        || lease_on_default
+        || operands.iter().any(|arg| arg.starts_with('+'));
     if forced {
         return no("overwrites commits on the server", "Push to a new branch instead.");
     }

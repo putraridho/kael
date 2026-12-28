@@ -216,6 +216,7 @@ impl Engine {
             show_thinking: self.show_thinking,
             hooks: self.hooks.clone(),
             allowed_tools: self.allowed_tools.clone(),
+            auto_guard: self.auto_guard,
             quality: self.quality.beside(),
             trial: self.trial.clone(),
             trial_coin: self.trial_coin.clone(),

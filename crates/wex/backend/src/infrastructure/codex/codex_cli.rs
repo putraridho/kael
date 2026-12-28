@@ -94,8 +94,9 @@ pub struct CodexBackend {
     /// [`CodexBackend::workspace_write_config`].
     network: bool,
     /// Let commands in the `workspace-write` sandbox write the repository's git folder, so
-    /// `git add` and `git commit` work (`CODEX_GIT_WRITE`). Off by default: it also opens
-    /// `.git/hooks` and `.git/config`; see [`CodexBackend::workspace_write_config`].
+    /// `git add` and `git commit` work (`CODEX_GIT_WRITE`). On unless set to a value other than on;
+    /// it also opens `.git/hooks` and `.git/config`, which `auto_guard` checks in `auto` mode. See
+    /// [`CodexBackend::workspace_write_config`].
     git_write: bool,
     /// Interior mutability because [`Backend::parse_line`] takes `&self`. It is reset by
     /// every [`Backend::stdin_payload`], so use one backend per turn: two turns streaming
@@ -138,7 +139,7 @@ impl CodexBackend {
             kael_shared::infrastructure::env_file::lookup("CODEX_SANDBOX").unwrap_or_else(|| DEFAULT_SANDBOX.into()),
         )
         .with_network(kael_shared::infrastructure::env_file::lookup("CODEX_NETWORK").is_none_or(|v| is_on(&v)))
-        .with_git_write(kael_shared::infrastructure::env_file::lookup("CODEX_GIT_WRITE").is_some_and(|v| is_on(&v)))
+        .with_git_write(kael_shared::infrastructure::env_file::lookup("CODEX_GIT_WRITE").is_none_or(|v| is_on(&v)))
         .with_persistent(kael_shared::infrastructure::env_file::lookup("CODEX_PERSISTENT").is_some_and(|v| is_on(&v)))
         .with_sessions_dir(super::codex_plan::codex_home().map(|h| h.join("sessions")));
         Self { watch_settings: true, ..codex }

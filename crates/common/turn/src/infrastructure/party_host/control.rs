@@ -496,32 +496,31 @@ impl PartyControl for PartyTaskControl {
             }
             let already_working = self.is_task_working(&task_key, None);
             let slot = if already_working { None } else { Some(StartReservation::acquire(&self.host, &self.caller_key)?) };
-            let task = self.host.open_task(&task_key, None).await.map_err(str::to_string)?;
-            if task.questions.open_count() > 0 {
-                return Err(format!("task `{task_key}` is waiting for the user to answer a prompt; only the user can answer it first"));
-            }
-            if mode_rank(task.mode()) > mode_rank(caller_mode) {
-                return Err(format!(
-                    "cannot send to task `{task_key}`: it runs in {} mode, which is higher than this chat's {} mode (only the user can steer it)",
-                    task.mode().name(),
-                    caller_mode.name()
-                ));
-            }
-            let was_resolved = lock(&task.meta).group == "resolved";
-            if was_resolved {
+            let n = {
+                let _gate = self.host.gate(&task_key).await;
+                let task = self.host.open_task_locked(&task_key, None).await.map_err(str::to_string)?;
+                if task.questions.open_count() > 0 {
+                    self.host.evict_if_idle(&task_key);
+                    return Err(format!("task `{task_key}` is waiting for the user to answer a prompt; only the user can answer it first"));
+                }
+                if mode_rank(task.mode()) > mode_rank(caller_mode) {
+                    self.host.evict_if_idle(&task_key);
+                    return Err(format!(
+                        "cannot send to task `{task_key}`: it runs in {} mode, which is higher than this chat's {} mode (only the user can steer it)",
+                        task.mode().name(),
+                        caller_mode.name()
+                    ));
+                }
+                let Some(n) = task.send(text) else {
+                    self.host.evict_if_idle(&task_key);
+                    return Err(format!("task `{task_key}` is no longer running"));
+                };
                 self.host.update_meta(&task, |meta| {
                     if meta.group == "resolved" {
                         meta.group = "important".into();
                     }
                 });
-            }
-            let Some(n) = task.send(text) else {
-                if was_resolved {
-                    self.host.update_meta(&task, |meta| {
-                        meta.group = "resolved".into();
-                    });
-                }
-                return Err(format!("task `{task_key}` is no longer running"));
+                n
             };
             drop(slot);
             Ok(format!("queued message onto party chat [{task_key}] (event #{n})."))

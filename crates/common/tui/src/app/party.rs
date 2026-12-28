@@ -1495,8 +1495,14 @@ where
                                     Some(party_chat::SidebarHit::Task { key, suggested }) => {
                                         drawer.selection = None;
                                         if suggested {
-                                            if drawer.board_tab == BoardTab::Scheduled {
+                                            if !matches!(drawer.board_tab, BoardTab::Active | BoardTab::Suggested) {
                                                 drawer.set_board_tab(BoardTab::Active);
+                                            }
+                                            if !drawer.board_filter.is_empty()
+                                                && !drawer.visible_tasks().iter().any(|t| t.task == key)
+                                            {
+                                                drawer.board_filter.clear();
+                                                drawer.filtering = false;
                                             }
                                             if let Some(pos) = drawer.visible_tasks().iter().position(|t| t.task == key) {
                                                 drawer.selected = pos;

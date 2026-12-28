@@ -51,13 +51,12 @@ impl Inner {
             }
             Event::Edit { path, removed, added } => {
                 self.discard_preview();
-                if removed.is_empty() && added.is_empty() {
-                    return;
-                }
                 let fold_edit = !self.show_tools || self.run.iter().any(|h| !h.resolved && h.folded == Some(uifmt::ToolKind::Edit));
                 if fold_edit {
-                    let preview = uifmt::edit_preview_at(removed, added, None, style, width);
-                    self.record_tool_log(preview);
+                    if !removed.is_empty() || !added.is_empty() {
+                        let preview = uifmt::edit_preview_at(removed, added, None, style, width);
+                        self.record_tool_log(preview);
+                    }
                     self.group.edit(path, removed.len(), added.len());
                     self.show_run();
                 } else {

@@ -317,3 +317,40 @@ async fn a_call_that_ran_before_its_provider_failed_says_so_on_the_list() {
     assert!(report.skipped[0].what.starts_with("ran once already"), "{}", report.skipped[0].what);
 }
 
+#[tokio::test]
+async fn auto_guard_off_allows_guarded_calls_and_sandbox_retries() {
+    for (name, script) in [("push", PUSHES), ("key", READS_A_KEY), ("hook", WRITES_A_HOOK)] {
+        let (engine, dir) = engine_in(&format!("guard-off-{name}"), Mode::Auto, script);
+        let mut engine = engine.with_auto_guard(false);
+        let report = ask_turn(&mut engine, &mut Asked::default()).await;
+        assert_eq!((report.text.as_str(), report.skipped.len()), ("ALLOW", 0), "{name}: {}", report.text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let retry = r#"read p; echo "RETRY:Bash:git commit -m ok"; read a; echo "FIN:$a""#;
+    let (engine, dir) = engine_in("guard-off-retry", Mode::Auto, retry);
+    let mut engine = engine.with_auto_guard(false);
+    let report = ask_turn(&mut engine, &mut Asked::default()).await;
+    assert_eq!((report.text.as_str(), report.skipped.len()), ("ALLOW", 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn saved_permissions_allow_cannot_undo_in_auto_mode_only() {
+    let (mut engine, dir) = engine_in("saved-cannot-undo", Mode::Auto, PUSHES);
+    let local = dir.join(".claude/settings.local.json");
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, r#"{"permissions":{"allow":["Bash(git push:*)"]}}"#).unwrap();
+    let report = ask_turn(&mut engine, &mut Asked::default()).await;
+    assert_eq!((report.text.as_str(), report.skipped.len()), ("ALLOW", 0), "{}", report.text);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let (mut engine, dir) = engine_in("saved-secret-blocked", Mode::Auto, READS_A_KEY);
+    let local = dir.join(".claude/settings.local.json");
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, r#"{"permissions":{"allow":["Bash(cat:*)"]}}"#).unwrap();
+    let report = ask_turn(&mut engine, &mut Asked::default()).await;
+    assert_eq!(report.skipped.len(), 1, "saved rules never bypass secret guard: {}", report.text);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+

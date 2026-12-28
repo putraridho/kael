@@ -4,6 +4,11 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Added `KAEL_AUTO_GUARD=off` to disable auto mode's guardrail, and loosened default auto-mode restrictions.**
+  - Setting `KAEL_AUTO_GUARD=off` (in `~/.kael.env` or the environment) disables `auto_guard` checks in `auto` mode (including workers) and allows Codex sandbox retries directly without skipping.
+  - `CODEX_GIT_WRITE` now defaults to `on` (set `CODEX_GIT_WRITE=off` to opt out) so `git add` and `git commit` work out-of-the-box on Codex instead of failing in the read-only `.git` sandbox.
+  - Saved `/permissions` allow rules now cover irreversible (`CannotUndo`) commands in `auto` mode alongside `CODE_ALLOWED_TOOLS`, and `git push --force-with-lease` on feature branches (non-`main`/`master`) plus `git stash drop` are allowed by default.
+
 - **`kael party` now separates active and resolved tasks with manual delete and 14-day auto-pruning.** Resolving a task moves it off the `Active` inbox tab (and out of the chat left rail unless open) onto a dedicated `Resolved` tab, idle resolved tasks are evicted from daemon memory once no terminals remain attached, `x x` (on the board) or `/delete [n]` permanently deletes resolved tasks, and resolved tasks older than 14 days (`KAEL_PARTY_RESOLVED_DAYS`, `0` to disable) are automatically pruned.
 
 - **`/thinking` now defaults to `on`.** Model reasoning is shown by default unless turned off with `/thinking off`.

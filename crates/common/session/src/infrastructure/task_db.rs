@@ -167,6 +167,38 @@ pub fn delete(state_dir: &Path, key: &str) -> std::io::Result<bool> {
     Ok(deleted > 0)
 }
 
+/// Keys of resolved tasks whose `updated_ms` is strictly older than `older_than_ms`.
+pub fn stale_resolved_keys(state_dir: &Path, older_than_ms: u64) -> std::io::Result<Vec<String>> {
+    let conn = session_db::open(state_dir)?;
+    let mut stmt = conn
+        .prepare("SELECT key FROM tasks WHERE grp = 'resolved' AND updated_ms < ?1 ORDER BY key ASC")
+        .map_err(std::io::Error::other)?;
+    let rows = stmt
+        .query_map(params![to_i64(older_than_ms)], |r| r.get::<_, String>(0))
+        .map_err(std::io::Error::other)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(std::io::Error::other)?;
+    Ok(rows)
+}
+
+/// Deletes `key` (and its `task_modes` row) inside an `Immediate` transaction only if it is
+/// still resolved and older than `older_than_ms`. Returns `true` if deleted.
+pub fn delete_if_resolved_before(state_dir: &Path, key: &str, older_than_ms: u64) -> std::io::Result<bool> {
+    let mut conn = session_db::open(state_dir)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(std::io::Error::other)?;
+    let removed = tx
+        .execute(
+            "DELETE FROM tasks WHERE key = ?1 AND grp = 'resolved' AND updated_ms < ?2",
+            params![key, to_i64(older_than_ms)],
+        )
+        .map_err(std::io::Error::other)?;
+    if removed > 0 {
+        tx.execute("DELETE FROM task_modes WHERE key = ?1", params![key]).map_err(std::io::Error::other)?;
+    }
+    tx.commit().map_err(std::io::Error::other)?;
+    Ok(removed > 0)
+}
+
 /// Deletes resolved rows older than `older_than_ms` (excluding `keep_keys`) from `tasks`
 /// and `task_modes` inside an `Immediate` transaction, returning the deleted keys.
 pub fn prune_resolved(state_dir: &Path, older_than_ms: u64, keep_keys: &[&str]) -> std::io::Result<Vec<String>> {
