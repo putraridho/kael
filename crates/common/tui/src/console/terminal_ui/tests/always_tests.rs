@@ -1,9 +1,15 @@
 use super::*;
 
-/// A request for the recorded `touch /tmp/spike/outside.txt`, which Claude Code asked about
-/// because the path is outside the allowed folders.
+/// A folder under the OS temp dir that Claude Code would ask about because it is outside the
+/// project (on Unix `/tmp/spike`, on Windows `<temp>\spike`).
+fn spike_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("spike")
+}
+
+/// A request for a `touch` in [`spike_dir`], which Claude Code asked about because the path is
+/// outside the allowed folders.
 fn blocked_touch(command: &str) -> PermissionRequest {
-    PermissionRequest { blocked_path: Some("/tmp/spike/outside.txt".into()), ..request("Bash", command) }
+    PermissionRequest { blocked_path: Some(spike_dir().join("outside.txt").to_string_lossy().into_owned()), ..request("Bash", command) }
 }
 
 fn console_in(project: &std::path::Path, key: AnswerKey) -> (Console, Buf) {
@@ -15,15 +21,17 @@ fn console_in(project: &std::path::Path, key: AnswerKey) -> (Console, Buf) {
 #[test]
 fn always_for_a_path_blocked_call_saves_the_folder_and_says_exactly_what_was_saved() {
     let dir = tmp_project("blocked");
+    let spike = spike_dir();
+    let outside = spike.join("outside.txt");
     let (mut c, err) = console_in(&dir, AnswerKey::Always);
-    let d = ask(&mut c, &blocked_touch("touch /tmp/spike/outside.txt"));
+    let d = ask(&mut c, &blocked_touch(&format!("touch {}", outside.display())));
     assert_eq!(d, Some(Decision::AllowAlways));
     let e = err.text();
     assert!(e.contains("[a] Always for Bash(touch:*)"), "{e}");
-    assert!(e.contains("[a] also lets Claude Code use everything in the folder /tmp/spike"), "{e}");
-    assert!(e.trim_end().ends_with("✓ allowed, and always in this project: Bash(touch:*) and folder /tmp/spike"), "{e}");
+    assert!(e.contains(&format!("[a] also lets Claude Code use everything in the folder {}", spike.display())), "{e}");
+    assert!(e.trim_end().ends_with(&format!("✓ allowed, and always in this project: Bash(touch:*) and folder {}", spike.display())), "{e}");
     let saved = kael_approval::infrastructure::claude_settings_file::load(&kael_approval::domain::settings_document::local_settings_path(&dir)).unwrap();
-    assert_eq!(saved.list(kael_approval::domain::settings_document::List::Directories), ["/tmp/spike"]);
+    assert_eq!(saved.list(kael_approval::domain::settings_document::List::Directories), [spike.to_string_lossy().as_ref()]);
     assert_eq!(saved.list(kael_approval::domain::settings_document::List::Allow), ["Bash(touch:*)"], "rule and folder in one write");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -31,15 +39,17 @@ fn always_for_a_path_blocked_call_saves_the_folder_and_says_exactly_what_was_sav
 #[test]
 fn the_folder_alone_is_offered_when_the_command_has_no_safe_rule() {
     let dir = tmp_project("blocked-alone");
+    let spike = spike_dir();
+    let outside = spike.join("outside.txt");
     let (c, err) = console_in(&dir, AnswerKey::Always);
     let (keys, offered) = presses(AnswerKey::Always);
     let mut c = c.with_key_reader(keys);
-    let d = ask(&mut c, &blocked_touch("bash -c 'touch /tmp/spike/outside.txt'"));
+    let d = ask(&mut c, &blocked_touch(&format!("bash -c 'touch {}'", outside.display())));
     assert_eq!(*offered.lock().unwrap(), vec![true]);
     assert_eq!(d, Some(Decision::AllowAlways));
-    assert!(err.text().trim_end().ends_with("✓ allowed, and always in this project: folder /tmp/spike"), "{}", err.text());
+    assert!(err.text().trim_end().ends_with(&format!("✓ allowed, and always in this project: folder {}", spike.display())), "{}", err.text());
     let saved = kael_approval::infrastructure::claude_settings_file::load(&kael_approval::domain::settings_document::local_settings_path(&dir)).unwrap();
-    assert_eq!(saved.list(kael_approval::domain::settings_document::List::Directories), ["/tmp/spike"]);
+    assert_eq!(saved.list(kael_approval::domain::settings_document::List::Directories), [spike.to_string_lossy().as_ref()]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
