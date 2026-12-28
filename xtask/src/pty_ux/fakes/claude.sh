@@ -49,7 +49,7 @@ if [ $host = 1 ]; then
   # One JSON line: its "\n" escapes stand for the line breaks of the prompt.
   IFS= read -r prompt
   # What Kael adds after the person's words in auto mode is not theirs.
-  last=$(printf '%s' "$prompt" | sed 's/\\n\\n(kael: auto mode.*//; s/.*\\n//')
+  last=$(printf '%s' "$prompt" | sed 's/\\n\\n(kael: .*//; s/.*\\n//')
 else
   prompt=$(cat)
   last=$(printf '%s' "$prompt" | sed '/^(kael: /d; /^$/d' | tail -n 1)

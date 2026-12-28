@@ -61,6 +61,15 @@ impl Delegator {
         let mut counted = 0;
         for attempt in 1.. {
             counted += 1;
+            if attempt > 1 {
+                let screen = self.policy.screen(&repo, &outgoing, &req.brief);
+                if screen.permitted.is_empty() {
+                    return Finished::done(DelegateResult::failed(format!("not tried again: {}", screen.refusal), retries));
+                }
+                for p in kael_shared::ALL_PROVIDERS.into_iter().filter(|p| !screen.permitted.contains(p)) {
+                    excluded.extend(kael_catalog::domain::model_table::every_model_of(p));
+                }
+            }
             match self.attempt(&req, &signals, &jev, &excluded, Try { attempt, part: &part, skips }).await {
                 Ok(finished) => {
                     if let Some(p) = finished.answered_by() {
