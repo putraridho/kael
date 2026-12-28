@@ -372,8 +372,8 @@ fn party_realistic_turn_streaming_esc_stop_and_failed_status(w: &World) -> R {
 }
 
 fn party_auto_mode_skip_and_slash_menu_probe(w: &World) -> R {
-    std::fs::create_dir_all(path_in(&w.home, ".local/state/kael"))?;
-    std::fs::write(path_in(&w.home, ".local/state/kael/auto-guard"), "on")?;
+    std::fs::create_dir_all(path_in(&w.state, "kael"))?;
+    std::fs::write(path_in(&w.state, "kael/auto-guard"), "on")?;
     let mut p = start_party(w, "auto", "party-auto-slash", 125, 34)?;
     wait_board_connected(&mut p)?;
     open_everything(&mut p)?;

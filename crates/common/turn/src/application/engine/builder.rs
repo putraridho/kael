@@ -166,6 +166,13 @@ impl Engine {
         self.guards.set_fundings(self.runtime.fundings.clone());
         self.persist = persist;
         self.settings = settings.map(Path::to_path_buf);
+        if let Some(val) = settings.and_then(|dir| self.host.read_text(&dir.join("auto-guard")).ok()) {
+            match val.trim() {
+                "on" => self.auto_guard = true,
+                "off" => self.auto_guard = false,
+                _ => {}
+            }
+        }
         self.cache_book = crate::application::cache_store::load(
             &*self.host,
             settings,

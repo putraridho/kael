@@ -460,8 +460,8 @@ fn esc_close() -> Regex {
 }
 
 fn a_skipped_call_is_picked_from_the_list_and_queues_behind_a_turn(w: &World) -> R {
-    std::fs::create_dir_all(path_in(&w.home, ".local/state/kael"))?;
-    std::fs::write(path_in(&w.home, ".local/state/kael/auto-guard"), "on")?;
+    std::fs::create_dir_all(path_in(&w.state, "kael"))?;
+    std::fs::write(path_in(&w.state, "kael/auto-guard"), "on")?;
     let mut p = full_screen(w, "skipped-picker", 120, 34)?;
     p.expect("ask anything", 15, "the input")?;
     p.send("/mode auto\r")?;
@@ -495,8 +495,8 @@ fn a_skipped_call_is_picked_from_the_list_and_queues_behind_a_turn(w: &World) ->
 }
 
 fn a_long_skipped_call_is_shown_whole_during_a_turn_and_runs_after_it_without_a_card(w: &World) -> R {
-    std::fs::create_dir_all(path_in(&w.home, ".local/state/kael"))?;
-    std::fs::write(path_in(&w.home, ".local/state/kael/auto-guard"), "on")?;
+    std::fs::create_dir_all(path_in(&w.state, "kael"))?;
+    std::fs::write(path_in(&w.state, "kael/auto-guard"), "on")?;
     let mut p = full_screen(w, "skipped-long", 120, 40)?;
     p.expect("ask anything", 15, "the input")?;
     p.send("/mode auto\r")?;

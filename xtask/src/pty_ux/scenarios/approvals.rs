@@ -472,8 +472,8 @@ fn a_long_command_scrolls_inside_its_card_and_a_withdrawal_takes_the_card_away(w
 /// person has it done with `/skipped 1`.
 fn an_auto_turn_skips_a_refused_command_and_skipped_runs_it(w: &World) -> R {
     let pushed = path_in(&w.pids, "pushed.txt");
-    std::fs::create_dir_all(path_in(&w.home, ".local/state/kael"))?;
-    std::fs::write(path_in(&w.home, ".local/state/kael/auto-guard"), "on")?;
+    std::fs::create_dir_all(path_in(&w.state, "kael"))?;
+    std::fs::write(path_in(&w.state, "kael/auto-guard"), "on")?;
     let mut p = Pty::new(w, &["--mode", "auto", &w.repo], "auto-skips")?;
     prompt_ready(&mut p, 15)?;
     p.send("push --force it quick\r")?;
@@ -510,8 +510,8 @@ fn an_auto_turn_skips_a_refused_command_and_skipped_runs_it(w: &World) -> R {
 }
 
 fn auto_mode_picked_at_a_card_settles_it(w: &World) -> R {
-    std::fs::create_dir_all(path_in(&w.home, ".local/state/kael"))?;
-    std::fs::write(path_in(&w.home, ".local/state/kael/auto-guard"), "on")?;
+    std::fs::create_dir_all(path_in(&w.state, "kael"))?;
+    std::fs::write(path_in(&w.state, "kael/auto-guard"), "on")?;
     let mut p = Pty::new(w, &["--mode", "ask", &w.repo], "card-to-auto")?;
     prompt_ready(&mut p, 15)?;
     p.send("push --force it quick\r")?;
@@ -527,8 +527,8 @@ fn auto_mode_picked_at_a_card_settles_it(w: &World) -> R {
 }
 
 fn a_one_shot_auto_run_lists_what_it_skipped(w: &World) -> R {
-    std::fs::create_dir_all(path_in(&w.home, ".local/state/kael"))?;
-    std::fs::write(path_in(&w.home, ".local/state/kael/auto-guard"), "on")?;
+    std::fs::create_dir_all(path_in(&w.state, "kael"))?;
+    std::fs::write(path_in(&w.state, "kael/auto-guard"), "on")?;
     let r = run_cli_with(w, &["--mode", "auto", "-p", "push --force it quick", &w.repo], None, None, 30)?;
     if r.code != 0 || r.stdout.trim() != "FAKE LEFT IT OUT" {
         fail!("-p should print only the answer: {} {:?} {:?}", r.code, r.stdout, r.stderr);
