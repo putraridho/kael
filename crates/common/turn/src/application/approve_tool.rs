@@ -276,7 +276,7 @@ impl EngineApprover<'_> {
                 self.hint(permission_request::allowed_by_setting(&req.summary));
                 return Decision::Allow;
             }
-            if self.rules.remembered(&req.tool, &req.input, blocked, places).is_some() {
+            if self.rules.allows_by_rule(&req.tool, command, places) {
                 self.hint(permission_request::remembered_allowed(&req.summary));
                 return Decision::Allow;
             }

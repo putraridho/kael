@@ -337,17 +337,13 @@ async fn auto_guard_off_allows_guarded_calls_and_sandbox_retries() {
 #[tokio::test]
 async fn saved_permissions_allow_cannot_undo_in_auto_mode_only() {
     let (mut engine, dir) = engine_in("saved-cannot-undo", Mode::Auto, PUSHES);
-    let local = dir.join(".claude/settings.local.json");
-    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
-    std::fs::write(&local, r#"{"permissions":{"allow":["Bash(git push:*)"]}}"#).unwrap();
+    kael_approval::infrastructure::claude_settings_file::add_allow_rule(&dir, "Bash(git push:*)").unwrap();
     let report = ask_turn(&mut engine, &mut Asked::default()).await;
     assert_eq!((report.text.as_str(), report.skipped.len()), ("ALLOW", 0), "{}", report.text);
     let _ = std::fs::remove_dir_all(&dir);
 
     let (mut engine, dir) = engine_in("saved-secret-blocked", Mode::Auto, READS_A_KEY);
-    let local = dir.join(".claude/settings.local.json");
-    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
-    std::fs::write(&local, r#"{"permissions":{"allow":["Bash(cat:*)"]}}"#).unwrap();
+    kael_approval::infrastructure::claude_settings_file::add_allow_rule(&dir, "Bash(cat:*)").unwrap();
     let report = ask_turn(&mut engine, &mut Asked::default()).await;
     assert_eq!(report.skipped.len(), 1, "saved rules never bypass secret guard: {}", report.text);
     let _ = std::fs::remove_dir_all(&dir);

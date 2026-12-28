@@ -1444,4 +1444,14 @@ mod tests {
         let mode = |read_only, leave| policy.request(Path::new("/w"), "m", "p".into(), read_only, leave).mode;
         assert_eq!([mode(false, Leave::Asks), mode(false, Leave::Usual), mode(false, Leave::All), mode(true, Leave::All)], [Mode::Edit, Mode::Edit, Mode::Auto, Mode::Plan]);
     }
+
+    #[test]
+    fn auto_guard_off_disables_guard_checks_on_workers_while_keeping_worktree_boundary() {
+        let (w, skipped) = auto_worker(&[]);
+        let w = WorkerApprover { auto_guard: false, ..w };
+        assert_eq!(w.decision(&bash("npm publish")), Decision::Allow);
+        assert_eq!(w.decision(&bash("cat ~/.ssh/id_rsa")), Decision::Allow);
+        assert!(skipped.lock().unwrap().is_empty());
+        assert!(matches!(w.decision(&bash("git commit -m x")), Decision::Deny { .. }));
+    }
 }

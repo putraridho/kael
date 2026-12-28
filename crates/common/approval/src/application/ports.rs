@@ -15,6 +15,11 @@ pub trait RememberedRules: Send + Sync {
     /// The rules that already allow this call, when every one of them was saved before
     /// (project or user settings); `None` when the person has to be asked.
     fn remembered(&self, tool: &str, input: &ToolInput, blocked_path: Option<&str>, places: &Places) -> Option<Vec<String>>;
+    /// Whether any trusted saved allow rule matches `tool` / `command` (checked by `auto` mode for
+    /// `CannotUndo` calls alongside `CODE_ALLOWED_TOOLS`).
+    fn allows_by_rule(&self, _tool: &str, _command: Option<&str>, _places: &Places) -> bool {
+        false
+    }
     /// Save what `always` says into the project's local settings, rule and folder in one
     /// write. False when everything was already there.
     fn save_always(&self, project: &Path, always: &Always) -> Result<bool, SettingsError>;

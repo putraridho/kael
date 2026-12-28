@@ -690,6 +690,15 @@ impl crate::application::ports::RememberedRules for ClaudeSettingsFiles {
         remembered(&*self.host, tool, input, blocked_path, places)
     }
 
+    fn allows_by_rule(&self, tool: &str, command: Option<&str>, places: &Places) -> bool {
+        let theirs = are_the_persons(&*self.host, &places.project);
+        let mut allowed = contents::rules_in_use(&*self.host, &real(&places.project), theirs);
+        if let Some(home) = &places.home {
+            allowed.extend(load(&user_settings_path(home)).map(|s| s.list(List::Allow)).unwrap_or_default());
+        }
+        crate::domain::permission_rule::allowed_by(&allowed, tool, command)
+    }
+
     fn save_always(&self, project: &Path, always: &Always) -> Result<bool, SettingsError> {
         save_always(project, always)
     }
