@@ -2515,31 +2515,47 @@ impl PartyHost {
                 if text.trim().is_empty() {
                     return send(write, &PartyLine::Refused { id, why: "the message is empty".into() }).await.is_ok();
                 }
-                if active.as_ref().is_some_and(|(task, _)| task.is_closed()) {
-                    *active = None;
-                    return send(write, &PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }).await.is_ok();
-                }
-                if let Some(word) = skipped_command(&text) {
-                    let said = active.as_ref().map_or_else(|| Err("no task open".to_string()), |(task, _)| task.skipped(word));
-                    let answer = said.map_or_else(|why| PartyLine::Refused { id: id.clone(), why }, |n| PartyLine::Ack { id: id.clone(), n });
-                    return send(write, &answer).await.is_ok();
-                }
-                if let Some((task, _)) = active.as_ref() {
-                    let Some(n) = task.send(text) else {
-                        let why = if task.is_closed() {
+                if let Some(task) = active.as_ref().map(|(task, _)| task.clone()) {
+                    let answer = {
+                        let _gate = self.gate(&task.key).await;
+                        if task.is_closed() {
                             *active = None;
-                            TASK_NOT_FOUND
+                            PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }
+                        } else if let Some(word) = skipped_command(&text) {
+                            let queues_turn = !word.is_empty() && word != "clear";
+                            match task.skipped(word) {
+                                Ok(n) => {
+                                    if queues_turn {
+                                        self.update_meta(&task, |meta| {
+                                            if meta.group == "resolved" {
+                                                meta.group = "important".into();
+                                            }
+                                        });
+                                    }
+                                    PartyLine::Ack { id, n }
+                                }
+                                Err(why) => PartyLine::Refused { id, why },
+                            }
+                        } else if let Some(n) = task.send(text) {
+                            self.update_meta(&task, |meta| {
+                                if meta.group == "resolved" {
+                                    meta.group = "important".into();
+                                }
+                            });
+                            PartyLine::Ack { id, n }
                         } else {
-                            "task is no longer running"
-                        };
-                        return send(write, &PartyLine::Refused { id, why: why.into() }).await.is_ok();
-                    };
-                    self.update_meta(task, |meta| {
-                        if meta.group == "resolved" {
-                            meta.group = "important".into();
+                            let why = if task.is_closed() {
+                                *active = None;
+                                TASK_NOT_FOUND
+                            } else {
+                                "task is no longer running"
+                            };
+                            PartyLine::Refused { id, why: why.into() }
                         }
-                    });
-                    send(write, &PartyLine::Ack { id, n }).await.is_ok()
+                    };
+                    send(write, &answer).await.is_ok()
+                } else if skipped_command(&text).is_some() {
+                    send(write, &PartyLine::Refused { id, why: "no task open".into() }).await.is_ok()
                 } else {
                     let task = self.create_task(default_dir.to_path_buf(), mode, &text).await;
                     let Some(n) = task.send(text) else {
@@ -2826,21 +2842,36 @@ impl PartyHost {
             return send(write, &PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }).await.is_ok();
         };
         if let Some(task) = closed_task {
-            let deleted_ok = {
+            enum DeleteOutcome {
+                Deleted,
+                NotResolved,
+                DbError,
+            }
+            let outcome = {
                 let _serial = lock(&task.status_lock);
-                let ok = self
+                if lock(&task.meta).group != "resolved" {
+                    DeleteOutcome::NotResolved
+                } else if self
                     .inner
                     .state_dir
                     .as_deref()
-                    .is_none_or(|state_dir| task_db::delete(state_dir, key).is_ok());
-                if ok {
+                    .is_none_or(|state_dir| task_db::delete(state_dir, key).is_ok())
+                {
                     task.close();
                     lock(&self.inner.tasks).remove(key);
+                    DeleteOutcome::Deleted
+                } else {
+                    DeleteOutcome::DbError
                 }
-                ok
             };
-            if !deleted_ok {
-                return send(write, &PartyLine::Refused { id, why: "could not read the board".into() }).await.is_ok();
+            match outcome {
+                DeleteOutcome::NotResolved => {
+                    return send(write, &PartyLine::Refused { id, why: "resolve the task first before deleting it".into() }).await.is_ok();
+                }
+                DeleteOutcome::DbError => {
+                    return send(write, &PartyLine::Refused { id, why: "could not read the board".into() }).await.is_ok();
+                }
+                DeleteOutcome::Deleted => {}
             }
             self.stop_workers(key);
             task.stop();
