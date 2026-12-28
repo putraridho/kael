@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+## 1.72.0
+
+Cross-chat `kael party` orchestration, `/plugins` across all four AIs, non-blocking `auto` mode, and `/resume` for your other AI CLIs' chats.
+
 - **Fixed explicit `/rename` in `kael party` occasionally being overwritten by background auto-naming**, and made long-line secret masking in `/mcp` linear-time so it stays fast on very long commands.
 
 - **Added `/guard [on|off]` (default `off`, persisted across sessions) and loosened `auto_guard` to high-risk-only rules.**
