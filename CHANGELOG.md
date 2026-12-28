@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Included Kael orchestration workers in `kael party`'s Sub-agents inspector (`/agents`, `Alt-A`) and made sidebar worker rows clickable to inspect them.** Workers now appear alongside native CLI sub-agents (labeled `worker · <model> · id <id>` with live activity and grilling/merged/failed status badges) and advertise `Alt-A agents` in the chat footer even when no native sub-agents ran.
+
 - **Folding, a "needs you" count and a clearer `[shift+tab]`.** On the full screen, long thinking, edit previews and tool output sit under a `▾` header: click it or press `Alt-E` (the newest) to fold it to one `▸` row with its line count, and again to open it. A count of what waits for you (questions, workers, `/skipped`) shows beside the mode, and `Ctrl-.` jumps to it. The mode key reads `[shift+tab]`, a mistyped option such as `--mod` suggests `--mode`, and the side panel lists recent steps.
 
 ## 1.72.0

@@ -471,6 +471,16 @@ fn worker_badge(task: &BoardTask) -> Option<String> {
 }
 
 pub(super) fn render_workers_block(workers: &[BoardWorker], grill: Option<&str>, width: usize, room: usize, lk: &Look) -> Vec<String> {
+    render_workers_block_with_ids(workers, grill, width, room, lk).into_iter().map(|(line, _)| line).collect()
+}
+
+pub(super) fn render_workers_block_with_ids(
+    workers: &[BoardWorker],
+    grill: Option<&str>,
+    width: usize,
+    room: usize,
+    lk: &Look,
+) -> Vec<(String, Option<String>)> {
     if (workers.is_empty() && grill.is_none()) || room < 2 {
         return Vec::new();
     }
@@ -484,7 +494,7 @@ pub(super) fn render_workers_block(workers: &[BoardWorker], grill: Option<&str>,
     if let Some(g) = grill.filter(|g| !g.is_empty()) {
         tag_parts.push(clean(g).replace('\n', " "));
     }
-    let mut out = vec![look::section("Workers", &tag_parts.join(" · "), width, lk)];
+    let mut out = vec![(look::section("Workers", &tag_parts.join(" · "), width, lk), None)];
     let now_ms = super::party::now_ms();
     let avail = room.saturating_sub(1);
     let mut shown = 0usize;
@@ -512,18 +522,18 @@ pub(super) fn render_workers_block(workers: &[BoardWorker], grill: Option<&str>,
         let title_w = width.saturating_sub(3 + display_width(&right));
         let title = truncate_to_width(&clean(&w.title).replace('\n', " "), title_w);
         let left = format!("{} {}", lk.paint(role, glyph), if matches!(w.state.as_str(), "running" | "grilling") { lk.ink(&title) } else { lk.secondary(&title) });
-        out.push(spread(&left, &right, width));
+        out.push((spread(&left, &right, width), Some(w.id.clone())));
         if matches!(w.state.as_str(), "running" | "grilling") && out.len() <= avail {
             if let Some(act) = w.activity.as_deref().filter(|a| !a.trim().is_empty()) {
                 let line = format!("  └ {}", clean(act).replace('\n', " "));
-                out.push(lk.faint(&truncate_to_width(&line, width)));
+                out.push((lk.faint(&truncate_to_width(&line, width)), Some(w.id.clone())));
             }
         }
     }
     if shown < workers.len() && out.len() >= 2 {
         let hidden = workers.len() - shown + 1;
         if let Some(last) = out.last_mut() {
-            *last = lk.faint(&truncate_to_width(&format!("  … +{hidden} more"), width));
+            *last = (lk.faint(&truncate_to_width(&format!("  … +{hidden} more"), width)), None);
         }
     }
     if out.len() > room {

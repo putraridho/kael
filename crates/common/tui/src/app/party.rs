@@ -12,7 +12,7 @@ use kael_approval::domain::mode::Mode;
 use kael_backend::Todo;
 use kael_orchestration::interface::mcp::daemon::PartyHello;
 use kael_orchestration::interface::mcp::proxy::connect_party;
-use kael_turn::domain::party_event::{BoardSchedule, BoardTask, Numbered, PartyCommand, PartyEvent, PartyLine, EVERYTHING_KEY};
+use kael_turn::domain::party_event::{BoardSchedule, BoardTask, BoardWorker, Numbered, PartyCommand, PartyEvent, PartyLine, EVERYTHING_KEY};
 use kael_turn::infrastructure::party_wire::{parse_line, write_command};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Interval, MissedTickBehavior};
@@ -85,6 +85,23 @@ pub(super) struct SubAgentEntry {
     pub state: String,
     pub message: Option<String>,
     pub updated_ms: u64,
+    pub is_worker: bool,
+}
+
+pub(super) fn is_live_agent_state(state: &str) -> bool {
+    matches!(state, "spawned" | "running" | "grilling")
+}
+
+fn worker_model_label(provider: &str, model: &str) -> Option<String> {
+    let p = provider.trim();
+    let m = model.trim();
+    match (p, m) {
+        ("", "") => None,
+        ("", m) => Some(m.to_string()),
+        (p, "") => Some(p.to_string()),
+        (p, m) if m.starts_with(&format!("{p}/")) => Some(m.to_string()),
+        (p, m) => Some(format!("{p}/{m}")),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,20 +372,61 @@ impl Drawer {
         }
     }
 
+    /// Workers of the currently open task from the latest board snapshot.
+    pub(super) fn current_task_workers(&self) -> &[BoardWorker] {
+        self.current_task
+            .as_deref()
+            .and_then(|k| self.board.iter().find(|t| t.task == k))
+            .map_or(&[], |t| t.workers.as_slice())
+    }
+
+    /// Whether the current task has any native sub-agents or Kael workers.
+    pub(super) fn has_agents(&self) -> bool {
+        !self.task_sub_agents.is_empty() || !self.current_task_workers().is_empty()
+    }
+
     /// Indices into `task_sub_agents` ordered with live (`spawned`/`running`) first,
     /// then newest/most-recently-updated first.
     pub(super) fn ordered_agents(&self) -> Vec<usize> {
         let mut idx: Vec<usize> = (0..self.task_sub_agents.len()).collect();
         idx.sort_by_key(|&i| {
             let a = &self.task_sub_agents[i];
-            let live_rank = u8::from(!matches!(a.state.as_str(), "spawned" | "running"));
+            let live_rank = u8::from(!is_live_agent_state(&a.state));
             (live_rank, std::cmp::Reverse(a.updated_ms), std::cmp::Reverse(i))
         });
         idx
     }
 
+    /// Combined native sub-agents and Kael workers for the current task, ordered with
+    /// live entries (`spawned`/`running`/`grilling`) first, then newest first.
+    pub(super) fn all_agents(&self) -> Vec<SubAgentEntry> {
+        let mut entries: Vec<SubAgentEntry> = self.task_sub_agents.clone();
+        for w in self.current_task_workers() {
+            if entries.iter().any(|e| e.id == w.id) {
+                continue;
+            }
+            entries.push(SubAgentEntry {
+                id: w.id.clone(),
+                name: if w.title.trim().is_empty() { w.id.clone() } else { w.title.clone() },
+                model: worker_model_label(&w.provider, &w.model),
+                prompt: None,
+                state: w.state.clone(),
+                message: w.activity.clone(),
+                updated_ms: w.started_ms,
+                is_worker: true,
+            });
+        }
+        let mut idx: Vec<usize> = (0..entries.len()).collect();
+        idx.sort_by_key(|&i| {
+            let a = &entries[i];
+            let live_rank = u8::from(!is_live_agent_state(&a.state));
+            (live_rank, std::cmp::Reverse(a.updated_ms), std::cmp::Reverse(i))
+        });
+        idx.into_iter().map(|i| entries[i].clone()).collect()
+    }
+
     pub(super) fn move_agent_selection(&mut self, delta: isize) {
-        let len = self.task_sub_agents.len();
+        let len = self.all_agents().len();
         if len == 0 {
             self.selected_agent = 0;
             return;
@@ -1478,12 +1536,12 @@ where
                                 match party_chat::sidebar_hit_at(drawer, w, h, cell.0, cell.1) {
                                     Some(party_chat::SidebarHit::Agent(agent_id)) => {
                                         drawer.selection = None;
-                                        let ordered = drawer.ordered_agents();
-                                        drawer.selected_agent = ordered
+                                        let agents = drawer.all_agents();
+                                        drawer.selected_agent = agents
                                             .iter()
-                                            .position(|&idx| drawer.task_sub_agents[idx].id == agent_id)
+                                            .position(|a| a.id == agent_id)
                                             .unwrap_or(0);
-                                        drawer.show_agents = !drawer.task_sub_agents.is_empty();
+                                        drawer.show_agents = !agents.is_empty();
                                         None
                                     }
                                     Some(party_chat::SidebarHit::AllAgents) => {
@@ -1606,14 +1664,14 @@ where
                         None
                     }
                     CommandAction::ShowAgents => {
-                        let ordered = drawer.ordered_agents();
-                        if ordered.is_empty() {
+                        let agents = drawer.all_agents();
+                        if agents.is_empty() {
                             say("  No sub-agents in this task yet.\n");
                         } else {
                             let mut out = String::new();
-                            for idx in ordered {
-                                let a = &drawer.task_sub_agents[idx];
-                                out.push_str(&format!("  [{}] {} ({})\n", a.state, clean(&a.name), clean(&a.id)));
+                            for a in &agents {
+                                let kind = if a.is_worker { "worker · " } else { "" };
+                                out.push_str(&format!("  [{kind}{}] {} ({})\n", a.state, clean(&a.name), clean(&a.id)));
                                 if let Some(msg) = a.message.as_deref().filter(|m| !m.trim().is_empty()) {
                                     out.push_str(&format!("    {}\n", clean(msg).lines().next().unwrap_or_default()));
                                 }
