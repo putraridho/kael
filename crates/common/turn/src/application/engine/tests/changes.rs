@@ -238,6 +238,7 @@ async fn files_another_conversation_changed_during_the_turn_are_not_this_turns_a
     let script = format!("echo three >> a.txt; echo theirs > theirs.txt; printf '%s\\n' '{claimed}' >> .git/jev-state/claimed-changes.jsonl; printf 'FIN:edited\\n'");
     r.script(Claude, script.leak());
     let report = r.turn("edit things", want(TaskType::Feature)).await;
+    assert_eq!(report.status, TurnStatus::Answered, "{}", report.message);
     let sum = report.changes.clone().expect("a git repo");
     assert_eq!(sum.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.txt"], "theirs.txt is the other conversation's");
     assert_eq!(sum.outside.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["theirs.txt"]);

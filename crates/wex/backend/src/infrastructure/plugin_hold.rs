@@ -364,7 +364,7 @@ mod tests {
         let world = World::new().with_plugins();
         world.write("project/.codex/config.toml", "[plugins.\"asked@m\"]\n");
         assert_eq!(of(&world.holds().codex), [("asked@m", false)]);
-        let root = world.0.path().join("project").canonicalize().unwrap();
+        let root = kael_shared::infrastructure::project_folders::real(&world.0.path().join("project"));
         for (level, held) in [("trusted", 1), ("untrusted", 0)] {
             world.write(".codex/config.toml", &format!("[projects.{root:?}]\ntrust_level = \"{level}\"\n"));
             assert_eq!(world.holds().codex.len(), held, "{level}");

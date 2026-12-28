@@ -25,7 +25,7 @@ const NOTHING: &str = "it finds nothing in it that it can use";
 const GONE: &str = "its files are missing: install it again";
 const NOT_HERE: &str = "this project turns it on, but you haven't installed it. To add it for yourself: /plugins add";
 /// How much longer all the files of the plugins that take a yes are read.
-const PATIENCE_FOR_ALL: Duration = Duration::from_secs(3);
+const PATIENCE_FOR_ALL: Duration = Duration::from_secs(if cfg!(windows) { 8 } else { 3 });
 /// How often what Python made is taken out before Kael gives up: a hook can be running in another
 /// session.
 const TRIES: usize = 4;

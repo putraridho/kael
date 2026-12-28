@@ -579,7 +579,8 @@ fn a_plugin_is_found_read_and_added_to_the_ticked_ais() {
     answered(&mut screen);
     let found = shown(&screen, 80, 28);
     let root_start = format!("from shop · {}", shop.path().to_string_lossy().chars().take(if cfg!(windows) { 3 } else { 1 }).collect::<String>());
-    assert!(found.contains("2 plugins in 1 marketplace") && found.contains("▸ docs    Looks things up") && found.contains(&root_start) && found.contains("far: couldn't be reached"), "{found}");
+    let clean = found.replace(r"\\?\", "");
+    assert!(clean.contains("2 plugins in 1 marketplace") && clean.contains("▸ docs    Looks things up") && clean.contains(&root_start) && clean.contains("far: couldn't be reached"), "{found}");
     type_in(&mut screen, "tim");
     assert!(shown(&screen, 80, 28).contains("▸ timer") && !shown(&screen, 80, 28).contains("  docs"));
     assert!(!shown(&screen, 80, 28).contains("Start codex once."), "only for who finds nothing");

@@ -341,6 +341,8 @@ impl<'a> Ground<'a> {
             return "~".into();
         }
         let in_project = below(&self.places.project).filter(|_| !self.is_in(&self.home, &self.places.project));
-        in_project.or_else(|| below(&self.home).map(|rest| format!("~/{rest}"))).unwrap_or_else(|| path.display().to_string())
+        in_project.or_else(|| below(&self.home).map(|rest| format!("~/{rest}"))).unwrap_or_else(|| {
+            if !path.is_absolute() && path.has_root() { path.display().to_string().replace('\\', "/") } else { path.display().to_string() }
+        })
     }
 }

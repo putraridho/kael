@@ -631,7 +631,7 @@ pub fn remove_directory(project: &Path, dir: &str) -> Result<bool, SettingsError
 /// has to exist as a folder, so a typo is not saved as a rule that never matches.
 pub fn resolve_dir(arg: &str, project: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
     let path = path_of(arg, project, home);
-    let dir = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+    let dir = kael_shared::infrastructure::project_folders::plain(path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?);
     if dir.is_dir() {
         Ok(dir)
     } else {

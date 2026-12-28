@@ -433,7 +433,7 @@ fn grok_asks_for_trust_once_for_the_root_of_the_repository() {
     world.write("project/.grok/config.toml", "[plugins]\nenabled = [\"demo\"]\n");
     let from = Sources { dir: world.at("project/a"), ..world.sources() };
     let now = |from: &Sources| state(&read(from).plugins[0], Provider::Grok).unwrap().clone();
-    let trust = |folder: &str, says: bool| world.write(".grok/trusted_folders.toml", &format!("[folders.{:?}]\ntrusted = {says}\n", world.at(folder).canonicalize().unwrap()));
+    let trust = |folder: &str, says: bool| world.write(".grok/trusted_folders.toml", &format!("[folders.{:?}]\ntrusted = {says}\n", kael_shared::infrastructure::project_folders::real(&world.at(folder))));
     for (folder, says, is_on) in [("project/a", true, false), ("project", false, false), ("project", true, true)] {
         trust(folder, says);
         assert_eq!(now(&from) == State::On, is_on, "{folder} {says}");

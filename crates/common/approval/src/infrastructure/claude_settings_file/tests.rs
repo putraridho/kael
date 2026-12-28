@@ -189,9 +189,9 @@ fn dir_arguments_resolve_against_the_project_and_must_exist() {
     let dir = tmp("dirs");
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("file"), "x").unwrap();
-    assert_eq!(resolve_dir("sub", &dir, None).unwrap(), dir.join("sub").canonicalize().unwrap());
-    assert_eq!(resolve_dir("~/sub", &dir, Some(&dir)).unwrap(), dir.join("sub").canonicalize().unwrap());
-    assert_eq!(resolve_dir(dir.join("sub").to_str().unwrap(), Path::new("/nowhere"), None).unwrap(), dir.join("sub").canonicalize().unwrap());
+    assert_eq!(resolve_dir("sub", &dir, None).unwrap(), real(&dir.join("sub")));
+    assert_eq!(resolve_dir("~/sub", &dir, Some(&dir)).unwrap(), real(&dir.join("sub")));
+    assert_eq!(resolve_dir(dir.join("sub").to_str().unwrap(), Path::new("/nowhere"), None).unwrap(), real(&dir.join("sub")));
     assert!(resolve_dir("missing", &dir, None).is_err());
     assert!(resolve_dir("file", &dir, None).unwrap_err().contains("not a folder"));
     let _ = std::fs::remove_dir_all(&dir);

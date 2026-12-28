@@ -158,10 +158,14 @@ fn run_with_timeout(dir: &Path, command: &str, timeout: Duration, stop: &dyn Fn(
         Ok(match ended {
             None => CheckRun::TimedOut { after: timeout },
             Some(status) if status.success() => CheckRun::Passed,
-            Some(status) if status.code() == Some(NOT_FOUND) => {
-                CheckRun::CouldNotStart { error: format!("a program it needs is not installed or not on PATH ({})", missing_line(&tail(&mut out, OUTPUT_TAIL_CHARS))) }
+            Some(status) => {
+                let output = tail(&mut out, OUTPUT_TAIL_CHARS);
+                if status.code() == Some(NOT_FOUND) || (cfg!(windows) && output.contains("is not recognized as an internal or external command")) {
+                    CheckRun::CouldNotStart { error: format!("a program it needs is not installed or not on PATH ({})", missing_line(&output)) }
+                } else {
+                    CheckRun::Failed { output }
+                }
             }
-            Some(_) => CheckRun::Failed { output: tail(&mut out, OUTPUT_TAIL_CHARS) },
         })
     })();
     let _ = std::fs::remove_file(&path);
