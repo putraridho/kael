@@ -4,6 +4,12 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **`kael party` rebuilt for Duet-grade triage, safety, and reliability.**
+  - **TUI & layout:** Board uses a clean two-pane layout (`All | Suggested | Scheduled` tabs, `/` live filter, 2-line cards, right-side inspector with `Plan`, `Workers`/`Grill`, inline `1..N` answers guarded by a 400ms grace period and visibility check, and `i` inline reply locked to the selected task); `tight` terminals show active filter/tab/reply bars; Chat keeps the left rail and right composer strictly aligned, fixes `clamp_scroll`, adds a `/` slash-command menu with `Tab` completion, shows concise search/list/read target hints on folded tool rows, supports tmux-safe `Alt-B` / `Ctrl-G` board toggles, and adds a scrollable `AGENTS` inspector (`Alt-A`, `/agents`, or clicking `AGENTS` / `… +N more`) showing full prompts and outputs.
+  - **Safety, daemon & web:** `kael party` now runs through `apply_layered_settings`, `Term::detect`, `TerminalGuard`, panic/signal hooks, and `TERM=dumb` fallback; `notify-send` / `curl` harden CLI args, scheme validation, and `KAEL_LOCAL_ONLY`; failed turns report real `"failed"` status; panicking turns clean up queued work and withdraw open questions; resolving stops active turns and withdraws questions cleanly; `open_task` seeds saved history before spawning watchers and reconciles stale crashed states; `party_view.js` and `page.js` now handle `Mode`, `Schedules`, rich `BoardTask` fields, raw-ID question cleanup, and incremental DOM appends without breaking text selection.
+
+- **`kael party` now supports copy/paste and file attachments.** Pressing `Ctrl-V` (or pasting an image/file selection from the clipboard or dragging a file into the terminal) inserts the attachment into the task or new-task composer, and the party daemon now extracts pasted images and file paths and forwards images to the model just like plain `kael`.
+
 - **`kael party` now names tasks automatically, like plain `kael`.** A new task takes a short provisional title from its first message right away, then asks a cheap model for a proper title after the first answer and updates the board, web view, and saved session without blocking the next turn.
 
 - **`kael party` starts in the mode you last used instead of always asking.** It now reads the same saved mode as plain `kael` (set with `/mode` or Shift-Tab), so a default of `auto` or `edit` no longer needs a prompt for every shell command. `--mode` still wins, and with nothing saved it starts in `edit`.

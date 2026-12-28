@@ -18,6 +18,7 @@ export function createState() {
     lastNote: null,
     chunks: [],
     board: [],
+    schedules: [],
     openQuestions: [],
     bye: null,
     hasJoined: false,
@@ -37,6 +38,9 @@ export function apply(state, rawLine) {
       break;
     case "board":
       state.board = line.tasks;
+      break;
+    case "schedules":
+      state.schedules = line.schedules;
       break;
     case "event":
       if (line.n > state.last) {
@@ -135,6 +139,10 @@ function parseLine(rawLine) {
       if (!Array.isArray(value.tasks) || !value.tasks.every(isBoardTask)) return null;
       return { type: "board", tasks: value.tasks.map(boardTask) };
     }
+    case "schedules": {
+      if (!Array.isArray(value.schedules)) return null;
+      return { type: "schedules", schedules: value.schedules };
+    }
     case "event": {
       if (!isText(value.task) || !isCount(value.n) || !isCount(value.at_ms)) return null;
       const event = parseEvent(value);
@@ -155,8 +163,21 @@ function isBoardTask(item) {
     && isCount(item.updated_ms);
 }
 
-function boardTask({ task, title, dir, status, group, updated_ms, prompt }) {
-  return { task, title, dir, status, group, updated_ms, prompt: isText(prompt) ? prompt : null };
+function boardTask({ task, title, dir, status, group, updated_ms, prompt, summary, question, todos, workers, grill }) {
+  return {
+    task,
+    title,
+    dir,
+    status,
+    group,
+    updated_ms,
+    prompt: isText(prompt) ? prompt : null,
+    summary: isText(summary) ? summary : null,
+    question: isObject(question) ? question : null,
+    todos: Array.isArray(todos) ? todos : [],
+    workers: Array.isArray(workers) ? workers : [],
+    grill: isText(grill) ? grill : null,
+  };
 }
 
 // The event with its required fields checked, or `null`.
@@ -196,6 +217,8 @@ function parseEvent(value) {
         return isCount(value.count);
       case "status":
         return isText(value.status);
+      case "mode":
+        return isText(value.mode);
       case "question":
         return isId(value.id) && isText(value.ask) && isText(value.summary) && isTexts(value.choices);
       case "answered":
@@ -324,14 +347,16 @@ function eventLine(state, event) {
       return `› ${c(event.text)}`;
     case "status":
       return `  status: ${c(event.status)}`;
+    case "mode":
+      return `  now in ${c(event.mode)} mode`;
     case "answered": {
+      dropQuestion(state, event.id);
       const id = c(event.id);
-      dropQuestion(state, id);
       return `  answered [${id}]: ${c(event.choice)} (${c(event.by)})`;
     }
     case "question_withdrawn": {
+      dropQuestion(state, event.id);
       const id = c(event.id);
-      dropQuestion(state, id);
       return `  question withdrawn [${id}]`;
     }
     case "route":

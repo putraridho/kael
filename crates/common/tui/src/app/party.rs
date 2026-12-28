@@ -1,32 +1,87 @@
 //! `kael party`: a terminal onto the daemon's party task. It runs nothing itself,
 //! so closing it stops nothing.
 
+use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crossterm::event::{Event as TermEvent, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use futures_util::StreamExt;
+use crossterm::event::{Event as TermEvent, EventStream, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use futures_util::{FutureExt, StreamExt};
+use kael_approval::domain::mode::Mode;
+use kael_backend::Todo;
 use kael_orchestration::interface::mcp::daemon::PartyHello;
 use kael_orchestration::interface::mcp::proxy::connect_party;
-use kael_turn::domain::party_event::{BoardTask, Numbered, PartyCommand, PartyEvent, PartyLine};
+use kael_turn::domain::party_event::{BoardSchedule, BoardTask, Numbered, PartyCommand, PartyEvent, PartyLine};
 use kael_turn::infrastructure::party_wire::{parse_line, write_command};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::{Interval, MissedTickBehavior};
 
-use super::party_board;
+use super::frontend_loop::tty_io;
+use super::party_board::{self, mode_words};
 use super::party_chat::{self, ChatEntry};
-use crate::render::look::Look;
+use super::party_frame::{self, Frame, Painter};
+use super::party_keys::{can_paste, command_from_typed, handle_key, handle_paste, typed, CommandAction, KeyOutcome};
+use super::screen_state::Moments;
+use crate::input::editor::Editor;
+use crate::render::look::{Look, Role};
+use crate::render::motion::{self, Motion};
 use crate::render::width::{clean, clean_keep_tabs, terminal_width};
 use crate::render::Style;
+use crate::tty::terminal_environment;
+use crate::views::screen_selection::{self, Pane, Selection};
 
 const RECONNECT_TRIES: u32 = 5;
-const WEB_LINK_ID: &str = "web1";
+pub(super) const WEB_LINK_ID: &str = "web1";
 const NO_WEB_PAGE: &str = "this daemon has no web page; restart it";
+/// Lines already waiting are taken in together, up to this many, before the screen is drawn.
+const LINES_AT_ONCE: usize = 256;
+
+pub(super) fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Chat,
     Board,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoardTab {
+    #[default]
+    All,
+    Suggested,
+    Scheduled,
+}
+
+impl BoardTab {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Suggested,
+            Self::Suggested => Self::Scheduled,
+            Self::Scheduled => Self::All,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::All => Self::Scheduled,
+            Self::Suggested => Self::All,
+            Self::Scheduled => Self::Suggested,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SubAgentEntry {
+    pub id: String,
+    pub name: String,
+    pub model: Option<String>,
+    pub prompt: Option<String>,
+    pub state: String,
+    pub message: Option<String>,
+    pub updated_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,17 +105,68 @@ pub struct Drawer {
     pub epoch: String,
     pub screen: Screen,
     pub board: Vec<BoardTask>,
+    pub board_tab: BoardTab,
+    pub schedules: Vec<BoardSchedule>,
     pub selected: usize,
+    pub selected_schedule: usize,
+    pub board_filter: String,
+    pub filtering: bool,
+    pub(super) replying: bool,
+    pub(super) reply_target: Option<String>,
+    pub(super) reply_input: Editor,
     pub current_task: Option<String>,
     pub open_questions: Vec<OpenQuestion>,
     pub show_help: bool,
+    pub show_agents: bool,
+    pub selected_agent: usize,
     pub(super) task_dir: String,
     pub(super) task_mode: String,
     pub(super) task_status: String,
     pub(super) task_terminals: usize,
+    pub(super) task_todos: Vec<Todo>,
+    pub(super) task_sub_agents: Vec<SubAgentEntry>,
     pub(super) last_speaker: String,
+    pub(super) last_route: Option<(Option<String>, Option<String>)>,
+    /// Latest reasoning line shown on the working row while a turn runs (kept out of scrollback).
+    pub(super) live_thought: Option<String>,
     pub(super) chat_scroll: usize,
     pub(super) chat_entries: Vec<ChatEntry>,
+    /// Rows a page key scrolls.
+    pub(super) page: usize,
+    /// The project this terminal was started in; tasks from elsewhere say so.
+    pub(super) home_dir: String,
+    /// Where clipboard images are saved when pasting with Ctrl-V.
+    pub(super) state_dir: Option<PathBuf>,
+    /// The mode tasks started from this terminal run in.
+    pub(super) board_mode: String,
+    /// Mode changes asked for and not yet answered: command, task (empty: new tasks), mode.
+    pub(super) pending_modes: Vec<(String, String, Mode)>,
+    pub(super) input: Editor,
+    /// What was being written to each task when another one was opened.
+    drafts: HashMap<String, String>,
+    pub(super) new_task: Editor,
+    pub(super) writing_new: bool,
+    /// One line above the keys, until the next key.
+    pub(super) notice: Option<(Role, String)>,
+    /// The task a key must be pressed twice for.
+    pub(super) confirming: Option<String>,
+    pub(super) opening: bool,
+    /// Messages sent and not yet come back from the daemon.
+    pub(super) sending: Vec<String>,
+    pub(super) asked_at: Option<Instant>,
+    pub(super) answering: Option<String>,
+    pub(super) recalled: usize,
+    pub(super) unsent: String,
+    pub(super) motion: Motion,
+    pub(super) moments: Moments,
+    pub(super) started: Instant,
+    pub(super) working_since: Option<Instant>,
+    pub(super) board_seeded: bool,
+    pub(super) chat_arrived: Vec<Option<Instant>>,
+    pub(super) cols: usize,
+    pub(super) rows: usize,
+    pub(super) selected_at: Option<Instant>,
+    pub(super) selection: Option<Selection>,
 }
 
 impl Drawer {
@@ -74,50 +180,190 @@ impl Drawer {
             epoch: String::new(),
             screen: Screen::Chat,
             board: Vec::new(),
+            board_tab: BoardTab::All,
+            schedules: Vec::new(),
             selected: 0,
+            selected_schedule: 0,
+            board_filter: String::new(),
+            filtering: false,
+            replying: false,
+            reply_target: None,
+            reply_input: Editor::default(),
             current_task: None,
             open_questions: Vec::new(),
             show_help: false,
+            show_agents: false,
+            selected_agent: 0,
             task_dir: String::new(),
             task_mode: String::new(),
             task_status: String::new(),
             task_terminals: 0,
+            task_todos: Vec::new(),
+            task_sub_agents: Vec::new(),
             last_speaker: "kael".into(),
+            last_route: None,
+            live_thought: None,
             chat_scroll: 0,
             chat_entries: Vec::new(),
+            page: 10,
+            home_dir: String::new(),
+            state_dir: None,
+            board_mode: Mode::default().name().into(),
+            pending_modes: Vec::new(),
+            input: Editor::default(),
+            drafts: HashMap::new(),
+            new_task: Editor::default(),
+            writing_new: false,
+            notice: None,
+            confirming: None,
+            opening: false,
+            sending: Vec::new(),
+            asked_at: None,
+            answering: None,
+            recalled: 0,
+            unsent: String::new(),
+            motion: Motion::STILL,
+            moments: Moments::default(),
+            started: Instant::now(),
+            working_since: None,
+            board_seeded: false,
+            chat_arrived: Vec::new(),
+            cols: 0,
+            rows: 0,
+            selected_at: None,
+            selection: None,
         }
+    }
+
+    pub(super) fn tell(&mut self, role: Role, text: &str) {
+        self.notice = Some((role, clean(text).replace('\n', " ")));
     }
 
     pub fn ordered_tasks(&self) -> Vec<&BoardTask> {
         let mut out = Vec::with_capacity(self.board.len());
         for group in ["important", "suggested", "resolved"] {
+            let from = out.len();
             out.extend(self.board.iter().filter(|t| t.group == group));
+            if group == "important" {
+                out[from..].sort_by_key(|t| party_board::urgency(&t.status));
+            }
         }
         out.extend(self.board.iter().filter(|t| !matches!(t.group.as_str(), "important" | "suggested" | "resolved")));
         out
     }
 
+    pub fn visible_tasks(&self) -> Vec<&BoardTask> {
+        let tasks = self.ordered_tasks();
+        let filtered_tab: Vec<&BoardTask> = match self.board_tab {
+            BoardTab::All => tasks,
+            BoardTab::Suggested => tasks.into_iter().filter(|t| t.group == "suggested").collect(),
+            BoardTab::Scheduled => return Vec::new(),
+        };
+        let needle = self.board_filter.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return filtered_tab;
+        }
+        filtered_tab
+            .into_iter()
+            .filter(|t| {
+                party_board::title_of(t).to_ascii_lowercase().contains(&needle)
+                    || t.summary.as_deref().is_some_and(|s| s.to_ascii_lowercase().contains(&needle))
+                    || t.prompt.as_deref().is_some_and(|p| p.to_ascii_lowercase().contains(&needle))
+            })
+            .collect()
+    }
+
+    pub fn visible_schedules(&self) -> Vec<&BoardSchedule> {
+        let needle = self.board_filter.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return self.schedules.iter().collect();
+        }
+        self.schedules
+            .iter()
+            .filter(|s| {
+                s.title.to_ascii_lowercase().contains(&needle)
+                    || s.id.to_ascii_lowercase().contains(&needle)
+                    || s.every.to_ascii_lowercase().contains(&needle)
+                    || s.prompt.to_ascii_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
     pub fn selected_task(&self) -> Option<&BoardTask> {
-        self.ordered_tasks().get(self.selected).copied()
+        self.visible_tasks().get(self.selected).copied()
+    }
+
+    pub fn selected_schedule(&self) -> Option<&BoardSchedule> {
+        (self.board_tab == BoardTab::Scheduled)
+            .then(|| self.visible_schedules().get(self.selected_schedule).copied())
+            .flatten()
+    }
+
+    pub fn set_board_tab(&mut self, tab: BoardTab) {
+        self.board_tab = tab;
+        self.replying = false;
+        self.reply_target = None;
+        self.reply_input.take();
+        self.selected_at = Some(Instant::now());
+        self.clamp_selection();
     }
 
     pub fn clamp_selection(&mut self) {
-        let len = self.ordered_tasks().len();
-        if len == 0 {
+        let task_len = self.visible_tasks().len();
+        if task_len == 0 {
             self.selected = 0;
-        } else if self.selected >= len {
-            self.selected = len - 1;
+        } else if self.selected >= task_len {
+            self.selected = task_len - 1;
+        }
+        let sched_len = self.visible_schedules().len();
+        if sched_len == 0 {
+            self.selected_schedule = 0;
+        } else if self.selected_schedule >= sched_len {
+            self.selected_schedule = sched_len - 1;
         }
     }
 
     pub fn move_selection(&mut self, delta: isize) {
-        let len = self.ordered_tasks().len();
+        if self.board_tab == BoardTab::Scheduled {
+            let len = self.visible_schedules().len();
+            if len == 0 {
+                self.selected_schedule = 0;
+                return;
+            }
+            self.selected_schedule = (self.selected_schedule as isize).saturating_add(delta).clamp(0, (len - 1) as isize) as usize;
+            return;
+        }
+        let len = self.visible_tasks().len();
         if len == 0 {
             self.selected = 0;
             return;
         }
-        let next = (self.selected as isize + delta).clamp(0, (len - 1) as isize);
-        self.selected = next as usize;
+        let next = (self.selected as isize).saturating_add(delta).clamp(0, (len - 1) as isize);
+        if self.selected != next as usize {
+            self.selected = next as usize;
+            self.selected_at = Some(Instant::now());
+        }
+    }
+
+    /// Indices into `task_sub_agents` ordered with live (`spawned`/`running`) first,
+    /// then newest/most-recently-updated first.
+    pub(super) fn ordered_agents(&self) -> Vec<usize> {
+        let mut idx: Vec<usize> = (0..self.task_sub_agents.len()).collect();
+        idx.sort_by_key(|&i| {
+            let a = &self.task_sub_agents[i];
+            let live_rank = u8::from(!matches!(a.state.as_str(), "spawned" | "running"));
+            (live_rank, std::cmp::Reverse(a.updated_ms), std::cmp::Reverse(i))
+        });
+        idx
+    }
+
+    pub(super) fn move_agent_selection(&mut self, delta: isize) {
+        let len = self.task_sub_agents.len();
+        if len == 0 {
+            self.selected_agent = 0;
+            return;
+        }
+        self.selected_agent = (self.selected_agent as isize).saturating_add(delta).clamp(0, (len - 1) as isize) as usize;
     }
 
     pub fn toggle_screen(&mut self) -> Screen {
@@ -158,7 +404,26 @@ impl Drawer {
     }
 
     /// Clears what the chat showed, before another task's lines arrive.
-    fn leave_for_chat(&mut self) {
+    pub(super) fn leave_for_chat(&mut self) {
+        let draft = self.input.take();
+        if let Some(task) = self.current_task.take().filter(|_| !draft.trim().is_empty()) {
+            self.drafts.insert(task, draft);
+        }
+        self.opening = true;
+        self.sending.clear();
+        self.recalled = 0;
+        self.last_speaker = "kael".into();
+        self.last_route = None;
+        self.task_todos.clear();
+        self.task_sub_agents.clear();
+        self.show_agents = false;
+        self.selected_agent = 0;
+        self.replying = false;
+        self.reply_target = None;
+        self.reply_input.take();
+        self.filtering = false;
+        self.live_thought = None;
+        self.selection = None;
         self.screen = Screen::Chat;
         self.show_help = false;
         self.current_task = None;
@@ -170,18 +435,140 @@ impl Drawer {
         self.task_status.clear();
         self.chat_scroll = 0;
         self.chat_entries.clear();
+        self.chat_arrived.clear();
+        self.working_since = None;
     }
 
-    pub fn render_board_at(&self, width: usize, height: usize) -> String {
-        party_board::render_board_at(self, width, height)
+    /// Note what the screen shows at `now`, before it is drawn: screen switches, open dialogs,
+    /// question cards, mode changes, notices, new/changed board tasks, layout width folds, and
+    /// new chat entries. A still screen notes nothing and never asks for frames.
+    pub(super) fn observe(&mut self, now: Instant) {
+        if self.opening || (self.screen == Screen::Chat && party_chat::status_now(self) == "working") {
+            self.working_since.get_or_insert(now);
+        } else {
+            self.working_since = None;
+        }
+        if self.motion.is_still() {
+            return;
+        }
+        let screen = match self.screen {
+            Screen::Board => "board",
+            Screen::Chat => "chat",
+        };
+        let dialog = if self.show_help {
+            "help"
+        } else if self.show_agents {
+            "agents"
+        } else if self.writing_new {
+            "new"
+        } else {
+            ""
+        };
+        let question = self.open_questions.first().map_or("", |q| q.id.as_str()).to_string();
+        let mode = match self.screen {
+            Screen::Board => self.board_mode.clone(),
+            Screen::Chat => party_chat::mode_here(self).to_string(),
+        };
+        let notice = self.notice.as_ref().map_or("", |(_, t)| t.as_str()).to_string();
+        let lasting = |appeared: bool, lasts: Duration| if appeared { lasts } else { Duration::ZERO };
+
+        let m = &mut self.moments;
+        m.note("screen", screen, motion::BLOCK_TIME, now);
+        m.note("dialog", dialog, lasting(!dialog.is_empty(), motion::OPEN_TIME), now);
+        m.note("question", &question, lasting(!question.is_empty(), motion::BLOCK_TIME), now);
+        m.note("notice", &notice, lasting(!notice.is_empty(), motion::INK_TIME), now);
+
+        m.seed("mode", &mode, now);
+        let before_mode = m.shows("mode").chars().count();
+        m.note("mode", &mode, motion::swap_time(before_mode, mode.chars().count()), now);
+
+        if self.cols > 0 {
+            let wide = if self.cols >= party_board::SIDE_BY_SIDE { "wide" } else { "narrow" };
+            m.seed("board_wide", wide, now);
+            m.note("board_wide", wide, motion::FOLD_TIME, now);
+        }
+
+        if !self.board_seeded && !self.board.is_empty() {
+            for t in &self.board {
+                m.seed(&format!("task:{}", t.task), &t.status, now);
+            }
+            self.board_seeded = true;
+        } else {
+            for t in &self.board {
+                let key = format!("task:{}", t.task);
+                let lasts = if m.since(&key, now).is_none() {
+                    motion::ARRIVE_TIME
+                } else if matches!(t.status.as_str(), "waiting for you" | "ready for review" | "failed") {
+                    motion::blink_time(motion::REVIEW_BLINKS)
+                } else {
+                    motion::INK_TIME
+                };
+                m.note(&key, &t.status, lasts, now);
+            }
+            let ids: Vec<&str> = self.board.iter().map(|t| t.task.as_str()).collect();
+            m.forget("task:", |id| ids.contains(&id));
+        }
+
+        if self.chat_arrived.len() > self.chat_entries.len() {
+            self.chat_arrived.truncate(self.chat_entries.len());
+        }
+        if self.chat_arrived.len() < self.chat_entries.len() {
+            let added = self.chat_entries.len() - self.chat_arrived.len();
+            self.chat_arrived.resize(self.chat_entries.len(), Some(now));
+            m.hold(now + Motion::stagger(added) + motion::INK_TIME, now);
+        }
     }
 
-    pub fn render_chat_at(&self, chat_input: &str, width: usize, height: usize) -> String {
-        party_chat::render_chat_at(self, chat_input, width, height)
+    pub(super) fn expire(&mut self, now: Instant) {
+        self.moments.expire(now);
+    }
+
+    pub(super) fn is_working(&self) -> bool {
+        self.opening
+            || (self.screen == Screen::Chat && party_chat::status_now(self) == "working")
+            || (self.screen == Screen::Board && self.board.iter().any(|t| t.status == "working"))
+    }
+
+    pub(super) fn animating(&self, now: Instant) -> bool {
+        !self.motion.is_still() && (self.moments.playing(now) || self.is_working())
+    }
+
+    pub(super) fn needs_ticks(&self) -> bool {
+        !self.motion.is_still() && (self.moments.busy() || self.is_working() || (self.screen == Screen::Board && !self.board.is_empty()))
+    }
+
+    pub(super) fn reveal(&self, key: &str, now: Instant) -> motion::Reveal {
+        match self.moments.since(key, now) {
+            Some(since) if !self.motion.is_still() => motion::Reveal::block(self.motion, since),
+            _ => motion::Reveal::OPEN,
+        }
+    }
+
+    pub(super) fn reveal_sheet(&self, now: Instant) -> motion::Reveal {
+        match self.moved("dialog", now) {
+            Some(since) => motion::Reveal::sheet(self.motion, since),
+            None => motion::Reveal::OPEN,
+        }
+    }
+
+    pub(super) fn moved(&self, key: &str, now: Instant) -> Option<Duration> {
+        self.moments.since(key, now).filter(|_| !self.motion.is_still())
+    }
+
+    #[cfg(test)]
+    pub(super) fn frame(&self, width: usize, height: usize) -> Frame {
+        self.frame_at(width, height, Instant::now())
+    }
+
+    pub(super) fn frame_at(&self, width: usize, height: usize, now: Instant) -> Frame {
+        match self.screen {
+            Screen::Board => party_board::board_frame(self, width, height, now),
+            Screen::Chat => party_chat::chat_frame(self, width, height, now),
+        }
     }
 
     pub fn render_board(&self) -> String {
-        self.render_board_at(terminal_width(), 24)
+        party_board::plain_board(self, terminal_width())
     }
 
     pub fn render_question(&self, q: &OpenQuestion) -> String {
@@ -197,7 +584,7 @@ impl Drawer {
             lines.push(format!("  {}. {}", i + 1, clean(choice)));
         }
         let hint = if self.open_questions.first().is_some_and(|first| first.id != q.id) {
-            format!("  /answer {} <choice> (1.. keys answer [{}])", q.id, self.open_questions[0].id)
+            format!("  /answer {} <choice> (1.. keys answer [{}])", clean(&q.id), clean(&self.open_questions[0].id))
         } else {
             match q.choices.len() {
                 0 => "  /answer <choice>".to_string(),
@@ -235,6 +622,10 @@ impl Drawer {
                     self.epoch = epoch.clone();
                 }
                 self.task_dir = dir.clone();
+                self.opening = false;
+                if task.is_empty() {
+                    self.board_mode = mode.clone();
+                }
                 self.task_mode = mode.clone();
                 self.task_terminals = *terminals;
                 if task_changed || restarted || *last < self.last {
@@ -243,12 +634,21 @@ impl Drawer {
                     self.last_note = None;
                     self.open_questions.clear();
                     self.chat_entries.clear();
+                    self.chat_arrived.clear();
                     self.chat_scroll = 0;
                     self.task_status.clear();
+                    self.task_todos.clear();
+                    self.task_sub_agents.clear();
+                    self.show_agents = false;
+                    self.selected_agent = 0;
+                    self.last_route = None;
                     self.current_task = next_task;
+                    if let Some(draft) = self.current_task.as_ref().filter(|_| self.input.is_empty()).and_then(|key| self.drafts.remove(key)) {
+                        self.input.set(&draft);
+                    }
                     self.last = if task_changed || restarted { 0 } else { *last };
                     if restarted && !task_changed && !task.is_empty() {
-                        self.chat_entries.push(ChatEntry::Warn("Kael restarted: replaying task from start, then live.".into()));
+                        self.chat_entries.push(ChatEntry::Warn("↻ Kael restarted: the task so far, then what is new.".into()));
                     }
                 }
                 let others = match terminals.saturating_sub(1) {
@@ -258,9 +658,9 @@ impl Drawer {
                 };
                 let close = self.close();
                 let summary = if task.is_empty() {
-                    format!("Kael Party · board in {dir} · {mode} mode. Type a message or /board; /quit leaves.")
+                    format!("Kael Party · board in {} · {} mode. Type a message or /board; /mode changes the mode, /quit leaves.", clean(dir), clean(mode))
                 } else {
-                    format!("Kael Party · task {task} in {dir} · {mode} mode{others}. Type a message; /stop stops the turn, /quit leaves.")
+                    format!("Kael Party · task {} in {} · {} mode{others}. Type a message; /stop stops the turn, /mode changes the mode, /quit leaves.", clean(task), clean(dir), clean(mode))
                 };
                 let again = if restarted && !task_changed && !task.is_empty() { format!("{}\n", self.style.dim("Kael restarted: the task so far, then what is new.")) } else { String::new() };
                 format!("{close}{}\n{again}", self.style.dim(&summary))
@@ -268,7 +668,16 @@ impl Drawer {
             PartyLine::Board { tasks } => {
                 let kept = self.selected_task().map(|t| t.task.clone());
                 self.board = tasks.clone();
-                match kept.and_then(|key| self.ordered_tasks().iter().position(|t| t.task == key)) {
+                if let Some(cur) = self.current_task.as_deref() {
+                    if self.task_todos.is_empty() {
+                        if let Some(bt) = self.board.iter().find(|t| t.task == cur) {
+                            if !bt.todos.is_empty() {
+                                self.task_todos = bt.todos.clone();
+                            }
+                        }
+                    }
+                }
+                match kept.and_then(|key| self.visible_tasks().iter().position(|t| t.task == key)) {
                     Some(at) => self.selected = at,
                     None => self.clamp_selection(),
                 }
@@ -278,21 +687,64 @@ impl Drawer {
                     String::new()
                 }
             }
+            PartyLine::Schedules { schedules } => {
+                let kept = self.selected_schedule().map(|s| s.id.clone());
+                self.schedules = schedules.clone();
+                match kept.and_then(|id| self.visible_schedules().iter().position(|s| s.id == id)) {
+                    Some(at) => self.selected_schedule = at,
+                    None => self.clamp_selection(),
+                }
+                String::new()
+            }
             PartyLine::Event(Numbered { n, .. }) if *n <= self.last => String::new(),
-            PartyLine::Event(Numbered { n, event, .. }) => {
+            PartyLine::Event(Numbered { n, at_ms, event, .. }) => {
                 self.last = *n;
                 let clean_event = cleaned(event);
-                party_chat::record_event(self, &clean_event);
+                party_chat::record_event(self, &clean_event, *at_ms);
                 self.event(&clean_event)
             }
-            PartyLine::Ack { .. } => String::new(),
-            PartyLine::WebLink { .. } | PartyLine::Bye { .. } => String::new(),
-            PartyLine::Refused { why, .. } => {
-                self.chat_entries.push(ChatEntry::Error(format!("(not done: {})", clean(why))));
+            PartyLine::Ack { id, .. } => self.mode_taken(id),
+            PartyLine::WebLink { url, code, .. } => {
+                let (url, code) = (sanitize_single_line(url), sanitize_single_line(code));
+                self.tell(Role::Ink, &format!("Watch at {url} · code {code} (one use, soon out of date)"));
+                format!("  {url}\n  Code: {code}\n")
+            }
+            PartyLine::Bye { .. } => String::new(),
+            PartyLine::Refused { id, why } => {
+                let about_mode = self.pending_modes.iter().position(|(of, ..)| of == id).map(|at| self.pending_modes.remove(at)).is_some();
+                self.opening = false;
+                self.sending.clear();
+                self.answering = None;
+                let why = match why.as_str() {
+                    "unknown command" if about_mode => "the Kael that runs here is older and cannot change modes; it can once it restarts".into(),
+                    _ => clean(why).into_owned(),
+                };
+                self.tell(Role::Alert, &format!("Not done: {why}"));
                 let close = self.close();
                 format!("{close}{}\n", self.style.dim(&format!("  (not done: {why})")))
             }
         }
+    }
+
+    /// The daemon took a command: if it set the mode of new tasks, that is their mode now. A
+    /// task's own mode comes back as an event, to every terminal on it.
+    fn mode_taken(&mut self, id: &str) -> String {
+        let Some(at) = self.pending_modes.iter().position(|(of, ..)| of == id) else { return String::new() };
+        let (_, task, mode) = self.pending_modes.remove(at);
+        let words = mode_words(mode.name());
+        if !task.is_empty() {
+            self.tell(Role::Secondary, &format!("This task: {words}"));
+            return String::new();
+        }
+        self.board_mode = mode.name().into();
+        self.tell(Role::Secondary, &format!("New tasks: {words}"));
+        format!("{}{}\n", self.close(), self.style.dim(&format!("  new tasks: {words}")))
+    }
+
+    /// Question `id` is closed; the one behind it, if any, comes up now.
+    fn next_question(&mut self, id: &str) {
+        self.open_questions.retain(|q| q.id != id);
+        self.asked_at = Some(Instant::now());
     }
 
     fn event(&mut self, event: &PartyEvent) -> String {
@@ -337,6 +789,9 @@ impl Drawer {
                     PartyEvent::Status { status } => format!("{}{}", faint("  status: "), lk.paint(party_board::status_role(status), status)),
                     PartyEvent::Question { id, ask, summary, choices } => {
                         self.open_questions.retain(|q| q.id != *id);
+                        if self.open_questions.is_empty() {
+                            self.asked_at = Some(Instant::now());
+                        }
                         self.open_questions.push(OpenQuestion {
                             id: id.clone(),
                             ask: ask.clone(),
@@ -347,13 +802,14 @@ impl Drawer {
                         self.render_question(q)
                     }
                     PartyEvent::Answered { id, choice, by } => {
-                        self.open_questions.retain(|q| q.id != *id);
-                        faint(&format!("  answered [{id}]: {choice} ({by})"))
+                        self.next_question(id);
+                        faint(&format!("  answered [{}]: {choice} ({by})", clean(id)))
                     }
                     PartyEvent::QuestionWithdrawn { id } => {
-                        self.open_questions.retain(|q| q.id != *id);
-                        faint(&format!("  question withdrawn [{id}]"))
+                        self.next_question(id);
+                        faint(&format!("  question withdrawn [{}]", clean(id)))
                     }
+                    PartyEvent::Mode { mode } => faint(&format!("  now in {}", mode_words(mode))),
                     PartyEvent::Route { text, .. } => faint(&format!("  {text}")),
                     PartyEvent::Thinking { text } => faint(&format!("  thinking: {}", text.lines().next().unwrap_or_default())),
                     PartyEvent::Tool { text, .. } => faint(&format!("  · {text}")),
@@ -392,214 +848,33 @@ impl Drawer {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Typed {
-    Send(String),
-    Stop,
-    Quit,
-    Board,
-    New(String),
-    Open(String),
-    Resolve(Option<String>),
-    Reopen(Option<String>),
-    Answer(String),
-    Accept(Option<String>),
-    Dismiss(Option<String>),
-    Nothing,
-}
+/// The whole terminal and its keys, given back when dropped.
+struct FullScreen;
 
-fn split_cmd<'a>(trimmed: &'a str, name: &str) -> Option<&'a str> {
-    let rest = trimmed.strip_prefix(name)?;
-    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-        Some(rest.trim())
-    } else {
-        None
-    }
-}
-
-pub fn typed(line: &str) -> Typed {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return Typed::Nothing;
-    }
-    if trimmed == "/stop" {
-        return Typed::Stop;
-    }
-    if matches!(trimmed, "/quit" | "/exit") {
-        return Typed::Quit;
-    }
-    if trimmed == "/board" {
-        return Typed::Board;
-    }
-    if let Some(arg) = split_cmd(trimmed, "/new") {
-        return if arg.is_empty() { Typed::Nothing } else { Typed::New(arg.to_string()) };
-    }
-    if let Some(arg) = split_cmd(trimmed, "/open") {
-        return if arg.is_empty() { Typed::Nothing } else { Typed::Open(arg.to_string()) };
-    }
-    if let Some(arg) = split_cmd(trimmed, "/resolve") {
-        return Typed::Resolve((!arg.is_empty()).then(|| arg.to_string()));
-    }
-    if let Some(arg) = split_cmd(trimmed, "/reopen") {
-        return Typed::Reopen((!arg.is_empty()).then(|| arg.to_string()));
-    }
-    if let Some(arg) = split_cmd(trimmed, "/accept") {
-        return Typed::Accept((!arg.is_empty()).then(|| arg.to_string()));
-    }
-    if let Some(arg) = split_cmd(trimmed, "/dismiss") {
-        return Typed::Dismiss((!arg.is_empty()).then(|| arg.to_string()));
-    }
-    if let Some(arg) = split_cmd(trimmed, "/answer") {
-        return if arg.is_empty() { Typed::Nothing } else { Typed::Answer(arg.to_string()) };
-    }
-    Typed::Send(trimmed.to_string())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum CommandAction {
-    Send(PartyCommand),
-    ShowBoard,
-    LocalNote(String),
-    Quit,
-    Nothing,
-}
-
-fn next_cmd_id(next_id: &mut u64) -> String {
-    let id = format!("c{next_id}");
-    *next_id += 1;
-    id
-}
-
-fn resolve_choice(q: &OpenQuestion, choice: &str) -> String {
-    if !q.choices.iter().any(|c| c == choice) {
-        choice
-            .parse::<usize>()
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .and_then(|i| q.choices.get(i))
-            .cloned()
-            .unwrap_or_else(|| choice.to_string())
-    } else {
-        choice.to_string()
-    }
-}
-
-const NO_SUGGESTION: &str = "no suggestion selected: /accept <number> or /dismiss <number>";
-
-/// The task a `/accept` or `/dismiss` names: a board number or key, else the selected suggestion.
-fn suggestion_target(drawer: &Drawer, target: Option<String>) -> Option<String> {
-    match target {
-        Some(key) => Some(drawer.find_task(&key).map_or(key, |t| t.task.clone())),
-        None => drawer.selected_suggestion().map(|t| t.task.clone()),
-    }
-}
-
-fn command_from_typed(action: Typed, drawer: &Drawer, dir: &Path, next_id: &mut u64) -> CommandAction {
-    match action {
-        Typed::Quit => CommandAction::Quit,
-        Typed::Nothing => CommandAction::Nothing,
-        Typed::Board => CommandAction::ShowBoard,
-        Typed::Stop => CommandAction::Send(PartyCommand::Stop { id: next_cmd_id(next_id) }),
-        Typed::Send(text) => {
-            let id = next_cmd_id(next_id);
-            if drawer.current_task.is_some() {
-                CommandAction::Send(PartyCommand::Send { id, text })
-            } else {
-                CommandAction::Send(PartyCommand::NewTask { id, dir: dir.display().to_string(), text })
-            }
-        }
-        Typed::New(text) => CommandAction::Send(PartyCommand::NewTask {
-            id: next_cmd_id(next_id),
-            dir: dir.display().to_string(),
-            text,
-        }),
-        Typed::Open(target) => {
-            let task = drawer.find_task(&target).map(|t| t.task.clone()).unwrap_or(target);
-            CommandAction::Send(PartyCommand::Open { id: next_cmd_id(next_id), task })
-        }
-        Typed::Resolve(target) => {
-            let task = match target.as_deref() {
-                Some(key) => drawer.find_task(key).map(|t| t.task.clone()).unwrap_or_else(|| key.to_string()),
-                None => match drawer.selected_task().map(|t| t.task.clone()).or_else(|| drawer.current_task.clone()) {
-                    Some(t) => t,
-                    None => return CommandAction::Nothing,
-                },
-            };
-            CommandAction::Send(PartyCommand::Resolve { id: next_cmd_id(next_id), task })
-        }
-        Typed::Reopen(target) => {
-            let task = match target.as_deref() {
-                Some(key) => drawer.find_task(key).map(|t| t.task.clone()).unwrap_or_else(|| key.to_string()),
-                None => match drawer.selected_task().map(|t| t.task.clone()).or_else(|| drawer.current_task.clone()) {
-                    Some(t) => t,
-                    None => return CommandAction::Nothing,
-                },
-            };
-            CommandAction::Send(PartyCommand::Reopen { id: next_cmd_id(next_id), task })
-        }
-        Typed::Accept(target) => match suggestion_target(drawer, target) {
-            Some(task) => CommandAction::Send(PartyCommand::Accept { id: next_cmd_id(next_id), task }),
-            None => CommandAction::LocalNote(NO_SUGGESTION.into()),
-        },
-        Typed::Dismiss(target) => match suggestion_target(drawer, target) {
-            Some(task) => CommandAction::Send(PartyCommand::Dismiss { id: next_cmd_id(next_id), task }),
-            None => CommandAction::LocalNote(NO_SUGGESTION.into()),
-        },
-        Typed::Answer(arg) => {
-            if drawer.open_questions.is_empty() {
-                return CommandAction::LocalNote("no open question to answer".into());
-            }
-            let first_q = &drawer.open_questions[0];
-            match arg.split_once(char::is_whitespace) {
-                Some((first, rest)) => {
-                    let rest = rest.trim_start();
-                    if !rest.is_empty() {
-                        if let Some(q) = drawer.open_questions.iter().find(|q| q.id == first) {
-                            return CommandAction::Send(PartyCommand::Answer {
-                                id: next_cmd_id(next_id),
-                                question: q.id.clone(),
-                                choice: resolve_choice(q, rest),
-                            });
-                        }
-                    }
-                    if first_q.choices.iter().any(|c| c == &arg) || first_q.choices.is_empty() {
-                        CommandAction::Send(PartyCommand::Answer {
-                            id: next_cmd_id(next_id),
-                            question: first_q.id.clone(),
-                            choice: resolve_choice(first_q, &arg),
-                        })
-                    } else {
-                        CommandAction::LocalNote(format!("no open question [{first}]"))
-                    }
-                }
-                None => CommandAction::Send(PartyCommand::Answer {
-                    id: next_cmd_id(next_id),
-                    question: first_q.id.clone(),
-                    choice: resolve_choice(first_q, &arg),
-                }),
-            }
-        }
-    }
-}
-
-struct RawModeGuard;
-
-impl RawModeGuard {
+impl FullScreen {
     fn enter() -> std::io::Result<Self> {
-        crossterm::terminal::enable_raw_mode()?;
+        if std::env::var("TERM").ok().as_deref() == Some("dumb") {
+            return Err(std::io::Error::other("dumb terminal"));
+        }
+        tty_io::keys_on()?;
+        crate::tty::terminal_guard::note_alt_screen(true);
         let mut out = std::io::stdout();
-        let _ = out.write_all(b"\x1b[?1049h\x1b[?25l");
-        let _ = out.flush();
+        if let Err(err) = out.write_all(b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?25l").and_then(|()| out.flush()) {
+            crate::tty::terminal_guard::note_alt_screen(false);
+            tty_io::keys_off();
+            return Err(err);
+        }
         Ok(Self)
     }
 }
 
-impl Drop for RawModeGuard {
+impl Drop for FullScreen {
     fn drop(&mut self) {
         let mut out = std::io::stdout();
-        let _ = out.write_all(b"\x1b[?25h\x1b[?1049l");
+        let _ = out.write_all(b"\x1b[0m\x1b[?25h\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?1049l");
         let _ = out.flush();
-        let _ = crossterm::terminal::disable_raw_mode();
+        crate::tty::terminal_guard::note_alt_screen(false);
+        tty_io::keys_off();
     }
 }
 
@@ -616,7 +891,12 @@ fn cleaned(event: &PartyEvent) -> PartyEvent {
         PartyEvent::Text { answer, text } => PartyEvent::Text { answer: *answer, text: c(text) },
         PartyEvent::Thinking { text } => PartyEvent::Thinking { text: c(text) },
         PartyEvent::Tool { call, text } => PartyEvent::Tool { call: call.clone(), text: c(text) },
-        PartyEvent::Edit { call, path, removed, added } => PartyEvent::Edit { call: call.clone(), path: c(path), removed: removed.clone(), added: added.clone() },
+        PartyEvent::Edit { call, path, removed, added } => PartyEvent::Edit {
+            call: call.clone(),
+            path: c(path),
+            removed: removed.iter().map(c).collect(),
+            added: added.iter().map(c).collect(),
+        },
         PartyEvent::ToolResult { call, ok, text, exit } => PartyEvent::ToolResult { call: call.clone(), ok: *ok, text: c(text), exit: *exit },
         PartyEvent::Hint { text } => PartyEvent::Hint { text: c(text) },
         PartyEvent::Note { text } => PartyEvent::Note { text: c(text) },
@@ -638,287 +918,91 @@ fn cleaned(event: &PartyEvent) -> PartyEvent {
             message: co(message),
         },
         PartyEvent::BackgroundGroup { pgid, command } => PartyEvent::BackgroundGroup { pgid: *pgid, command: c(command) },
+        PartyEvent::Todos { items } => PartyEvent::Todos {
+            items: items.iter().map(|t| Todo { text: c(&t.text), state: t.state }).collect(),
+        },
         PartyEvent::Steered { text } => PartyEvent::Steered { text: c(text) },
         PartyEvent::TurnEnded { turn, status, text } => PartyEvent::TurnEnded { turn: *turn, status: c(status), text: c(text) },
         PartyEvent::Status { status } => PartyEvent::Status { status: c(status) },
-        PartyEvent::Question { id, ask, summary, choices } => PartyEvent::Question { id: id.clone(), ask: c(ask), summary: c(summary), choices: choices.clone() },
-        PartyEvent::Answered { id, choice, by } => PartyEvent::Answered { id: c(id), choice: c(choice), by: c(by) },
-        PartyEvent::QuestionWithdrawn { id } => PartyEvent::QuestionWithdrawn { id: c(id) },
-        PartyEvent::TurnStarted { .. } | PartyEvent::Todos { .. } | PartyEvent::Terminals { .. } => event.clone(),
+        PartyEvent::Mode { mode } => PartyEvent::Mode { mode: c(mode) },
+        PartyEvent::Question { id, ask, summary, choices } => PartyEvent::Question {
+            id: id.clone(),
+            ask: c(ask),
+            summary: c(summary),
+            choices: choices.clone(),
+        },
+        PartyEvent::Answered { id, choice, by } => PartyEvent::Answered {
+            id: id.clone(),
+            choice: c(choice),
+            by: c(by),
+        },
+        PartyEvent::QuestionWithdrawn { id } => PartyEvent::QuestionWithdrawn { id: id.clone() },
+        PartyEvent::TurnStarted { .. } | PartyEvent::Terminals { .. } => event.clone(),
     }
 }
 
-fn write_tty(out: &mut impl Write, text: &str, raw: bool) {
-    if raw {
-        let normalized = text.replace("\r\n", "\n").replace('\n', "\r\n");
-        let _ = out.write_all(normalized.as_bytes());
-    } else {
-        let _ = out.write_all(text.as_bytes());
-    }
+fn say(text: &str) {
+    let mut out = std::io::stdout();
+    let _ = out.write_all(text.as_bytes());
     let _ = out.flush();
 }
 
-fn board_dimensions() -> (usize, usize) {
-    crossterm::terminal::size()
-        .ok()
-        .filter(|&(w, h)| w > 0 && h > 0)
-        .map(|(w, h)| (w as usize, h as usize))
-        .unwrap_or_else(|| (terminal_width(), 24))
-}
-
-fn draw_board_screen(out: &mut impl Write, drawer: &Drawer, dir: &Path, new_prompt: Option<&str>) {
-    let (w, h) = board_dimensions();
-    let board_h = if new_prompt.is_some() && w >= 40 && h >= 10 {
-        h.saturating_sub(5).max(10)
-    } else {
-        h
-    };
-    let mut body = drawer.render_board_at(w, board_h);
-    if let Some(buf) = new_prompt.filter(|_| w >= 40 && h >= 10) {
-        body.push_str(&party_board::render_new_task_composer(&dir.display().to_string(), buf, w, &Look::new(drawer.style)));
+fn screen_size() -> (usize, usize) {
+    match crossterm::terminal::size() {
+        Ok((w, h)) if w > 0 && h > 0 => (usize::from(w), usize::from(h)),
+        _ => (terminal_width(), 24),
     }
-    let screen = format!("\x1b[?2026h\x1b[H\x1b[J{body}\x1b[?2026l");
-    write_tty(out, &screen, true);
 }
 
-fn draw_chat_screen(out: &mut impl Write, drawer: &Drawer, chat_input: &str) {
-    let (w, h) = board_dimensions();
-    let frame = drawer.render_chat_at(chat_input, w, h);
-    let screen = format!("\x1b[?2026h\x1b[H\x1b[J{frame}\x1b[?2026l");
-    write_tty(out, &screen, true);
+/// The screen, when there is one: what was painted last, and what is painted now.
+struct Shown {
+    painter: Painter,
+    on: bool,
+    last_rows: Vec<String>,
+    last_panes: Vec<Pane>,
+    last_size: (usize, usize),
 }
 
-enum KeyOutcome {
-    Continue,
-    Quit,
-    Send(PartyCommand),
-}
-
-fn handle_new_prompt_key(
-    key: KeyEvent,
-    drawer: &mut Drawer,
-    dir: &Path,
-    next_id: &mut u64,
-    new_prompt: &mut Option<String>,
-    out: &mut impl Write,
-) -> KeyOutcome {
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let Some(buf) = new_prompt.as_mut() else {
-        return KeyOutcome::Continue;
-    };
-    match key.code {
-        KeyCode::Char('c') | KeyCode::Char('d') if ctrl => return KeyOutcome::Quit,
-        KeyCode::Esc => {
-            *new_prompt = None;
-            draw_board_screen(out, drawer, dir, None);
-        }
-        KeyCode::Backspace => {
-            buf.pop();
-            draw_board_screen(out, drawer, dir, Some(buf));
-        }
-        KeyCode::Enter => {
-            let text = buf.trim().to_string();
-            *new_prompt = None;
-            if text.is_empty() {
-                draw_board_screen(out, drawer, dir, None);
-            } else {
-                drawer.leave_for_chat();
-                draw_chat_screen(out, drawer, "");
-                return KeyOutcome::Send(PartyCommand::NewTask {
-                    id: next_cmd_id(next_id),
-                    dir: dir.display().to_string(),
-                    text,
-                });
+impl Shown {
+    fn draw(&mut self, drawer: &mut Drawer) {
+        if self.on {
+            let (w, h) = screen_size();
+            let now = Instant::now();
+            drawer.cols = w;
+            drawer.rows = h;
+            drawer.page = h.saturating_sub(8).max(1);
+            if drawer.screen == Screen::Chat {
+                party_chat::clamp_scroll(drawer, w, h);
             }
-        }
-        KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-            buf.push(c);
-            draw_board_screen(out, drawer, dir, Some(buf));
-        }
-        _ => {}
-    }
-    KeyOutcome::Continue
-}
-
-fn handle_board_key(
-    key: KeyEvent,
-    drawer: &mut Drawer,
-    dir: &Path,
-    next_id: &mut u64,
-    new_prompt: &mut Option<String>,
-    chat_input: &str,
-    out: &mut impl Write,
-) -> KeyOutcome {
-    if new_prompt.is_some() {
-        return handle_new_prompt_key(key, drawer, dir, next_id, new_prompt, out);
-    }
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    if drawer.show_help {
-        return match key.code {
-            KeyCode::Char('c') | KeyCode::Char('d') if ctrl => KeyOutcome::Quit,
-            KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q') => {
-                drawer.show_help = false;
-                draw_board_screen(out, drawer, dir, None);
-                KeyOutcome::Continue
-            }
-            _ => KeyOutcome::Continue,
-        };
-    }
-
-    match key.code {
-        KeyCode::Char('q') | KeyCode::Char('c') | KeyCode::Char('d') if key.code == KeyCode::Char('q') || ctrl => KeyOutcome::Quit,
-        KeyCode::Char('?') => {
-            drawer.show_help = true;
-            draw_board_screen(out, drawer, dir, None);
-            KeyOutcome::Continue
-        }
-        KeyCode::Char('b') if ctrl => {
-            drawer.toggle_screen();
-            draw_chat_screen(out, drawer, chat_input);
-            KeyOutcome::Continue
-        }
-        KeyCode::Up | KeyCode::Char('k') => {
-            drawer.move_selection(-1);
-            draw_board_screen(out, drawer, dir, None);
-            KeyOutcome::Continue
-        }
-        KeyCode::Down | KeyCode::Char('j') => {
-            drawer.move_selection(1);
-            draw_board_screen(out, drawer, dir, None);
-            KeyOutcome::Continue
-        }
-        KeyCode::Enter => {
-            if drawer.selected_suggestion().is_some() {
-                return KeyOutcome::Continue;
-            }
-            let Some(task) = drawer.selected_task().map(|t| t.task.clone()) else {
-                return KeyOutcome::Continue;
+            drawer.expire(now);
+            drawer.observe(now);
+            let mut frame = drawer.frame_at(w, h, now);
+            self.last_rows = frame.rows.clone();
+            self.last_size = (w, h);
+            self.last_panes = match drawer.screen {
+                Screen::Chat => party_chat::chat_panes(drawer, w, h),
+                Screen::Board => party_board::board_panes(drawer, w, h),
             };
-            drawer.leave_for_chat();
-            draw_chat_screen(out, drawer, "");
-            KeyOutcome::Send(PartyCommand::Open { id: next_cmd_id(next_id), task })
-        }
-        KeyCode::Char('a') => {
-            let Some(task) = drawer.selected_suggestion().map(|t| t.task.clone()) else {
-                return KeyOutcome::Continue;
-            };
-            drawer.leave_for_chat();
-            draw_chat_screen(out, drawer, "");
-            KeyOutcome::Send(PartyCommand::Accept { id: next_cmd_id(next_id), task })
-        }
-        KeyCode::Char('x') => match drawer.selected_suggestion() {
-            Some(t) => KeyOutcome::Send(PartyCommand::Dismiss { id: next_cmd_id(next_id), task: t.task.clone() }),
-            None => KeyOutcome::Continue,
-        },
-        KeyCode::Char('r') => {
-            let id = next_cmd_id(next_id);
-            match drawer.resolve_or_reopen_command(id, None) {
-                Some(cmd) => KeyOutcome::Send(cmd),
-                None => KeyOutcome::Continue,
+            if let Some(sel) = drawer.selection.filter(|s| !s.is_click()) {
+                screen_selection::highlight(&mut frame.rows, &sel);
             }
+            self.painter.paint(&mut std::io::stdout(), frame, (w, h));
         }
-        KeyCode::Char('n') => {
-            *new_prompt = Some(String::new());
-            draw_board_screen(out, drawer, dir, Some(""));
-            KeyOutcome::Continue
-        }
-        _ => KeyOutcome::Continue,
     }
-}
 
-fn handle_chat_key(
-    key: KeyEvent,
-    drawer: &mut Drawer,
-    dir: &Path,
-    next_id: &mut u64,
-    chat_input: &mut String,
-    out: &mut impl Write,
-) -> KeyOutcome {
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    match key.code {
-        KeyCode::Char('b') if ctrl => {
-            drawer.toggle_screen();
-            draw_board_screen(out, drawer, dir, None);
-            KeyOutcome::Continue
+    /// Takes `line` in. Someone reading further up keeps their place while text comes in below.
+    fn take(&self, drawer: &mut Drawer, line: &PartyLine) {
+        let w = screen_size().0.saturating_sub(1).max(1);
+        let cw = party_chat::chat_pane_width(drawer, w);
+        let reading = self.on && drawer.chat_scroll > 0;
+        let before = if reading { party_chat::rows_in_all(drawer, cw) } else { 0 };
+        let said = drawer.draw(line);
+        if reading && drawer.chat_scroll > 0 {
+            drawer.chat_scroll += party_chat::rows_in_all(drawer, cw).saturating_sub(before);
         }
-        KeyCode::Char('c') | KeyCode::Char('d') if ctrl => {
-            if chat_input.is_empty() {
-                KeyOutcome::Quit
-            } else {
-                chat_input.clear();
-                draw_chat_screen(out, drawer, chat_input);
-                KeyOutcome::Continue
-            }
+        if !self.on && !said.is_empty() {
+            say(&said);
         }
-        KeyCode::PageUp => {
-            drawer.chat_scroll = drawer.chat_scroll.saturating_add(10);
-            draw_chat_screen(out, drawer, chat_input);
-            KeyOutcome::Continue
-        }
-        KeyCode::PageDown => {
-            drawer.chat_scroll = drawer.chat_scroll.saturating_sub(10);
-            draw_chat_screen(out, drawer, chat_input);
-            KeyOutcome::Continue
-        }
-        KeyCode::End if chat_input.is_empty() => {
-            drawer.chat_scroll = 0;
-            draw_chat_screen(out, drawer, chat_input);
-            KeyOutcome::Continue
-        }
-        KeyCode::Esc => KeyOutcome::Send(PartyCommand::Stop { id: next_cmd_id(next_id) }),
-        KeyCode::Backspace => {
-            chat_input.pop();
-            draw_chat_screen(out, drawer, chat_input);
-            KeyOutcome::Continue
-        }
-        KeyCode::Enter => {
-            let line = std::mem::take(chat_input);
-            match command_from_typed(typed(&line), drawer, dir, next_id) {
-                CommandAction::Quit => KeyOutcome::Quit,
-                CommandAction::ShowBoard => {
-                    drawer.screen = Screen::Board;
-                    draw_board_screen(out, drawer, dir, None);
-                    KeyOutcome::Continue
-                }
-                CommandAction::LocalNote(note) => {
-                    drawer.chat_entries.push(ChatEntry::Meta(note));
-                    draw_chat_screen(out, drawer, chat_input);
-                    KeyOutcome::Continue
-                }
-                CommandAction::Send(cmd) => {
-                    drawer.chat_scroll = 0;
-                    draw_chat_screen(out, drawer, chat_input);
-                    KeyOutcome::Send(cmd)
-                }
-                CommandAction::Nothing => {
-                    draw_chat_screen(out, drawer, chat_input);
-                    KeyOutcome::Continue
-                }
-            }
-        }
-        KeyCode::Char(c @ '1'..='9')
-            if !ctrl
-                && !key.modifiers.contains(KeyModifiers::ALT)
-                && chat_input.is_empty()
-                && drawer
-                    .open_questions
-                    .first()
-                    .is_some_and(|q| ((c as usize) - ('1' as usize)) < q.choices.len()) =>
-        {
-            let idx = (c as usize) - ('1' as usize);
-            let q = &drawer.open_questions[0];
-            KeyOutcome::Send(PartyCommand::Answer {
-                id: next_cmd_id(next_id),
-                question: q.id.clone(),
-                choice: q.choices[idx].clone(),
-            })
-        }
-        KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-            chat_input.push(c);
-            draw_chat_screen(out, drawer, chat_input);
-            KeyOutcome::Continue
-        }
-        _ => KeyOutcome::Continue,
     }
 }
 
@@ -1054,7 +1138,40 @@ pub async fn party_web_command(dir: &Path, mode: &str) -> i32 {
     }
 }
 
-/// `mode`: the name of the one given with `--mode`, or empty: a task then keeps its own.
+/// A key that leaves while there is no daemon to talk to.
+async fn left(tty: &mut Option<EventStream>) {
+    loop {
+        match next_tty_event(tty).await {
+            Some(Ok(TermEvent::Key(k))) if k.code == KeyCode::Char('q') || (k.modifiers.contains(KeyModifiers::CONTROL) && matches!(k.code, KeyCode::Char('c' | 'd'))) => return,
+            None | Some(Err(_)) => return,
+            _ => {}
+        }
+    }
+}
+
+/// What leaving says: the tasks go on, and how to get back to them.
+fn farewell(drawer: &Drawer) -> String {
+    let count = |status: &str| drawer.board.iter().filter(|t| t.status == status).count();
+    let (working, waiting) = (count("working"), count("waiting for you"));
+    if working + waiting == 0 {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if working > 0 {
+        parts.push(format!("{} still working", party_board::plural(working, "task")));
+    }
+    if waiting > 0 {
+        parts.push(format!("{} waiting for you", party_board::plural(waiting, "task")));
+    }
+    format!("{}. kael party opens the board again.\n", parts.join(", "))
+}
+
+enum Ended {
+    Left,
+    Lost,
+}
+
+/// `mode`: the name of the one given with `--mode`, or saved default.
 pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
     if kael_backend::is_in_a_turn() {
         eprintln!("kael party: {}", crate::repl::session::IN_A_TURN);
@@ -1069,119 +1186,381 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
         return 1;
     };
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let _raw_guard = if std::io::stdin().is_terminal() { RawModeGuard::enter().ok() } else { None };
-    let is_raw = _raw_guard.is_some();
-    let mut tty_events = is_raw.then(EventStream::new);
-    let mut typed_rx = (!is_raw).then(typed_lines);
+    let on = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let mut full = if on { FullScreen::enter().ok() } else { None };
+    let mut shown = Shown { painter: Painter::default(), on: full.is_some(), last_rows: Vec::new(), last_panes: Vec::new(), last_size: (0, 0) };
+    let mut tty = shown.on.then(EventStream::new);
+    let mut piped = (!shown.on).then(typed_lines);
     let mut drawer = Drawer::new(style);
-    if is_raw {
+    drawer.home_dir = dir.display().to_string();
+    drawer.state_dir = Some(state.clone());
+    drawer.board_mode = mode.to_string();
+    if shown.on {
+        drawer.motion = Motion::for_style(style);
         drawer.screen = Screen::Board;
+        drawer.tell(Role::Secondary, "◌ Starting Kael…");
+        shown.draw(&mut drawer);
     }
-    let mut next_id = 0u64;
-    let mut tries = 0;
-    let mut chat_input = String::new();
-    let mut new_prompt: Option<String> = None;
+    let (mut next_id, mut tries) = (0u64, 0);
     loop {
-        let hello = PartyHello { after: drawer.last, mode: mode.to_string(), epoch: drawer.epoch.clone() };
-        let Some((read, mut write)) = connect_party(&state, &dir, drawer.current_task.clone(), hello, &bin).await else {
+        let task = drawer.current_task.clone();
+        let board_mode = drawer.board_mode.clone();
+        let asked = if task.is_some() { drawer.task_mode.clone() } else { board_mode.clone() };
+        let hello = PartyHello { after: drawer.last, mode: asked.clone(), epoch: drawer.epoch.clone() };
+        let joined = tokio::select! {
+            joined = connect_party(&state, &dir, task.clone(), hello, &bin) => joined,
+            () = left(&mut tty) => return 0,
+        };
+        let Some((read, mut write)) = joined else {
             tries += 1;
             if tries > RECONNECT_TRIES {
-                eprintln!("kael party: the daemon cannot be reached");
+                drop(full.take());
+                eprintln!("✗ kael party: Kael's background service cannot be reached.\n  Run kael party to try again; kael doctor says what is wrong.");
                 return 1;
             }
-            tokio::time::sleep(Duration::from_millis(300 * u64::from(tries))).await;
+            drawer.tell(Role::Decide, &format!("◌ Reconnecting to Kael, try {tries} of {RECONNECT_TRIES}"));
+            shown.draw(&mut drawer);
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_millis(300 * u64::from(tries))) => {}
+                () = left(&mut tty) => return 0,
+            }
             continue;
         };
         tries = 0;
-        let mut lines = read.lines();
-        let mut out = std::io::stdout();
-        let lost = loop {
-            tokio::select! {
-                line = lines.next_line() => match line {
-                    Ok(Some(text)) => {
-                        let Some(line) = parse_line(&text) else { continue };
-                        let shown = drawer.draw(&line);
-                        if is_raw {
-                            match drawer.screen {
-                                Screen::Board => draw_board_screen(&mut out, &drawer, &dir, new_prompt.as_deref()),
-                                Screen::Chat => draw_chat_screen(&mut out, &drawer, &chat_input),
-                            }
-                        } else if !shown.is_empty() {
-                            write_tty(&mut out, &shown, false);
-                        }
-                    }
-                    _ => break true,
-                },
-                event = next_tty_event(&mut tty_events) => {
-                    let key = match event {
-                        Some(Ok(TermEvent::Resize(_, _))) => {
-                            match drawer.screen {
-                                Screen::Board => draw_board_screen(&mut out, &drawer, &dir, new_prompt.as_deref()),
-                                Screen::Chat => draw_chat_screen(&mut out, &drawer, &chat_input),
-                            }
-                            continue;
-                        }
-                        Some(Ok(TermEvent::Key(key))) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => key,
-                        _ => continue,
-                    };
-                    let outcome = match drawer.screen {
-                        Screen::Board => handle_board_key(key, &mut drawer, &dir, &mut next_id, &mut new_prompt, &chat_input, &mut out),
-                        Screen::Chat => handle_chat_key(key, &mut drawer, &dir, &mut next_id, &mut chat_input, &mut out),
-                    };
-                    match outcome {
-                        KeyOutcome::Continue => {}
-                        KeyOutcome::Quit => break false,
-                        KeyOutcome::Send(cmd) => {
-                            if write.write_all(format!("{}\n", write_command(&cmd)).as_bytes()).await.is_err() {
-                                break true;
-                            }
-                        }
-                    }
-                }
-                typed_line = next_piped_line(&mut typed_rx) => {
-                    let Some(typed_line) = typed_line else { break false };
-                    match command_from_typed(typed(&typed_line), &drawer, &dir, &mut next_id) {
-                        CommandAction::Quit => break false,
-                        CommandAction::Nothing => continue,
-                        CommandAction::ShowBoard => {
-                            drawer.screen = Screen::Board;
-                            write_tty(&mut out, &drawer.render_board(), false);
-                        }
-                        CommandAction::LocalNote(note) => {
-                            write_tty(&mut out, &format!("{}\n", style.dim(&format!("  {note}"))), false);
-                        }
-                        CommandAction::Send(cmd) => {
-                            if matches!(cmd, PartyCommand::Open { .. } | PartyCommand::NewTask { .. }) {
-                                drawer.screen = Screen::Chat;
-                            }
-                            if matches!(cmd, PartyCommand::Accept { .. }) {
-                                drawer.leave_for_chat();
-                            }
-                            if write.write_all(format!("{}\n", write_command(&cmd)).as_bytes()).await.is_err() {
-                                break true;
-                            }
-                        }
-                    }
-                }
-            }
-        };
-        if !lost {
-            return 0;
+        drawer.notice = None;
+        drawer.pending_modes.clear();
+        if task.is_some() && asked != board_mode {
+            let keep = PartyCommand::SetMode { id: "mode".into(), task: String::new(), mode: board_mode };
+            let _ = write.write_all(format!("{}\n", write_command(&keep)).as_bytes()).await;
         }
-        if is_raw {
-            drawer.chat_entries.push(ChatEntry::Warn("connection to daemon lost; reconnecting…".into()));
-            match drawer.screen {
-                Screen::Board => draw_board_screen(&mut out, &drawer, &dir, new_prompt.as_deref()),
-                Screen::Chat => draw_chat_screen(&mut out, &drawer, &chat_input),
+        match attend(&mut drawer, &mut shown, read, &mut write, &mut tty, &mut piped, &mut next_id).await {
+            Ended::Left => {
+                drop(full.take());
+                if shown.on {
+                    say(&farewell(&drawer));
+                }
+                return 0;
             }
-        } else {
-            write_tty(&mut out, &format!("\n{}\n", style.dim("  (the connection to the daemon was lost; joining again)")), false);
+            Ended::Lost if shown.on => {
+                drawer.tell(Role::Decide, "◌ Reconnecting to Kael");
+                shown.draw(&mut drawer);
+            }
+            Ended::Lost => say(&format!("\n{}\n", style.dim("  (the connection to the daemon was lost; joining again)"))),
         }
     }
 }
 
+/// How often an idle board refreshes task ages (`now`, `1m`, …).
+const SLOW_TICK: Duration = Duration::from_secs(15);
+
+fn timer(period: Duration) -> Interval {
+    let mut t = tokio::time::interval(period);
+    t.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    t
+}
+
+async fn next_tick(fast: &mut Interval, slow: &mut Interval, animating: bool) {
+    if animating {
+        fast.tick().await;
+    } else {
+        slow.tick().await;
+    }
+}
+
+/// Shows what the daemon sends and sends what the person does, until either goes away.
+async fn attend<R, W>(
+    drawer: &mut Drawer,
+    shown: &mut Shown,
+    read: R,
+    write: &mut W,
+    tty: &mut Option<EventStream>,
+    piped: &mut Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
+    next_id: &mut u64,
+) -> Ended
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut lines = read.lines();
+    let mut fast = timer(terminal_environment::detect(&|name| std::env::var(name).ok()).tick(motion::FRAME));
+    let mut slow = timer(SLOW_TICK);
+    loop {
+        shown.draw(drawer);
+        let send = tokio::select! {
+            _ = next_tick(&mut fast, &mut slow, drawer.animating(Instant::now())), if shown.on && drawer.needs_ticks() => None,
+            line = lines.next_line() => {
+                let Ok(Some(text)) = line else { return Ended::Lost };
+                let mut text = text;
+                for _ in 0..LINES_AT_ONCE {
+                    if let Some(line) = parse_line(&text) {
+                        if let PartyLine::WebLink { url, .. } = &line {
+                            open_browser(url);
+                        }
+                        shown.take(drawer, &line);
+                    }
+                    match lines.next_line().now_or_never() {
+                        Some(Ok(Some(next))) => text = next,
+                        Some(_) => return Ended::Lost,
+                        None => break,
+                    }
+                }
+                None
+            }
+            event = next_tty_event(tty) => match event {
+                Some(Ok(TermEvent::Key(key)))
+                    if matches!(key.code, KeyCode::Char('v' | 'V'))
+                        && key.modifiers == KeyModifiers::CONTROL
+                        && key.kind != KeyEventKind::Release
+                        && !drawer.show_help
+                        && !drawer.show_agents =>
+                {
+                    if can_paste(drawer) {
+                        match crate::app::host::clipboard::paste_from_clipboard(drawer.state_dir.as_deref()).await {
+                            Ok(text) => handle_paste(&text, drawer),
+                            Err(error) => drawer.tell(Role::Alert, &error),
+                        }
+                    } else {
+                        drawer.tell(Role::Secondary, "Press n first, then paste the task's message.");
+                    }
+                    None
+                }
+                Some(Ok(TermEvent::Paste(text))) => {
+                    if text.is_empty() && can_paste(drawer) {
+                        if let Ok(clip) = crate::app::host::clipboard::paste_from_clipboard(drawer.state_dir.as_deref()).await {
+                            if !clip.is_empty() {
+                                handle_paste(&clip, drawer);
+                            }
+                        }
+                    } else {
+                        let pasted = terminal_environment::sanitize_paste(&text);
+                        handle_paste(&pasted.text, drawer);
+                        if pasted.truncated {
+                            drawer.tell(Role::Decide, "the paste was too long: only the first 256 KiB was kept");
+                        }
+                    }
+                    None
+                }
+                Some(Ok(TermEvent::Key(key))) if key.kind != KeyEventKind::Release => {
+                    drawer.selection = None;
+                    match handle_key(key, drawer, next_id) {
+                        KeyOutcome::Continue => None,
+                        KeyOutcome::CopyLast => {
+                            copy_last_answer(drawer);
+                            None
+                        }
+                        KeyOutcome::Quit => return Ended::Left,
+                        KeyOutcome::Send(cmd) => Some(cmd),
+                    }
+                }
+                Some(Ok(TermEvent::Mouse(m))) if !drawer.show_help && !drawer.writing_new => {
+                    let cell = (usize::from(m.row), usize::from(m.column));
+                    if drawer.show_agents {
+                        match m.kind {
+                            MouseEventKind::ScrollUp => drawer.move_agent_selection(-1),
+                            MouseEventKind::ScrollDown => drawer.move_agent_selection(1),
+                            _ => {}
+                        }
+                        None
+                    } else {
+                    match m.kind {
+                        MouseEventKind::ScrollUp => {
+                            drawer.selection = None;
+                            match drawer.screen {
+                                Screen::Chat => drawer.chat_scroll = drawer.chat_scroll.saturating_add(3),
+                                Screen::Board => drawer.move_selection(-1),
+                            }
+                            None
+                        }
+                        MouseEventKind::ScrollDown => {
+                            drawer.selection = None;
+                            match drawer.screen {
+                                Screen::Chat => drawer.chat_scroll = drawer.chat_scroll.saturating_sub(3),
+                                Screen::Board => drawer.move_selection(1),
+                            }
+                            None
+                        }
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            if drawer.screen == Screen::Chat {
+                                let (w, h) = shown.last_size;
+                                match party_chat::sidebar_hit_at(drawer, w, h, cell.0, cell.1) {
+                                    Some(party_chat::SidebarHit::Agent(ord_idx)) => {
+                                        drawer.selection = None;
+                                        drawer.selected_agent = ord_idx.min(drawer.task_sub_agents.len().saturating_sub(1));
+                                        drawer.show_agents = true;
+                                        None
+                                    }
+                                    Some(party_chat::SidebarHit::AllAgents) => {
+                                        drawer.selection = None;
+                                        drawer.selected_agent = 0;
+                                        drawer.show_agents = true;
+                                        None
+                                    }
+                                    Some(party_chat::SidebarHit::Task { key, suggested }) => {
+                                        drawer.selection = None;
+                                        if suggested {
+                                            if drawer.board_tab == BoardTab::Scheduled {
+                                                drawer.set_board_tab(BoardTab::All);
+                                            }
+                                            if let Some(pos) = drawer.visible_tasks().iter().position(|t| t.task == key) {
+                                                drawer.selected = pos;
+                                            }
+                                            drawer.screen = Screen::Board;
+                                            return_none_cmd()
+                                        } else if drawer.current_task.as_deref() != Some(key.as_str()) {
+                                            drawer.leave_for_chat();
+                                            let id = format!("c{}", *next_id);
+                                            *next_id += 1;
+                                            Some(PartyCommand::Open { id, task: key })
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    None => {
+                                        let pane = screen_selection::pane_at(&shown.last_panes, cell);
+                                        drawer.selection = Some(Selection::within(pane, cell));
+                                        None
+                                    }
+                                }
+                            } else {
+                                let (w, h) = shown.last_size;
+                                if let Some(idx) = party_board::board_task_at(drawer, w, h, cell.0, cell.1) {
+                                    drawer.selection = None;
+                                    if drawer.board_tab == BoardTab::Scheduled {
+                                        drawer.selected_schedule = idx;
+                                        None
+                                    } else if drawer.selected == idx {
+                                        let clicked = drawer.visible_tasks().get(idx).map(|t| (t.task.clone(), t.group == "suggested"));
+                                        if let Some((key, false)) = clicked {
+                                            if drawer.current_task.as_deref() == Some(key.as_str()) {
+                                                drawer.screen = Screen::Chat;
+                                                return_none_cmd()
+                                            } else {
+                                                drawer.leave_for_chat();
+                                                let id = format!("c{}", *next_id);
+                                                *next_id += 1;
+                                                Some(PartyCommand::Open { id, task: key })
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        drawer.selected = idx;
+                                        None
+                                    }
+                                } else {
+                                    let pane = screen_selection::pane_at(&shown.last_panes, cell);
+                                    drawer.selection = Some(Selection::within(pane, cell));
+                                    None
+                                }
+                            }
+                        }
+                        MouseEventKind::Drag(MouseButton::Left) => {
+                            if let Some(sel) = drawer.selection.as_mut() {
+                                sel.drag_to(cell);
+                            }
+                            None
+                        }
+                        MouseEventKind::Up(MouseButton::Left) => {
+                            if let Some(sel) = drawer.selection.take().filter(|s| !s.is_click()) {
+                                let text = screen_selection::selected_text(&shown.last_rows, &sel);
+                                if !text.trim().is_empty() {
+                                    let lines = text.lines().count().max(1);
+                                    let stderr_tty = std::io::stderr().is_terminal() && drawer.style.enabled;
+                                    let copied = crate::app::host::clipboard::copy_to_clipboard(&text, stderr_tty).map(|by| (by, lines));
+                                    let ok = copied.is_ok();
+                                    let msg = screen_selection::copy_notice(copied);
+                                    drawer.tell(if ok { Role::Added } else { Role::Alert }, &msg);
+                                }
+                            }
+                            None
+                        }
+                        _ => None,
+                    }
+                    }
+                }
+                Some(Ok(_)) => None,
+                Some(Err(_)) | None => return Ended::Left,
+            },
+            line = next_piped_line(piped) => {
+                let Some(line) = line else { return Ended::Left };
+                match command_from_typed(typed(&line), drawer, next_id) {
+                    CommandAction::Quit => return Ended::Left,
+                    CommandAction::Nothing => None,
+                    CommandAction::CopyLast => {
+                        copy_last_answer(drawer);
+                        None
+                    }
+                    CommandAction::ShowBoard => {
+                        drawer.screen = Screen::Board;
+                        say(&drawer.render_board());
+                        None
+                    }
+                    CommandAction::ShowHelp => {
+                        say(&party_frame::help_text());
+                        None
+                    }
+                    CommandAction::ShowAgents => {
+                        let ordered = drawer.ordered_agents();
+                        if ordered.is_empty() {
+                            say("  No sub-agents in this task yet.\n");
+                        } else {
+                            let mut out = String::new();
+                            for idx in ordered {
+                                let a = &drawer.task_sub_agents[idx];
+                                out.push_str(&format!("  [{}] {} ({})\n", a.state, clean(&a.name), clean(&a.id)));
+                                if let Some(msg) = a.message.as_deref().filter(|m| !m.trim().is_empty()) {
+                                    out.push_str(&format!("    {}\n", clean(msg).lines().next().unwrap_or_default()));
+                                }
+                            }
+                            say(&out);
+                        }
+                        None
+                    }
+                    CommandAction::LocalNote(note) => {
+                        say(&format!("{}\n", drawer.style.dim(&format!("  {note}"))));
+                        None
+                    }
+                    CommandAction::Send(cmd) => {
+                        match cmd {
+                            PartyCommand::Open { .. } | PartyCommand::NewTask { .. } => drawer.screen = Screen::Chat,
+                            PartyCommand::Accept { .. } => drawer.leave_for_chat(),
+                            _ => {}
+                        }
+                        Some(cmd)
+                    }
+                }
+            }
+        };
+        if let Some(cmd) = send {
+            if write.write_all(format!("{}\n", write_command(&cmd)).as_bytes()).await.is_err() {
+                return Ended::Lost;
+            }
+        }
+    }
+}
+
+fn return_none_cmd() -> Option<PartyCommand> {
+    None
+}
+
+fn copy_last_answer(drawer: &mut Drawer) {
+    let Some(text) = party_chat::last_answer(drawer).map(str::to_string) else {
+        drawer.tell(Role::Secondary, "Nothing to copy yet.");
+        return;
+    };
+    let lines = text.lines().count().max(1);
+    let stderr_tty = std::io::stderr().is_terminal() && drawer.style.enabled;
+    let copied = crate::app::host::clipboard::copy_to_clipboard(&text, stderr_tty).map(|by| (by, lines));
+    let ok = copied.is_ok();
+    let msg = screen_selection::copy_notice(copied);
+    drawer.tell(if ok { Role::Added } else { Role::Alert }, &msg);
+}
+
 #[cfg(test)]
 mod tests {
+    use crossterm::event::KeyEvent;
+
+    use super::super::party_keys::{Typed, NO_SUGGESTION};
     use super::*;
 
     fn event(n: u64, event: PartyEvent) -> PartyLine {
@@ -1202,13 +1581,17 @@ mod tests {
             group: group.into(),
             updated_ms: 0,
             prompt: (group == "suggested").then(|| format!("Prompt of {title}")),
+            summary: None,
+            question: None,
+            todos: Vec::new(),
+            workers: Vec::new(),
+            grill: None,
         }
     }
 
-    fn board_key(drawer: &mut Drawer, code: KeyCode) -> (KeyOutcome, String) {
-        let (mut next_id, mut new_prompt, mut out) = (0u64, None, Vec::new());
-        let outcome = handle_board_key(KeyEvent::new(code, KeyModifiers::NONE), drawer, Path::new("/repo"), &mut next_id, &mut new_prompt, "", &mut out);
-        (outcome, String::from_utf8(out).unwrap())
+    fn board_key(drawer: &mut Drawer, code: KeyCode) -> KeyOutcome {
+        let mut next_id = 0u64;
+        handle_key(KeyEvent::new(code, KeyModifiers::NONE), drawer, &mut next_id)
     }
 
     #[test]
@@ -1221,7 +1604,7 @@ mod tests {
         assert!(!drawer.render_board().contains("Update the dependencies."), "only the selected suggestion is shown");
         drawer.move_selection(1);
         let shown = drawer.render_board();
-        assert!(shown.contains("Update the dependencies.\n") && shown.contains("Then run the tests.") && shown.contains("a accept"), "{shown}");
+        assert!(shown.contains("Update the dependencies.\n") && shown.contains("Then run the tests.") && shown.contains("/accept"), "{shown}");
         assert!(!shown.contains('\x1b'), "escape codes in the text are removed: {shown:?}");
     }
 
@@ -1230,14 +1613,15 @@ mod tests {
         let mut drawer = Drawer::new(Style::off());
         drawer.screen = Screen::Board;
         drawer.board = vec![board_task("s1", "Weekly deps", "suggested", "suggested"), board_task("t1", "First", "working", "resolved")];
-        assert!(matches!(board_key(&mut drawer, KeyCode::Enter).0, KeyOutcome::Continue));
+        assert!(matches!(board_key(&mut drawer, KeyCode::Enter), KeyOutcome::Continue));
         assert_eq!(drawer.screen, Screen::Board);
-        assert!(matches!(board_key(&mut drawer, KeyCode::Char('x')).0, KeyOutcome::Send(PartyCommand::Dismiss { ref task, .. }) if task == "s1"));
-        assert!(matches!(board_key(&mut drawer, KeyCode::Char('a')).0, KeyOutcome::Send(PartyCommand::Accept { ref task, .. }) if task == "s1"));
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('x')), KeyOutcome::Continue), "first x asks to confirm");
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('x')), KeyOutcome::Send(PartyCommand::Dismiss { ref task, .. }) if task == "s1"));
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('a')), KeyOutcome::Send(PartyCommand::Accept { ref task, .. }) if task == "s1"));
         assert_eq!(drawer.screen, Screen::Chat, "accepting opens the chat for the task's first turn");
         drawer.screen = Screen::Board;
         drawer.move_selection(1);
-        assert!(matches!(board_key(&mut drawer, KeyCode::Char('a')).0, KeyOutcome::Continue), "a does nothing on a task that is no suggestion");
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('a')), KeyOutcome::Continue), "a does nothing on a task that is no suggestion");
     }
 
     #[test]
@@ -1259,13 +1643,13 @@ mod tests {
         drawer.board = vec![board_task("t1", "First", "working", "important"), board_task("s1", "Deps", "suggested", "suggested")];
         let mut next_id = 0;
         assert_eq!(
-            command_from_typed(typed("/accept 2"), &drawer, Path::new("/repo"), &mut next_id),
+            command_from_typed(typed("/accept 2"), &mut drawer, &mut next_id),
             CommandAction::Send(PartyCommand::Accept { id: "c0".into(), task: "s1".into() })
         );
-        assert_eq!(command_from_typed(typed("/dismiss"), &drawer, Path::new("/repo"), &mut next_id), CommandAction::LocalNote(NO_SUGGESTION.into()));
+        assert_eq!(command_from_typed(typed("/dismiss"), &mut drawer, &mut next_id), CommandAction::LocalNote(NO_SUGGESTION.into()));
         drawer.move_selection(1);
         assert_eq!(
-            command_from_typed(typed("/dismiss"), &drawer, Path::new("/repo"), &mut next_id),
+            command_from_typed(typed("/dismiss"), &mut drawer, &mut next_id),
             CommandAction::Send(PartyCommand::Dismiss { id: "c1".into(), task: "s1".into() })
         );
     }
@@ -1384,8 +1768,9 @@ mod tests {
 
         let mut drawer = Drawer::new(Style::off());
         drawer.screen = Screen::Board;
-        let empty = drawer.render_board_at(80, 24);
-        assert!(empty.contains("No tasks yet — press n to start one"), "{empty}");
+        drawer.home_dir = "/repo".into();
+        let empty = drawer.frame(80, 24).text();
+        assert!(empty.contains("No tasks yet"), "{empty}");
         assert!(empty.contains("~/.config/kael/party-schedules.json"), "{empty}");
 
         drawer.board = vec![
@@ -1395,33 +1780,30 @@ mod tests {
             board_task("r1", "Update README", "resolved", "resolved"),
         ];
 
-        let wide = drawer.render_board_at(120, 34);
-        assert!(wide.contains("KAEL PARTY · Board") && wide.contains("● 1 waiting"), "{wide}");
-        assert!(wide.contains("↑↓ move · Enter open · n new · a accept · x dismiss · r resolve · ? help · q quit"), "{wide}");
+        let wide = drawer.frame(120, 34).text();
+        assert!(wide.contains("KAEL PARTY") && wide.contains("● 1 waiting"), "{wide}");
+        assert!(wide.contains("[Enter] open") && wide.contains("[n] new") && wide.contains("[q] leave"), "{wide}");
         assert!(wide.lines().all(|l| display_width(l) <= 120), "{wide}");
 
-        let standard = drawer.render_board_at(80, 24);
-        assert!(standard.contains("KAEL PARTY · Board") && standard.contains("● 1 waiting"), "{standard}");
-        assert!(standard.contains("? help") && standard.contains("q quit"), "{standard}");
+        let standard = drawer.frame(80, 24).text();
+        assert!(standard.contains("KAEL PARTY") && standard.contains("● 1 waiting"), "{standard}");
+        assert!(standard.contains("[?] keys") && standard.contains("[q] leave"), "{standard}");
         assert!(standard.lines().all(|l| display_width(l) <= 80), "{standard}");
 
-        let narrow = drawer.render_board_at(60, 24);
-        assert!(narrow.contains("↑↓ · ↵ open · n new · a/x · ? help · q"), "{narrow}");
+        let narrow = drawer.frame(60, 24).text();
+        assert!(narrow.contains("[Enter] open") && narrow.contains("[q] leave"), "{narrow}");
         assert!(narrow.lines().all(|l| display_width(l) <= 60), "{narrow}");
 
-        assert_eq!(
-            drawer.render_board_at(36, 8),
-            "Terminal too small (need 40×10)\nResize window or press q to quit\n"
-        );
-        assert_eq!(
-            drawer.render_board_at(40, 9),
-            "Terminal too small (need 40×10)\nResize window or press q to quit\n"
-        );
+        let too_small_w = drawer.frame(36, 8).text();
+        assert!(too_small_w.contains("Too small: need 40×10") && too_small_w.contains("Ctrl-C leaves"), "{too_small_w}");
+        let too_small_h = drawer.frame(40, 9).text();
+        assert!(too_small_h.contains("Too small: need 40×10") && too_small_h.contains("Ctrl-C leaves"), "{too_small_h}");
     }
 
     #[test]
     fn no_color_board_has_zero_escapes_and_distinct_semantic_glyphs() {
         let mut drawer = Drawer::new(Style::off());
+        drawer.screen = Screen::Board;
         drawer.board = vec![
             board_task("t1", "Need decision", "waiting for you", "important"),
             board_task("t2", "Running checks", "working", "important"),
@@ -1430,18 +1812,128 @@ mod tests {
             board_task("s1", "Nightly sweep", "suggested", "suggested"),
             board_task("r1", "Old fix", "resolved", "resolved"),
         ];
-        let plain = drawer.render_board_at(100, 24);
+        let plain = drawer.frame(120, 32).text();
         assert!(!plain.contains('\x1b'), "{plain:?}");
-        assert!(!plain.contains('['), "{plain}");
-        for expected in ["● waiting", "◌ working", "✓ ready", "✗ failed", "◇ schedule", "resolved"] {
+        assert!(!plain.contains("[waiting]") && !plain.contains("[working]") && !plain.contains("[ready]"), "{plain}");
+        for expected in ["● Need decision", "Needs input", "◌ Running checks", "Working", "✓ PR ready", "Ready", "✗ Build broke", "Failed", "◇ Nightly sweep", "Suggested", "· Old fix", "Resolved"] {
             assert!(plain.contains(expected), "missing {expected} in:\n{plain}");
         }
 
         let mut colored_drawer = Drawer::new(Style::on());
+        colored_drawer.screen = Screen::Board;
         colored_drawer.board = drawer.board;
-        let colored = colored_drawer.render_board_at(100, 24);
+        let colored = colored_drawer.frame(100, 24).text();
         assert!(colored.contains('\x1b'), "color mode emits SGR codes");
-        assert_eq!(crate::render::strip_ansi(&colored), plain);
+        assert!(colored.lines().all(|l| crate::render::display_width(l) <= 100), "{colored}");
+    }
+
+    #[test]
+    fn two_line_task_cards_tabs_and_live_filter_on_board() {
+        use kael_turn::domain::party_event::BoardSchedule;
+
+        let mut drawer = Drawer::new(Style::off());
+        drawer.screen = Screen::Board;
+        let mut t1 = board_task("t1", "Fix auth", "waiting for you", "important");
+        t1.summary = Some("Run cargo test?".into());
+        let mut t2 = board_task("t2", "Clippy cleanup", "working", "important");
+        t2.summary = Some("cargo clippy".into());
+        let s1 = board_task("s1", "Weekly deps", "suggested", "suggested");
+        drawer.draw(&PartyLine::Board { tasks: vec![t1, t2, s1] });
+        drawer.draw(&PartyLine::Schedules {
+            schedules: vec![BoardSchedule {
+                id: "deps".into(),
+                title: "Dependency check".into(),
+                dir: "/repo".into(),
+                every: "0 9 * * 1".into(),
+                prompt: "Audit Cargo.lock for updates.".into(),
+            }],
+        });
+
+        let all_view = drawer.frame(120, 30).text();
+        assert!(all_view.contains("All (3)") && all_view.contains("Suggested (1)") && all_view.contains("Scheduled (1)"), "{all_view}");
+        assert!(all_view.contains("▸ ● Fix auth") && all_view.contains("Needs input · Run cargo test?"), "{all_view}");
+        assert!(all_view.contains("◌ Clippy cleanup") && all_view.contains("Working · cargo clippy"), "{all_view}");
+
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char(']')), KeyOutcome::Continue));
+        assert_eq!(drawer.board_tab, BoardTab::Suggested);
+        let sug_view = drawer.frame(120, 30).text();
+        assert!(sug_view.contains("Weekly deps") && !sug_view.contains("Fix auth"), "{sug_view}");
+
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('l')), KeyOutcome::Continue));
+        assert_eq!(drawer.board_tab, BoardTab::Scheduled);
+        let sched_view = drawer.frame(120, 30).text();
+        assert!(sched_view.contains("Dependency check") && sched_view.contains("0 9 * * 1") && sched_view.contains("Audit Cargo.lock"), "{sched_view}");
+
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('h')), KeyOutcome::Continue));
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('[')), KeyOutcome::Continue));
+        assert_eq!(drawer.board_tab, BoardTab::All);
+
+        board_key(&mut drawer, KeyCode::Char('/'));
+        assert!(drawer.filtering);
+        for c in "clippy".chars() {
+            board_key(&mut drawer, KeyCode::Char(c));
+        }
+        let filtered = drawer.frame(120, 30).text();
+        assert!(filtered.contains("Clippy cleanup") && !filtered.contains("Fix auth"), "{filtered}");
+        board_key(&mut drawer, KeyCode::Enter);
+        assert!(!drawer.filtering);
+        assert_eq!(drawer.selected_task().map(|t| t.task.as_str()), Some("t2"));
+        board_key(&mut drawer, KeyCode::Esc);
+        assert!(drawer.board_filter.is_empty());
+    }
+
+    #[test]
+    fn board_inspector_renders_plan_question_and_answers_or_replies_from_board() {
+        use kael_backend::{Todo, TodoState};
+        use kael_turn::domain::party_event::BoardQuestion;
+
+        let mut drawer = Drawer::new(Style::off());
+        drawer.screen = Screen::Board;
+        let mut t1 = board_task("t1", "Release prep", "waiting for you", "important");
+        t1.summary = Some("Run cargo test?".into());
+        t1.question = Some(BoardQuestion {
+            id: "q7".into(),
+            ask: "Bash".into(),
+            summary: "Run cargo test?".into(),
+            choices: vec!["allow".into(), "always".into(), "deny".into()],
+        });
+        t1.todos = vec![
+            Todo { text: "Update version".into(), state: TodoState::Done },
+            Todo { text: "Run full suite".into(), state: TodoState::Doing },
+            Todo { text: "Tag release".into(), state: TodoState::Open },
+        ];
+        drawer.draw(&PartyLine::Board { tasks: vec![t1] });
+
+        let view = drawer.frame(120, 30).text();
+        assert!(view.contains("Permission needed · Bash") && view.contains("1 Allow once") && view.contains("2 Always allow"), "{view}");
+        assert!(view.contains("PLAN") && view.contains("1/3") && view.contains("✓ Update version") && view.contains("● Run full suite") && view.contains("○ Tag release"), "{view}");
+        assert!(!view.contains("It is working. Enter follows it live."));
+
+        let ans = board_key(&mut drawer, KeyCode::Char('1'));
+        assert!(matches!(
+            ans,
+            KeyOutcome::Send(PartyCommand::AnswerTask { ref task, ref question, ref choice, .. })
+                if task == "t1" && question == "q7" && choice == "allow"
+        ));
+        assert_eq!(drawer.screen, Screen::Board);
+
+        board_key(&mut drawer, KeyCode::Char('i'));
+        assert!(drawer.replying);
+        for c in "ship it".chars() {
+            board_key(&mut drawer, KeyCode::Char(c));
+        }
+        let reply_frame = drawer.frame(120, 30);
+        assert!(reply_frame.cursor.is_some());
+        assert!(reply_frame.text().contains("REPLY TO TASK") && reply_frame.text().contains("› ship it"));
+
+        let sent = board_key(&mut drawer, KeyCode::Enter);
+        assert!(matches!(
+            sent,
+            KeyOutcome::Send(PartyCommand::SendTask { ref task, ref text, .. })
+                if task == "t1" && text == "ship it"
+        ));
+        assert_eq!(drawer.screen, Screen::Board);
+        assert!(!drawer.replying);
     }
 
     #[test]
@@ -1452,25 +1944,24 @@ mod tests {
         drawer.screen = Screen::Board;
         assert!(!drawer.show_help);
 
-        let (outcome, rendered) = board_key(&mut drawer, KeyCode::Char('?'));
-        assert!(matches!(outcome, KeyOutcome::Continue));
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('?')), KeyOutcome::Continue));
         assert!(drawer.show_help);
-        assert!(rendered.starts_with("\x1b[?2026h\x1b[H\x1b[J") && rendered.ends_with("\x1b[?2026l"));
 
         for w in [60, 80, 120] {
-            let help = drawer.render_board_at(w, 24);
-            assert!(help.contains("BOARD KEYS") && help.contains("LIVE TASK KEYS"), "{help}");
+            let help = drawer.frame(w, 24).text();
+            assert!(help.contains("Keys") && help.contains("BOARD"), "{help}");
+            if w >= 84 {
+                assert!(help.contains("TASK"), "{help}");
+            }
             assert!(help.lines().all(|l| display_width(l) <= w), "overflow at {w}: {help}");
         }
 
-        let (outcome, _) = board_key(&mut drawer, KeyCode::Esc);
-        assert!(matches!(outcome, KeyOutcome::Continue));
+        assert!(matches!(board_key(&mut drawer, KeyCode::Esc), KeyOutcome::Continue));
         assert!(!drawer.show_help);
 
         board_key(&mut drawer, KeyCode::Char('?'));
         assert!(drawer.show_help);
-        let (outcome, _) = board_key(&mut drawer, KeyCode::Char('q'));
-        assert!(matches!(outcome, KeyOutcome::Continue));
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('q')), KeyOutcome::Continue));
         assert!(!drawer.show_help);
     }
 
@@ -1478,21 +1969,12 @@ mod tests {
     fn new_task_composer_renders_ruled_block_and_synchronized_redraw() {
         let mut drawer = Drawer::new(Style::off());
         drawer.screen = Screen::Board;
-        let (mut next_id, mut new_prompt, mut out) = (0u64, None, Vec::new());
-        let outcome = handle_board_key(
-            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
-            &mut drawer,
-            Path::new("/repo"),
-            &mut next_id,
-            &mut new_prompt,
-            "",
-            &mut out,
-        );
+        drawer.home_dir = "/repo".into();
+        let outcome = board_key(&mut drawer, KeyCode::Char('n'));
         assert!(matches!(outcome, KeyOutcome::Continue));
-        assert_eq!(new_prompt.as_deref(), Some(""));
-        let screen = String::from_utf8(out).unwrap();
-        assert!(screen.starts_with("\x1b[?2026h\x1b[H\x1b[J") && screen.ends_with("\x1b[?2026l"));
-        assert!(screen.contains("NEW TASK") && screen.contains("in /repo") && screen.contains("Enter start · Esc cancel"), "{screen}");
+        assert!(drawer.writing_new);
+        let screen = drawer.frame(100, 24).text();
+        assert!(screen.contains("New task") && screen.contains("in /repo") && screen.contains("Enter start") && screen.contains("Esc close"), "{screen}");
     }
 
     #[test]
@@ -1524,16 +2006,18 @@ mod tests {
         assert_eq!(typed("/quit"), Typed::Quit);
         assert_eq!(typed("/board"), Typed::Board);
         assert_eq!(typed("/new fix tests"), Typed::New("fix tests".into()));
-        assert_eq!(typed("/new   "), Typed::Nothing);
+        assert!(matches!(typed("/new   "), Typed::Wrong(_)));
         assert_eq!(typed("/open 2"), Typed::Open("2".into()));
         assert_eq!(typed("/resolve"), Typed::Resolve(None));
         assert_eq!(typed("/resolve t1"), Typed::Resolve(Some("t1".into())));
         assert_eq!(typed("/reopen"), Typed::Reopen(None));
         assert_eq!(typed("/reopen 1"), Typed::Reopen(Some("1".into())));
+        assert_eq!(typed("/rename"), Typed::Rename(None));
+        assert_eq!(typed("/rename Fix auth flow"), Typed::Rename(Some("Fix auth flow".into())));
         assert_eq!(typed("/answer allow"), Typed::Answer("allow".into()));
         assert_eq!(typed("/answer q1 deny"), Typed::Answer("q1 deny".into()));
         assert_eq!(typed("/answer keep fixing"), Typed::Answer("keep fixing".into()));
-        assert_eq!(typed("/answer"), Typed::Nothing);
+        assert!(matches!(typed("/answer"), Typed::Wrong(_)));
         assert_eq!(typed("   "), Typed::Nothing);
     }
 
@@ -1591,11 +2075,10 @@ mod tests {
     #[test]
     fn answer_command_and_numbered_key_selection() {
         let mut drawer = Drawer::new(Style::off());
-        let dir = Path::new("/repo");
         let mut next_id = 0u64;
 
         assert_eq!(
-            command_from_typed(typed("/answer allow"), &drawer, dir, &mut next_id),
+            command_from_typed(typed("/answer allow"), &mut drawer, &mut next_id),
             CommandAction::LocalNote("no open question to answer".into())
         );
 
@@ -1619,51 +2102,39 @@ mod tests {
         ));
 
         assert_eq!(
-            command_from_typed(typed("/answer always"), &drawer, dir, &mut next_id),
+            command_from_typed(typed("/answer always"), &mut drawer, &mut next_id),
             CommandAction::Send(PartyCommand::Answer { id: "c0".into(), question: "q1".into(), choice: "always".into() })
         );
         assert_eq!(
-            command_from_typed(typed("/answer q2 2"), &drawer, dir, &mut next_id),
+            command_from_typed(typed("/answer q2 2"), &mut drawer, &mut next_id),
             CommandAction::Send(PartyCommand::Answer { id: "c1".into(), question: "q2".into(), choice: "no".into() })
         );
         assert_eq!(
-            command_from_typed(typed("/answer q99 yes"), &drawer, dir, &mut next_id),
+            command_from_typed(typed("/answer q99 yes"), &mut drawer, &mut next_id),
             CommandAction::LocalNote("no open question [q99]".into())
         );
 
-        let mut chat_input = String::new();
-        let mut out = Vec::new();
-        let outcome = handle_chat_key(
-            KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
-            &mut drawer,
-            dir,
-            &mut next_id,
-            &mut chat_input,
-            &mut out,
+        assert!(
+            matches!(handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE), &mut drawer, &mut next_id), KeyOutcome::Continue),
+            "digits within CARD_GRACE do not fire immediately"
         );
+        drawer.asked_at = None;
+        let outcome = handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE), &mut drawer, &mut next_id);
         assert!(matches!(
             outcome,
             KeyOutcome::Send(PartyCommand::Answer { ref id, ref question, ref choice })
                 if id == "c2" && question == "q1" && choice == "always"
         ));
 
-        chat_input.push_str("hello ");
-        let typing_outcome = handle_chat_key(
-            KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
-            &mut drawer,
-            dir,
-            &mut next_id,
-            &mut chat_input,
-            &mut out,
-        );
+        drawer.input.set("hello ");
+        let typing_outcome = handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE), &mut drawer, &mut next_id);
         assert!(matches!(typing_outcome, KeyOutcome::Continue));
-        assert_eq!(chat_input, "hello 1");
+        assert_eq!(drawer.input.text(), "hello 1");
     }
 
     #[test]
     fn answer_command_multi_word_choices_with_and_without_question_id() {
         let mut drawer = Drawer::new(Style::off());
-        let dir = Path::new("/repo");
         let mut next_id = 0u64;
 
         drawer.draw(&event(
@@ -1686,7 +2157,7 @@ mod tests {
         ));
 
         assert_eq!(
-            command_from_typed(typed("/answer keep fixing"), &drawer, dir, &mut next_id),
+            command_from_typed(typed("/answer keep fixing"), &mut drawer, &mut next_id),
             CommandAction::Send(PartyCommand::Answer {
                 id: "c0".into(),
                 question: "q1".into(),
@@ -1694,7 +2165,7 @@ mod tests {
             })
         );
         assert_eq!(
-            command_from_typed(typed("/answer q2 keep fixing"), &drawer, dir, &mut next_id),
+            command_from_typed(typed("/answer q2 keep fixing"), &mut drawer, &mut next_id),
             CommandAction::Send(PartyCommand::Answer {
                 id: "c1".into(),
                 question: "q2".into(),
@@ -1702,7 +2173,7 @@ mod tests {
             })
         );
         assert_eq!(
-            command_from_typed(typed("/answer q99 yes"), &drawer, dir, &mut next_id),
+            command_from_typed(typed("/answer q99 yes"), &mut drawer, &mut next_id),
             CommandAction::LocalNote("no open question [q99]".into())
         );
     }
@@ -1710,7 +2181,6 @@ mod tests {
     #[test]
     fn out_of_range_digit_types_into_chat_input() {
         let mut drawer = Drawer::new(Style::off());
-        let dir = Path::new("/repo");
         let mut next_id = 0u64;
         drawer.draw(&event(
             1,
@@ -1721,27 +2191,17 @@ mod tests {
                 choices: vec!["yes".into(), "no".into()],
             },
         ));
+        drawer.asked_at = None;
 
-        let mut chat_input = String::new();
-        let mut out = Vec::new();
-        let outcome = handle_chat_key(
-            KeyEvent::new(KeyCode::Char('5'), KeyModifiers::NONE),
-            &mut drawer,
-            dir,
-            &mut next_id,
-            &mut chat_input,
-            &mut out,
-        );
+        let outcome = handle_key(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::NONE), &mut drawer, &mut next_id);
         assert!(matches!(outcome, KeyOutcome::Continue));
-        assert_eq!(chat_input, "5");
+        assert_eq!(drawer.input.text(), "5");
     }
 
     #[test]
     fn ctrl_b_from_board_to_chat_redisplays_open_questions() {
         let mut drawer = Drawer::new(Style::off());
-        let dir = Path::new("/repo");
         let mut next_id = 0u64;
-        let mut new_prompt = None;
 
         drawer.draw(&event(
             1,
@@ -1752,23 +2212,15 @@ mod tests {
                 choices: vec!["allow".into(), "deny".into()],
             },
         ));
+        drawer.input.set("draft");
         drawer.screen = Screen::Board;
 
-        let mut out = Vec::new();
-        let outcome = handle_board_key(
-            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL),
-            &mut drawer,
-            dir,
-            &mut next_id,
-            &mut new_prompt,
-            "draft",
-            &mut out,
-        );
+        let outcome = handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL), &mut drawer, &mut next_id);
         assert!(matches!(outcome, KeyOutcome::Continue));
         assert_eq!(drawer.screen, Screen::Chat);
-        let rendered = String::from_utf8(out).expect("utf8 output");
-        assert!(rendered.contains("[q1] permission: run tests"), "{rendered}");
-        assert!(rendered.contains("press 1..2 or /answer <choice>"), "{rendered}");
+        let rendered = drawer.frame(100, 24).text();
+        assert!(rendered.contains("Permission needed · permission") && rendered.contains("run tests"), "{rendered}");
+        assert!(rendered.contains("1 Allow once") && rendered.contains("2 Deny"), "{rendered}");
         assert!(rendered.contains("› draft"), "{rendered}");
     }
 
@@ -2160,33 +2612,166 @@ mod tests {
             },
         ));
 
+        drawer.input.set("draft");
         for (w, h) in [(120, 30), (80, 24), (60, 20)] {
-            let frame = drawer.render_chat_at("draft", w, h);
+            let frame = drawer.frame(w, h).text();
             assert!(!frame.contains('\x1b'), "NO_COLOR frame has escapes at {w}x{h}");
             assert!(frame.lines().all(|l| display_width(l) <= w), "overflow at {w}x{h}:\n{frame}");
             assert!(frame.contains("Fix login") && frame.contains("● waiting"), "{frame}");
             assert!(frame.contains("you") && frame.contains("opus") && frame.contains("Checking now."), "{frame}");
             assert!(!frame.contains("status: working") && !frame.contains("status: waiting"), "no status spam in transcript:\n{frame}");
-            assert!(frame.contains("╭─") && frame.contains("[q1] Bash: ls -la") && frame.contains("press 1..2 or /answer <choice>"), "{frame}");
+            assert!(frame.contains("╭─") && frame.contains("Permission needed · Bash") && frame.contains("ls -la") && frame.contains("1 Allow once") && frame.contains("2 Deny"), "{frame}");
             assert!(frame.contains("› draft"), "{frame}");
         }
 
-        assert_eq!(
-            drawer.render_chat_at("", 36, 8),
-            "Terminal too small (need 40×10)\nResize window or press q to quit\n"
-        );
+        let small = drawer.frame(36, 8).text();
+        assert!(small.contains("Too small: need 40×10") && small.contains("Ctrl-C leaves"), "{small}");
 
         let mut colored = Drawer::new(Style::on());
         colored.draw(&PartyLine::Joined { task: "t1".into(), dir: "/repo".into(), mode: "ask".into(), first: 0, last: 0, terminals: 1, epoch: "e1".into() });
         colored.draw(&event(1, PartyEvent::User { text: "hi".into() }));
-        let painted = colored.render_chat_at("", 80, 24);
+        let painted = colored.frame(80, 24).text();
         assert!(painted.contains('\x1b'));
         assert!(painted.lines().all(|l| display_width(l) <= 80), "{painted}");
 
-        let (mut next_id, mut input, mut out) = (0u64, String::new(), Vec::new());
-        handle_chat_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE), &mut drawer, Path::new("/repo"), &mut next_id, &mut input, &mut out);
+        let mut next_id = 0u64;
+        handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE), &mut drawer, &mut next_id);
         assert_eq!(drawer.chat_scroll, 10);
-        handle_chat_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &mut drawer, Path::new("/repo"), &mut next_id, &mut input, &mut out);
+        handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &mut drawer, &mut next_id);
         assert_eq!(drawer.chat_scroll, 0);
+    }
+
+    #[test]
+    fn motion_starts_on_changes_and_settles_back_to_idle() {
+        let t0 = Instant::now();
+        let mut drawer = Drawer::new(Style::on());
+        drawer.motion = Motion::MOVING;
+        drawer.screen = Screen::Board;
+        drawer.board_mode = "ask".into();
+        drawer.cols = 100;
+        drawer.observe(t0);
+        assert!(drawer.animating(t0), "initial screen reveal animates");
+        let t1 = t0 + motion::BLOCK_TIME + Duration::from_millis(10);
+        drawer.expire(t1);
+        drawer.observe(t1);
+        assert!(!drawer.animating(t1), "initial screen settles");
+
+        drawer.show_help = true;
+        drawer.observe(t1);
+        assert!(drawer.animating(t1));
+        let scrim_frame = drawer.frame_at(100, 24, t1).text();
+        assert!(!scrim_frame.contains("Keys"), "dialog waits while scrim dims");
+        let t2 = t1 + motion::OPEN_TIME + Duration::from_millis(10);
+        drawer.expire(t2);
+        drawer.observe(t2);
+        assert!(!drawer.animating(t2), "dialog settles after OPEN_TIME");
+        assert!(drawer.frame_at(100, 24, t2).text().contains("Keys"));
+        drawer.show_help = false;
+
+        drawer.board_mode = "plan".into();
+        drawer.observe(t2);
+        assert!(drawer.animating(t2));
+        let mid = drawer.frame_at(100, 24, t2 + motion::ERASE_CHAR * 2).text();
+        assert!(!mid.contains("PLAN"), "mid-swap does not jump straight to plan: {mid}");
+        let t3 = t2 + motion::swap_time(3, 4) + Duration::from_millis(10);
+        drawer.expire(t3);
+        drawer.observe(t3);
+        assert!(!drawer.animating(t3));
+        assert!(drawer.frame_at(100, 24, t3).text().contains("PLAN"));
+    }
+
+    #[test]
+    fn working_state_animates_loop_meter_and_still_mode_never_ticks() {
+        let t0 = Instant::now();
+        let mut moving = Drawer::new(Style::on());
+        moving.motion = Motion::MOVING;
+        moving.started = t0;
+        moving.draw(&PartyLine::Joined { task: "t1".into(), dir: "/repo".into(), mode: "ask".into(), first: 0, last: 0, terminals: 1, epoch: "e1".into() });
+        moving.draw(&event(1, PartyEvent::Status { status: "working".into() }));
+        moving.observe(t0);
+        assert!(moving.animating(t0) && moving.needs_ticks());
+        let a = moving.frame_at(80, 24, t0).text();
+        let b = moving.frame_at(80, 24, t0 + motion::LOOP_STEP).text();
+        assert_ne!(a, b, "working loop meter advances between steps");
+        assert!(a.contains("working") && b.contains("working"));
+
+        let mut still = Drawer::new(Style::off());
+        still.draw(&PartyLine::Joined { task: "t1".into(), dir: "/repo".into(), mode: "ask".into(), first: 0, last: 0, terminals: 1, epoch: "e1".into() });
+        still.draw(&event(1, PartyEvent::Status { status: "working".into() }));
+        still.show_help = true;
+        still.observe(t0);
+        assert!(!still.animating(t0) && !still.needs_ticks(), "still screen never asks for frames");
+        let plain = still.frame_at(80, 24, t0).text();
+        assert!(!plain.contains('\x1b') && plain.contains("Keys"), "still screen shows final frame with zero escapes");
+    }
+
+    #[test]
+    fn new_board_task_flashes_then_settles_and_status_flip_blinks() {
+        let t0 = Instant::now();
+        let mut drawer = Drawer::new(Style::on());
+        drawer.motion = Motion::MOVING;
+        drawer.screen = Screen::Board;
+        drawer.cols = 100;
+        drawer.draw(&PartyLine::Board { tasks: vec![board_task("t1", "First", "ready for review", "important")] });
+        drawer.observe(t0);
+        let t1 = t0 + motion::BLOCK_TIME + Duration::from_millis(10);
+        drawer.expire(t1);
+        drawer.observe(t1);
+        assert!(!drawer.animating(t1));
+
+        drawer.draw(&PartyLine::Board {
+            tasks: vec![
+                board_task("t1", "First", "ready for review", "important"),
+                board_task("t2", "Second", "ready for review", "important"),
+            ],
+        });
+        drawer.observe(t1);
+        assert!(drawer.animating(t1));
+        assert!(drawer.frame_at(100, 24, t1).text().contains("\x1b[7m"), "new task flashes");
+        let t2 = t1 + motion::ARRIVE_TIME + Duration::from_millis(10);
+        drawer.expire(t2);
+        drawer.observe(t2);
+        assert!(!drawer.animating(t2));
+        assert!(!drawer.frame_at(100, 24, t2).text().contains("\x1b[7m"), "flash ends");
+
+        drawer.draw(&PartyLine::Board {
+            tasks: vec![
+                board_task("t1", "First", "waiting for you", "important"),
+                board_task("t2", "Second", "ready for review", "important"),
+            ],
+        });
+        drawer.observe(t2);
+        assert!(drawer.animating(t2));
+        let t3 = t2 + motion::blink_time(motion::REVIEW_BLINKS) + Duration::from_millis(10);
+        drawer.expire(t3);
+        drawer.observe(t3);
+        assert!(!drawer.animating(t3), "attention blink settles");
+    }
+
+    #[test]
+    fn paste_targets_chat_and_new_task_and_guards_board_and_help() {
+        let mut drawer = Drawer::new(Style::off());
+        drawer.screen = Screen::Board;
+        assert!(!can_paste(&drawer));
+        handle_paste(" file:///tmp/shot.png ", &mut drawer);
+        assert!(drawer.notice.as_ref().is_some_and(|(_, msg)| msg.contains("Press n first")));
+
+        drawer.writing_new = true;
+        assert!(can_paste(&drawer));
+        handle_paste(" file:///tmp/shot.png ", &mut drawer);
+        assert_eq!(drawer.new_task.text(), " file:///tmp/shot.png ");
+        assert!(drawer.notice.is_none());
+
+        drawer.show_help = true;
+        assert!(!can_paste(&drawer));
+        handle_paste("ignored", &mut drawer);
+        assert_eq!(drawer.new_task.text(), " file:///tmp/shot.png ");
+
+        drawer.show_help = false;
+        drawer.writing_new = false;
+        drawer.screen = Screen::Chat;
+        assert!(can_paste(&drawer));
+        handle_paste(" file:///tmp/other.png ", &mut drawer);
+        assert_eq!(drawer.input.text(), " file:///tmp/other.png ");
     }
 }

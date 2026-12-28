@@ -47,6 +47,8 @@ pub enum PartyEvent {
     /// `status`: `answered`, `no_route`, `failed` or `cancelled`.
     TurnEnded { turn: u64, status: String, text: String },
     Terminals { count: usize },
+    /// The task's permission mode from here on, by its name (`ask`, `edit`, `plan`, `auto`).
+    Mode { mode: String },
     Status { status: String },
     Question { id: String, ask: String, summary: String, choices: Vec<String> },
     Answered { id: String, choice: String, by: String },
@@ -98,6 +100,35 @@ pub struct Numbered {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardQuestion {
+    pub id: String,
+    pub ask: String,
+    pub summary: String,
+    pub choices: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardSchedule {
+    pub id: String,
+    pub title: String,
+    pub dir: String,
+    pub every: String,
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardWorker {
+    pub id: String,
+    pub title: String,
+    pub provider: String,
+    pub model: String,
+    /// `running`, `grilling`, `done`, `merged`, `failed`, or `stopped`.
+    pub state: String,
+    pub activity: Option<String>,
+    pub started_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardTask {
     pub task: String,
     pub title: String,
@@ -107,6 +138,16 @@ pub struct BoardTask {
     pub updated_ms: u64,
     /// A suggested task's first message, shown before the person accepts it.
     pub prompt: Option<String>,
+    /// Live 1-line subtitle (open question, latest tool/thought, last answer/error, or suggestion prompt).
+    pub summary: Option<String>,
+    /// Populated when the task has an open question, so any terminal can show and answer it from the board.
+    pub question: Option<BoardQuestion>,
+    /// Latest `PartyEvent::Todos` checklist for the task.
+    pub todos: Vec<Todo>,
+    /// Live/recent `delegate_mcp` workers spawned by this task.
+    pub workers: Vec<BoardWorker>,
+    /// Grill status badge when active or waiting (`"grill on"`, `"grill asking"`, `"grill stuck"`, `"N grilling"`).
+    pub grill: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -114,6 +155,7 @@ pub enum PartyLine {
     /// `epoch` names the daemon run the event numbers count in; empty from an older daemon.
     Joined { task: String, dir: String, mode: String, first: u64, last: u64, terminals: usize, epoch: String },
     Board { tasks: Vec<BoardTask> },
+    Schedules { schedules: Vec<BoardSchedule> },
     Event(Numbered),
     Ack { id: String, n: u64 },
     Refused { id: String, why: String },
@@ -126,8 +168,12 @@ pub enum PartyLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartyCommand {
     Send { id: String, text: String },
+    /// Queues a message onto `task` (opening it if needed) without switching the terminal's active task.
+    SendTask { id: String, task: String, text: String },
     Stop { id: String },
     Answer { id: String, question: String, choice: String },
+    /// Answers `question` on `task` directly from the board.
+    AnswerTask { id: String, task: String, question: String, choice: String },
     NewTask { id: String, dir: String, text: String },
     Open { id: String, task: String },
     Resolve { id: String, task: String },
@@ -136,6 +182,12 @@ pub enum PartyCommand {
     Dismiss { id: String, task: String },
     /// Show the web page whose address comes back as a [`PartyLine::WebLink`].
     WebLink { id: String },
+    /// Change the permission mode of `task`, its running turn too. With `task` empty: of the
+    /// tasks this terminal starts from now on.
+    SetMode { id: String, task: String, mode: String },
+    /// Rename `task` to `title` (`Some`), or ask a model to generate a new name from the whole
+    /// conversation (`None`).
+    Rename { id: String, task: String, title: Option<String> },
 }
 
 /// Engine events to party events. The answer counter is shared by the task's turns; each

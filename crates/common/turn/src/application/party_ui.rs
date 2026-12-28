@@ -133,20 +133,22 @@ impl PartyQuestions {
         lock(&self.inner).open.len()
     }
 
-    /// Drops every open question, when the turn ended without answering them, and reports
-    /// the new count once if there were any.
-    pub fn abandon_all(&self) {
-        let (had, hook) = {
+    /// Drops every open question, when the turn ended without answering them, reports
+    /// the new count once if there were any, and returns the abandoned question IDs so callers
+    /// can emit `PartyEvent::QuestionWithdrawn`.
+    pub fn abandon_all(&self) -> Vec<String> {
+        let (ids, hook) = {
             let mut inner = lock(&self.inner);
-            let had = !inner.open.is_empty();
+            let ids: Vec<String> = inner.open.keys().cloned().collect();
             inner.open.clear();
-            (had, inner.on_change.clone())
+            (ids, inner.on_change.clone())
         };
-        if had {
+        if !ids.is_empty() {
             if let Some(hook) = hook {
                 hook(0);
             }
         }
+        ids
     }
 }
 

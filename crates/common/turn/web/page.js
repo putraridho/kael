@@ -1,6 +1,6 @@
 // Watch-only page for `kael party --web`. Everything a task says is untrusted: it reaches
 // the DOM through `textContent` only.
-import { apply, cleanKeepTabs, createState, text } from "./party_view.js";
+import { apply, cleanKeepTabs, createState } from "./party_view.js";
 
 const TOKEN_KEY = "kael_party_token";
 const BACKOFF_MS = [500, 1000, 2000];
@@ -131,6 +131,8 @@ function enter(name) {
   tries = 0;
   renderedBoard = null;
   renderedQuestions = "";
+  renderedChunks = null;
+  renderedChunkCount = 0;
   show(name);
   setLink("");
   render();
@@ -208,10 +210,11 @@ function boardRow(row) {
   const button = element("button", "row");
   button.type = "button";
   button.dataset.key = row.task;
+  const sub = row.summary ? `${cleanKeepTabs(row.summary)} · ${cleanKeepTabs(row.dir)}` : cleanKeepTabs(row.dir);
   button.append(
     element("span", "title", titleOf(row)),
     statusBadge(row.status),
-    element("span", "dir muted", cleanKeepTabs(row.dir)),
+    element("span", "dir muted", sub),
   );
   button.addEventListener("click", () => showTask(row));
   return button;
@@ -299,15 +302,28 @@ function renderQuestions() {
   }));
 }
 
+let renderedChunks = null;
+let renderedChunkCount = 0;
+
 function renderOutput() {
   const output = $("output");
-  let next = text(state);
-  // The server answered a task watch with a board-only `joined`: the task is not on the board.
-  if (screen === "task" && state.hasJoined && state.currentTask === null && next === "") {
-    next = "Task not found.";
+  if (screen === "task" && state.hasJoined && state.currentTask === null && state.chunks.length === 0) {
+    if (output.textContent !== "Task not found.") {
+      output.textContent = "Task not found.";
+    }
+    renderedChunks = null;
+    renderedChunkCount = 0;
+    return;
   }
-  if (output.textContent === next) return;
-  output.textContent = next;
+  if (renderedChunks !== state.chunks || state.chunks.length < renderedChunkCount) {
+    output.textContent = "";
+    renderedChunks = state.chunks;
+    renderedChunkCount = 0;
+  }
+  if (state.chunks.length === renderedChunkCount) return;
+  const added = state.chunks.slice(renderedChunkCount).join("");
+  renderedChunkCount = state.chunks.length;
+  if (added !== "") output.append(document.createTextNode(added));
 }
 
 async function pair(submitted) {

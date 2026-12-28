@@ -22,12 +22,16 @@ pub struct WatchRange {
     pub last: u64,
 }
 
+/// Called after an event is pushed to [`TaskFeed`], outside its lock.
+pub type EventHook = Arc<dyn Fn(&PartyEvent) + Send + Sync>;
+
 struct Inner {
     last: u64,
     last_at_ms: u64,
     kept: Vec<Numbered>,
     subs: Vec<UnboundedSender<Numbered>>,
     watchers: Vec<tokio::sync::mpsc::Sender<Numbered>>,
+    hook: Option<EventHook>,
 }
 
 pub struct Joined {
@@ -48,8 +52,12 @@ impl TaskFeed {
         Self {
             task,
             clock,
-            inner: Mutex::new(Inner { last: 0, last_at_ms: 0, kept: Vec::new(), subs: Vec::new(), watchers: Vec::new() }),
+            inner: Mutex::new(Inner { last: 0, last_at_ms: 0, kept: Vec::new(), subs: Vec::new(), watchers: Vec::new(), hook: None }),
         }
+    }
+
+    pub fn watch(&self, hook: EventHook) {
+        self.inner().hook = Some(hook);
     }
 
     pub fn task(&self) -> &str {
@@ -64,22 +72,30 @@ impl TaskFeed {
     /// late joiner sees what the live terminals ended up with.
     pub fn push(&self, event: PartyEvent) -> u64 {
         let at_ms = (self.clock)();
-        let mut inner = self.inner();
-        let n = inner.last + 1;
-        let at_ms = at_ms.max(inner.last_at_ms);
-        match &event {
-            PartyEvent::Text { answer, .. } => inner.kept.retain(|k| !matches!(&k.event, PartyEvent::TextDelta { answer: x, .. } if x == answer)),
-            PartyEvent::Failover { discarded: true, answer: Some(a), .. } | PartyEvent::Moved { dropped: Some(a), .. } => {
-                inner.kept.retain(|k| !matches!(&k.event, PartyEvent::TextDelta { answer: x, .. } | PartyEvent::Text { answer: x, .. } if *x >= *a));
+        let (n, hook, event_copy) = {
+            let mut inner = self.inner();
+            let n = inner.last + 1;
+            let at_ms = at_ms.max(inner.last_at_ms);
+            match &event {
+                PartyEvent::Text { answer, .. } => inner.kept.retain(|k| !matches!(&k.event, PartyEvent::TextDelta { answer: x, .. } if x == answer)),
+                PartyEvent::Failover { discarded: true, answer: Some(a), .. } | PartyEvent::Moved { dropped: Some(a), .. } => {
+                    inner.kept.retain(|k| !matches!(&k.event, PartyEvent::TextDelta { answer: x, .. } | PartyEvent::Text { answer: x, .. } if *x >= *a));
+                }
+                _ => {}
             }
-            _ => {}
+            let hook = inner.hook.clone();
+            let event_copy = hook.as_ref().map(|_| event.clone());
+            let numbered = Numbered { task: self.task.clone(), n, at_ms, event };
+            inner.subs.retain(|sub| sub.send(numbered.clone()).is_ok());
+            inner.watchers.retain(|watcher| watcher.try_send(numbered.clone()).is_ok());
+            inner.kept.push(numbered);
+            inner.last = n;
+            inner.last_at_ms = at_ms;
+            (n, hook, event_copy)
+        };
+        if let (Some(hook), Some(event)) = (hook, event_copy) {
+            hook(&event);
         }
-        let numbered = Numbered { task: self.task.clone(), n, at_ms, event };
-        inner.subs.retain(|sub| sub.send(numbered.clone()).is_ok());
-        inner.watchers.retain(|watcher| watcher.try_send(numbered.clone()).is_ok());
-        inner.kept.push(numbered);
-        inner.last = n;
-        inner.last_at_ms = at_ms;
         n
     }
 

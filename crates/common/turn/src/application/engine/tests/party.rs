@@ -67,3 +67,40 @@ async fn dropped_text_of_a_failed_attempt_never_reaches_a_terminal_that_joins_la
         }
     }
 }
+
+#[tokio::test]
+async fn party_runner_extracts_pasted_image_and_file_attachments() {
+    use crate::infrastructure::party_host::TurnRunner;
+
+    let mut r = rig(&[Claude, Codex]);
+    let dir = kael_testkit::temp_folder::Dir::new();
+    let img = dir.path().join("shot.png");
+    std::fs::write(&img, b"\x89PNG\r\n\x1a\nfixture").unwrap();
+    let canonical = img.canonicalize().unwrap();
+    let uri = format!("file://{}", canonical.display());
+
+    let named = TurnRunner::name_from_first_message(&mut r.engine, &format!("{uri}\nplease fix the header"));
+    assert_eq!(named.as_deref(), Some("Fix the header"));
+
+    let feed = Arc::new(TaskFeed::new("t".into(), Arc::new(|| 0)));
+    let mut live = feed.join(0);
+    let mut ui = PartyUi::new(feed.clone(), Arc::new(AtomicU64::new(0)), Arc::default());
+    let cancel = Cancel::new();
+    let (status, _) = TurnRunner::run(&mut r.engine, &format!("what is in {uri} ?"), &mut ui, &cancel).await;
+    assert_eq!(status, TurnStatus::Answered);
+
+    let seen = events(&mut live.live);
+    assert!(
+        seen.iter().any(|e| matches!(e, PartyEvent::Hint { text } if text.contains("⎘ image: shot.png"))),
+        "image attachment hint shown in party chat: {seen:?}",
+    );
+    assert!(r.started()[0].prompt.contains("[image:"), "prompt replaced URI with image marker: {:?}", r.started()[0].prompt);
+
+    let mut text_only = rig(&[DeepSeek]);
+    text_only.engine.set_pin(Pin::Model(DeepSeek, "deepseek-v4-pro".into()));
+    let feed2 = Arc::new(TaskFeed::new("t2".into(), Arc::new(|| 0)));
+    let mut ui2 = PartyUi::new(feed2, Arc::new(AtomicU64::new(0)), Arc::default());
+    let (status, msg) = TurnRunner::run(&mut text_only.engine, &format!("what is in {uri} ?"), &mut ui2, &cancel).await;
+    assert_eq!(status, TurnStatus::NoRoute, "{msg}");
+    assert!(msg.contains("cannot see the attached images"), "{msg}");
+}

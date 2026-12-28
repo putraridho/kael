@@ -10,6 +10,8 @@ pub mod panel_mod;
 pub mod party;
 mod party_board;
 mod party_chat;
+mod party_frame;
+mod party_keys;
 pub mod preferences;
 pub mod screen_state;
 pub mod release_update;

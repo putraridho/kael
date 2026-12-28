@@ -476,6 +476,7 @@ mod tests {
         assert_eq!(ok(&["party", "--web"]).action, Action::Party { mode: None, web: true });
         let b = ok(&["party", "--web", "--mode", "auto", "proj"]);
         assert_eq!((b.action, b.dir), (Action::Party { mode: Some(Mode::Auto), web: true }, Some(PathBuf::from("proj"))));
+        assert_eq!(ok(&["party", "--mode", "ask"]).action, Action::Party { mode: Some(Mode::Ask), web: false });
         assert!(bad(&["party", "--mode", "loud"]).contains("--mode needs"));
         assert!(bad(&["party", "a", "b"]).contains("usage: kael party"));
         assert!(bad(&["party", "--fast"]).contains("usage: kael party"));

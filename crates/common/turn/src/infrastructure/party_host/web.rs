@@ -942,7 +942,7 @@ mod tests {
                 updated_ms: 4_000,
             },
             Box::new(PiecesRunner { gap: Duration::ZERO }),
-            0,
+            Vec::new(),
         );
         host.insert_task("created-1".into(), task);
         let cwoke = next_ws_text(&mut ws_create).await;

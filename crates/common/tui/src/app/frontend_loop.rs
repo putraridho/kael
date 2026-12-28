@@ -32,7 +32,7 @@ mod desk;
 mod names;
 mod signal;
 pub(crate) mod status;
-mod tty_io;
+pub(super) mod tty_io;
 mod turn;
 #[cfg(test)]
 mod tests;
@@ -332,12 +332,21 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 }
                 Some(Ok(Event::Paste(text))) => {
                     last_input = Instant::now();
-                    let pasted = crate::tty::terminal_environment::sanitize_paste(&text);
-                    app.on_paste(&pasted.text);
-                    if pasted.truncated {
-                        vec![problem_action(&mut app, "the paste was too long: only the first 256 KiB was kept", style)]
-                    } else {
+                    if text.is_empty() && app.approval.is_none() && app.confirm.is_none() {
+                        if let Ok(clip) = crate::app::host::clipboard::paste_from_clipboard(state_dir.as_deref()).await {
+                            if !clip.is_empty() {
+                                app.on_paste(&clip);
+                            }
+                        }
                         Vec::new()
+                    } else {
+                        let pasted = crate::tty::terminal_environment::sanitize_paste(&text);
+                        app.on_paste(&pasted.text);
+                        if pasted.truncated {
+                            vec![problem_action(&mut app, "the paste was too long: only the first 256 KiB was kept", style)]
+                        } else {
+                            Vec::new()
+                        }
                     }
                 }
                 Some(Ok(Event::Resize(0, _))) => Vec::new(),

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use kael_session::infrastructure::task_db::{self, NewSuggestion};
 use serde::Deserialize;
 
+use crate::domain::party_event::BoardSchedule;
 use crate::domain::schedule::Schedule;
 
 pub const FILE: &str = "party-schedules.json";
@@ -29,9 +30,22 @@ struct Entry {
 pub struct PartySchedule {
     pub id: String,
     pub dir: PathBuf,
+    pub every: String,
     pub schedule: Schedule,
     pub prompt: String,
     pub title: String,
+}
+
+impl PartySchedule {
+    pub fn to_board_schedule(&self) -> BoardSchedule {
+        BoardSchedule {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            dir: self.dir.display().to_string(),
+            every: self.every.clone(),
+            prompt: self.prompt.clone(),
+        }
+    }
 }
 
 /// The file's schedules; an entry that does not parse is left out, so one typo stops only it.
@@ -44,9 +58,10 @@ pub fn parse(text: &str) -> Vec<PartySchedule> {
         .filter_map(|value| serde_json::from_value::<Entry>(value).ok())
         .filter(|e| !e.id.trim().is_empty() && !e.prompt.trim().is_empty())
         .filter_map(|e| {
-            let schedule = e.every.parse().ok()?;
+            let every = e.every.trim().to_string();
+            let schedule = every.parse().ok()?;
             let title = e.title.filter(|t| !t.trim().is_empty()).map_or_else(|| task_db::title_from(&e.prompt), |t| task_db::title_from(&t));
-            Some(PartySchedule { id: e.id.trim().to_string(), dir: e.dir, schedule, prompt: e.prompt, title })
+            Some(PartySchedule { id: e.id.trim().to_string(), dir: e.dir, every, schedule, prompt: e.prompt, title })
         })
         .collect()
 }
@@ -156,6 +171,7 @@ mod tests {
         let schedules = vec![PartySchedule {
             id: "deps".into(),
             dir: project.path().to_path_buf(),
+            every: "1m".into(),
             schedule: Schedule::Every(Duration::from_secs(60)),
             prompt: "Update the dependencies.".into(),
             title: "Update the dependencies.".into(),
@@ -178,6 +194,7 @@ mod tests {
         let schedules = vec![PartySchedule {
             id: "gone".into(),
             dir: PathBuf::from("/nonexistent/kael-party"),
+            every: "1m".into(),
             schedule: Schedule::Every(Duration::from_secs(60)),
             prompt: "x".into(),
             title: "x".into(),

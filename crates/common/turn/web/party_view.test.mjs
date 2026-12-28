@@ -171,9 +171,22 @@ test("the board and a goodbye are recorded but not written into the output", () 
   const task = { task: "t", title: "T", dir: "/repo", status: "working", group: "important", updated_ms: 1 };
   apply(state, line({ type: "board", tasks: [task] }));
   apply(state, line({ type: "bye", why: "idle" }));
-  assert.deepEqual(state.board, [{ ...task, prompt: null }]);
+  assert.deepEqual(state.board, [{ ...task, prompt: null, summary: null, question: null, todos: [], workers: [], grill: null }]);
   assert.equal(state.bye, "idle");
   assert.equal(text(state), "");
+});
+
+test("mode, schedules, and control-char question ids are handled without zombie state", () => {
+  const state = createState();
+  apply(state, line({ type: "schedules", schedules: [{ id: "s1", title: "Daily", dir: "/repo", every: "1d", prompt: "check" }] }));
+  assert.equal(state.schedules.length, 1);
+  apply(state, line({ type: "event", task: "t", n: 1, at_ms: 1, kind: "mode", mode: "auto" }));
+  assert.equal(state.last, 1);
+  assert.match(text(state), /now in auto mode/);
+  apply(state, line({ type: "event", task: "t", n: 2, at_ms: 2, kind: "question", id: "q\x1b[31m1", ask: "Bash", summary: "run", choices: ["allow"] }));
+  assert.equal(state.openQuestions.length, 1);
+  apply(state, line({ type: "event", task: "t", n: 3, at_ms: 3, kind: "answered", id: "q\x1b[31m1", choice: "allow", by: "terminal" }));
+  assert.equal(state.openQuestions.length, 0);
 });
 
 // Just enough of a browser to drive page.js: it has no HTML parser, so text set on a node
@@ -237,6 +250,11 @@ function fakeBrowser() {
       activeElement: null,
       getElementById: browser.$,
       createElement: () => new Node(),
+      createTextNode: (value) => {
+        const node = new Node();
+        node.textContent = value;
+        return node;
+      },
       querySelectorAll: () => [],
     },
     window: { addEventListener() {} },

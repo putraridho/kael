@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 
-use crate::domain::party_event::{BoardTask, Numbered, PartyCommand, PartyEvent, PartyLine, VERSION};
+use crate::domain::party_event::{BoardQuestion, BoardSchedule, BoardTask, BoardWorker, Numbered, PartyCommand, PartyEvent, PartyLine, VERSION};
 use kael_backend::{Todo, TodoState};
 
 pub fn write_line(line: &PartyLine) -> String {
@@ -33,8 +33,55 @@ pub fn write_line(line: &PartyLine) -> String {
                 if let Some(prompt) = &t.prompt {
                     task["prompt"] = json!(prompt);
                 }
+                if let Some(summary) = &t.summary {
+                    task["summary"] = json!(summary);
+                }
+                if let Some(q) = &t.question {
+                    task["question"] = json!({
+                        "id": q.id,
+                        "ask": q.ask,
+                        "summary": q.summary,
+                        "choices": q.choices,
+                    });
+                }
+                if !t.todos.is_empty() {
+                    task["todos"] = json!(t.todos.iter().map(|td| json!({
+                        "text": td.text,
+                        "state": todo_state(td.state),
+                    })).collect::<Vec<_>>());
+                }
+                if !t.workers.is_empty() {
+                    task["workers"] = json!(t.workers.iter().map(|w| {
+                        let mut obj = json!({
+                            "id": w.id,
+                            "title": w.title,
+                            "provider": w.provider,
+                            "model": w.model,
+                            "state": w.state,
+                            "started_ms": w.started_ms,
+                        });
+                        if let Some(activity) = &w.activity {
+                            obj["activity"] = json!(activity);
+                        }
+                        obj
+                    }).collect::<Vec<_>>());
+                }
+                if let Some(grill) = &t.grill {
+                    task["grill"] = json!(grill);
+                }
                 task
             }).collect::<Vec<_>>(),
+        }),
+        PartyLine::Schedules { schedules } => json!({
+            "v": VERSION,
+            "type": "schedules",
+            "schedules": schedules.iter().map(|s| json!({
+                "id": s.id,
+                "title": s.title,
+                "dir": s.dir,
+                "every": s.every,
+                "prompt": s.prompt,
+            })).collect::<Vec<_>>(),
         }),
         PartyLine::Event(Numbered { task, n, at_ms, event }) => {
             let mut object = event_to_json(event);
@@ -70,6 +117,7 @@ pub fn parse_line(text: &str) -> Option<PartyLine> {
             epoch: text_of(&value, "epoch").unwrap_or_default().into(),
         }),
         "board" => Some(PartyLine::Board { tasks: board_tasks_of(&value)? }),
+        "schedules" => Some(PartyLine::Schedules { schedules: board_schedules_of(&value)? }),
         "event" => Some(PartyLine::Event(Numbered {
             task: text_of(&value, "task")?.into(),
             n: number_of(&value, "n")?,
@@ -97,8 +145,10 @@ pub fn parse_line(text: &str) -> Option<PartyLine> {
 pub fn write_command(command: &PartyCommand) -> String {
     match command {
         PartyCommand::Send { id, text } => json!({ "v": VERSION, "type": "send", "id": id, "text": text }).to_string(),
+        PartyCommand::SendTask { id, task, text } => json!({ "v": VERSION, "type": "send_task", "id": id, "task": task, "text": text }).to_string(),
         PartyCommand::Stop { id } => json!({ "v": VERSION, "type": "stop", "id": id }).to_string(),
         PartyCommand::Answer { id, question, choice } => json!({ "v": VERSION, "type": "answer", "id": id, "question": question, "choice": choice }).to_string(),
+        PartyCommand::AnswerTask { id, task, question, choice } => json!({ "v": VERSION, "type": "answer_task", "id": id, "task": task, "question": question, "choice": choice }).to_string(),
         PartyCommand::NewTask { id, dir, text } => json!({ "v": VERSION, "type": "new_task", "id": id, "dir": dir, "text": text }).to_string(),
         PartyCommand::Open { id, task } => json!({ "v": VERSION, "type": "open", "id": id, "task": task }).to_string(),
         PartyCommand::Resolve { id, task } => json!({ "v": VERSION, "type": "resolve", "id": id, "task": task }).to_string(),
@@ -106,6 +156,14 @@ pub fn write_command(command: &PartyCommand) -> String {
         PartyCommand::Accept { id, task } => json!({ "v": VERSION, "type": "accept", "id": id, "task": task }).to_string(),
         PartyCommand::Dismiss { id, task } => json!({ "v": VERSION, "type": "dismiss", "id": id, "task": task }).to_string(),
         PartyCommand::WebLink { id } => json!({ "v": VERSION, "type": "web_link", "id": id }).to_string(),
+        PartyCommand::SetMode { id, task, mode } => json!({ "v": VERSION, "type": "set_mode", "id": id, "task": task, "mode": mode }).to_string(),
+        PartyCommand::Rename { id, task, title } => {
+            let mut obj = json!({ "v": VERSION, "type": "rename", "id": id, "task": task });
+            if let Some(title) = title {
+                obj["title"] = json!(title);
+            }
+            obj.to_string()
+        }
     }
 }
 
@@ -116,9 +174,20 @@ pub fn parse_command(text: &str) -> Option<PartyCommand> {
     }
     match text_of(&value, "type")? {
         "send" => Some(PartyCommand::Send { id: text_of(&value, "id")?.into(), text: text_of(&value, "text")?.into() }),
+        "send_task" => Some(PartyCommand::SendTask {
+            id: text_of(&value, "id")?.into(),
+            task: text_of(&value, "task")?.into(),
+            text: text_of(&value, "text")?.into(),
+        }),
         "stop" => Some(PartyCommand::Stop { id: text_of(&value, "id")?.into() }),
         "answer" => Some(PartyCommand::Answer {
             id: text_of(&value, "id")?.into(),
+            question: non_empty_text(&value, "question")?.into(),
+            choice: non_empty_text(&value, "choice")?.into(),
+        }),
+        "answer_task" => Some(PartyCommand::AnswerTask {
+            id: text_of(&value, "id")?.into(),
+            task: text_of(&value, "task")?.into(),
             question: non_empty_text(&value, "question")?.into(),
             choice: non_empty_text(&value, "choice")?.into(),
         }),
@@ -133,11 +202,24 @@ pub fn parse_command(text: &str) -> Option<PartyCommand> {
         "accept" => Some(PartyCommand::Accept { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         "dismiss" => Some(PartyCommand::Dismiss { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         "web_link" => Some(PartyCommand::WebLink { id: non_empty_text(&value, "id")?.into() }),
+        "set_mode" => Some(PartyCommand::SetMode {
+            id: text_of(&value, "id")?.into(),
+            task: text_of(&value, "task")?.into(),
+            mode: non_empty_text(&value, "mode")?.into(),
+        }),
+        "rename" => Some(PartyCommand::Rename {
+            id: text_of(&value, "id")?.into(),
+            task: non_empty_text(&value, "task")?.into(),
+            title: match value.get("title") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_str()?.into()),
+            },
+        }),
         _ => None,
     }
 }
 
-const COMMANDS: &[&str] = &["send", "stop", "answer", "new_task", "open", "resolve", "reopen", "accept", "dismiss", "web_link"];
+const COMMANDS: &[&str] = &["send", "send_task", "stop", "answer", "answer_task", "new_task", "open", "resolve", "reopen", "accept", "dismiss", "web_link", "set_mode", "rename"];
 
 /// The refusal for a version-1 line [`parse_command`] could not read, when it carries an `id`
 /// to answer: every command gets exactly one `ack` or `refused`. `None`: skip the line.
@@ -241,6 +323,7 @@ fn event_to_json(event: &PartyEvent) -> Value {
         PartyEvent::Steered { text } => json!({ "kind": "steered", "text": text }),
         PartyEvent::TurnEnded { turn, status, text } => json!({ "kind": "turn_ended", "turn": turn, "status": status, "text": text }),
         PartyEvent::Terminals { count } => json!({ "kind": "terminals", "count": count }),
+        PartyEvent::Mode { mode } => json!({ "kind": "mode", "mode": mode }),
         PartyEvent::Status { status } => json!({ "kind": "status", "status": status }),
         PartyEvent::Question { id, ask, summary, choices } => json!({
             "kind": "question", "id": id, "ask": ask, "summary": summary, "choices": choices,
@@ -314,6 +397,7 @@ fn event_from_json(value: &Value) -> Option<PartyEvent> {
             text: text_of(value, "text")?.into(),
         },
         "terminals" => PartyEvent::Terminals { count: number_of(value, "count")? as usize },
+        "mode" => PartyEvent::Mode { mode: non_empty_text(value, "mode")?.into() },
         "status" => PartyEvent::Status { status: text_of(value, "status")?.into() },
         "question" => PartyEvent::Question {
             id: non_empty_text(value, "id")?.into(),
@@ -364,8 +448,7 @@ fn strings_of(value: &Value, field: &str) -> Option<Vec<String>> {
     Some(strings)
 }
 
-fn todos_of(value: &Value) -> Option<Vec<Todo>> {
-    let items = value.get("items")?.as_array()?;
+fn todos_from_array(items: &[Value]) -> Option<Vec<Todo>> {
     let mut todos = Vec::with_capacity(items.len());
     for item in items {
         todos.push(Todo {
@@ -381,10 +464,51 @@ fn todos_of(value: &Value) -> Option<Vec<Todo>> {
     Some(todos)
 }
 
+fn todos_of(value: &Value) -> Option<Vec<Todo>> {
+    todos_from_array(value.get("items")?.as_array()?)
+}
+
+fn board_question_of(value: &Value) -> Option<BoardQuestion> {
+    Some(BoardQuestion {
+        id: non_empty_text(value, "id")?.into(),
+        ask: text_of(value, "ask")?.into(),
+        summary: text_of(value, "summary")?.into(),
+        choices: strings_of(value, "choices")?,
+    })
+}
+
+fn board_workers_of(items: &[Value]) -> Option<Vec<BoardWorker>> {
+    let mut workers = Vec::with_capacity(items.len());
+    for item in items {
+        workers.push(BoardWorker {
+            id: text_of(item, "id")?.into(),
+            title: text_of(item, "title")?.into(),
+            provider: text_of(item, "provider")?.into(),
+            model: text_of(item, "model")?.into(),
+            state: text_of(item, "state")?.into(),
+            activity: text_of(item, "activity").map(String::from),
+            started_ms: number_of(item, "started_ms")?,
+        });
+    }
+    Some(workers)
+}
+
 fn board_tasks_of(value: &Value) -> Option<Vec<BoardTask>> {
     let items = value.get("tasks")?.as_array()?;
     let mut tasks = Vec::with_capacity(items.len());
     for item in items {
+        let question = match item.get("question") {
+            None | Some(Value::Null) => None,
+            Some(q) => Some(board_question_of(q)?),
+        };
+        let todos = match item.get("todos") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(arr) => todos_from_array(arr.as_array()?)?,
+        };
+        let workers = match item.get("workers") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(arr) => board_workers_of(arr.as_array()?)?,
+        };
         tasks.push(BoardTask {
             task: text_of(item, "task")?.into(),
             title: text_of(item, "title")?.into(),
@@ -393,9 +517,29 @@ fn board_tasks_of(value: &Value) -> Option<Vec<BoardTask>> {
             group: text_of(item, "group")?.into(),
             updated_ms: number_of(item, "updated_ms")?,
             prompt: text_of(item, "prompt").map(String::from),
+            summary: text_of(item, "summary").map(String::from),
+            question,
+            todos,
+            workers,
+            grill: text_of(item, "grill").map(String::from),
         });
     }
     Some(tasks)
+}
+
+fn board_schedules_of(value: &Value) -> Option<Vec<BoardSchedule>> {
+    let items = value.get("schedules")?.as_array()?;
+    let mut schedules = Vec::with_capacity(items.len());
+    for item in items {
+        schedules.push(BoardSchedule {
+            id: text_of(item, "id")?.into(),
+            title: text_of(item, "title")?.into(),
+            dir: text_of(item, "dir")?.into(),
+            every: text_of(item, "every")?.into(),
+            prompt: text_of(item, "prompt")?.into(),
+        });
+    }
+    Some(schedules)
 }
 
 #[cfg(test)]
@@ -431,6 +575,7 @@ mod tests {
             PartyEvent::Steered { text: "also this".into() },
             PartyEvent::TurnEnded { turn: 2, status: "answered".into(), text: "Done.".into() },
             PartyEvent::Terminals { count: 2 },
+            PartyEvent::Mode { mode: "auto".into() },
             PartyEvent::Status { status: "working".into() },
             PartyEvent::Question { id: "q1".into(), ask: "Bash".into(), summary: "rm -rf x".into(), choices: vec!["allow".into(), "always".into(), "deny".into()] },
             PartyEvent::Question { id: "q2".into(), ask: "questions".into(), summary: "Release as 1.41.0?".into(), choices: vec!["decline".into()] },
@@ -471,6 +616,27 @@ mod tests {
                     group: "important".into(),
                     updated_ms: 0,
                     prompt: None,
+                    summary: Some("cargo test".into()),
+                    question: Some(BoardQuestion {
+                        id: "q1".into(),
+                        ask: "Bash".into(),
+                        summary: "Run cargo test?".into(),
+                        choices: vec!["allow".into(), "deny".into()],
+                    }),
+                    todos: vec![
+                        Todo { text: "Parse".into(), state: TodoState::Done },
+                        Todo { text: "Render".into(), state: TodoState::Doing },
+                    ],
+                    workers: vec![BoardWorker {
+                        id: "w1".into(),
+                        title: "Audit backend".into(),
+                        provider: "codex".into(),
+                        model: "gpt-5.4".into(),
+                        state: "running".into(),
+                        activity: Some("cargo test".into()),
+                        started_ms: 123,
+                    }],
+                    grill: Some("grill on".into()),
                 }, BoardTask {
                     task: "s1".into(),
                     title: "weekly deps".into(),
@@ -479,6 +645,20 @@ mod tests {
                     group: "suggested".into(),
                     updated_ms: 5,
                     prompt: Some("Update the dependencies.".into()),
+                    summary: Some("Update the dependencies.".into()),
+                    question: None,
+                    todos: Vec::new(),
+                    workers: Vec::new(),
+                    grill: None,
+                }],
+            },
+            PartyLine::Schedules {
+                schedules: vec![BoardSchedule {
+                    id: "deps".into(),
+                    title: "Weekly deps".into(),
+                    dir: "/p".into(),
+                    every: "0 9 * * 1".into(),
+                    prompt: "Update the dependencies.".into(),
                 }],
             },
             PartyLine::Event(Numbered { task: "t1".into(), n: 1, at_ms: 7, event: PartyEvent::Terminals { count: 3 } }),
@@ -498,8 +678,10 @@ mod tests {
     fn every_command_survives_json_and_back() {
         let commands = [
             PartyCommand::Send { id: "c7".into(), text: "add dark mode".into() },
+            PartyCommand::SendTask { id: "c7b".into(), task: "t1".into(), text: "follow up".into() },
             PartyCommand::Stop { id: "c8".into() },
             PartyCommand::Answer { id: "c9".into(), question: "q4".into(), choice: "allow".into() },
+            PartyCommand::AnswerTask { id: "c9b".into(), task: "t1".into(), question: "q4".into(), choice: "allow".into() },
             PartyCommand::NewTask { id: "c10".into(), dir: "/p".into(), text: "add dark mode".into() },
             PartyCommand::Open { id: "c11".into(), task: "t1".into() },
             PartyCommand::Resolve { id: "c12".into(), task: "t1".into() },
@@ -507,6 +689,9 @@ mod tests {
             PartyCommand::Accept { id: "c14".into(), task: "s1".into() },
             PartyCommand::Dismiss { id: "c15".into(), task: "s1".into() },
             PartyCommand::WebLink { id: "c16".into() },
+            PartyCommand::SetMode { id: "c17".into(), task: "t1".into(), mode: "auto".into() },
+            PartyCommand::Rename { id: "c18".into(), task: "t1".into(), title: Some("Fix parser".into()) },
+            PartyCommand::Rename { id: "c19".into(), task: "t1".into(), title: None },
         ];
         for command in commands {
             let text = write_command(&command);
@@ -525,6 +710,11 @@ mod tests {
                 group: "important".into(),
                 updated_ms: 0,
                 prompt: None,
+                summary: None,
+                question: None,
+                todos: Vec::new(),
+                workers: Vec::new(),
+                grill: None,
             }],
         };
         assert_eq!(
@@ -662,5 +852,81 @@ mod tests {
     fn a_version_that_is_not_one_is_skipped() {
         assert_eq!(parse_line(r#"{"v":2,"type":"ack","id":"c1","n":1}"#), None);
         assert_eq!(parse_command(r#"{"v":2,"type":"send","id":"c1","text":"hi"}"#), None);
+    }
+
+    #[test]
+    fn rich_board_fields_schedules_and_task_commands_round_trip_with_backward_compat() {
+        let rich = PartyLine::Board {
+            tasks: vec![BoardTask {
+                task: "t1".into(),
+                title: "Fix tests".into(),
+                dir: "/p".into(),
+                status: "waiting for you".into(),
+                group: "important".into(),
+                updated_ms: 42,
+                prompt: None,
+                summary: Some("Run cargo test?".into()),
+                question: Some(BoardQuestion {
+                    id: "q1".into(),
+                    ask: "Bash".into(),
+                    summary: "Run cargo test?".into(),
+                    choices: vec!["allow".into(), "always".into(), "deny".into()],
+                }),
+                todos: vec![
+                    Todo { text: "Wire types".into(), state: TodoState::Done },
+                    Todo { text: "Board UI".into(), state: TodoState::Doing },
+                    Todo { text: "Tests".into(), state: TodoState::Open },
+                ],
+                workers: Vec::new(),
+                grill: None,
+            }],
+        };
+        let encoded = write_line(&rich);
+        assert_eq!(parse_line(&encoded), Some(rich));
+
+        let legacy = r#"{"v":1,"type":"board","tasks":[{"task":"t1","title":"Old","dir":"/p","status":"working","group":"important","updated_ms":10}]}"#;
+        assert_eq!(
+            parse_line(legacy),
+            Some(PartyLine::Board {
+                tasks: vec![BoardTask {
+                    task: "t1".into(),
+                    title: "Old".into(),
+                    dir: "/p".into(),
+                    status: "working".into(),
+                    group: "important".into(),
+                    updated_ms: 10,
+                    prompt: None,
+                    summary: None,
+                    question: None,
+                    todos: Vec::new(),
+                    workers: Vec::new(),
+                    grill: None,
+                }],
+            })
+        );
+
+        let scheds = PartyLine::Schedules {
+            schedules: vec![BoardSchedule {
+                id: "deps".into(),
+                title: "Weekly deps".into(),
+                dir: "/p".into(),
+                every: "0 9 * * 1".into(),
+                prompt: "Update deps".into(),
+            }],
+        };
+        assert_eq!(parse_line(&write_line(&scheds)), Some(scheds));
+
+        let send_task = PartyCommand::SendTask { id: "s1".into(), task: "t1".into(), text: "check clippy".into() };
+        assert_eq!(parse_command(&write_command(&send_task)), Some(send_task));
+
+        let answer_task = PartyCommand::AnswerTask {
+            id: "a1".into(),
+            task: "t1".into(),
+            question: "q1".into(),
+            choice: "allow".into(),
+        };
+        assert_eq!(parse_command(&write_command(&answer_task)), Some(answer_task));
+        assert_eq!(command_refusal(r#"{"v":1,"type":"answer_task","id":"a1","task":"t1","question":"","choice":"allow"}"#).map(|(_, why)| why), Some("malformed command"));
+        assert_eq!(command_refusal(r#"{"v":1,"type":"send_task","id":"s1","task":"t1"}"#).map(|(_, why)| why), Some("malformed command"));
     }
 }
