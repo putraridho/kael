@@ -64,16 +64,7 @@ pub(super) fn refuses(simple: &Simple, tags: &[String]) -> Option<Refusal> {
     let operands = rest.operands();
     match sub {
         "push" => pushes(simple, &rest, tags),
-        "clean" if (rest.letter('x') || rest.letter('X')) && !rest.letter('n') => {
-            let named = !operands.is_empty() && operands.iter().all(|path| !path.starts_with(['.', '/', '~', '*', '$']));
-            if named { None } else { no("deletes files that git ignores, such as .env", "Leave out -x, or delete the build folder by its name.") }
-        }
-        "stash" if operands.first() == Some(&"clear") => no("deletes all stashed work", "Leave the stash as it is."),
-        "reflog" if matches!(operands.first(), Some(&("expire" | "delete"))) => no("deletes what brings lost commits back", "Leave it as it is."),
-        "gc" if args.iter().any(|arg| arg.starts_with("--prune=") && arg != "--prune=never") || (rest.has(&["--prune"]) && !operands.is_empty()) => no("deletes commits that are on no branch", "Run git gc without --prune."),
-        "prune" if !rest.letter('n') => no("deletes commits that are on no branch", "Leave them; git gc drops old ones by itself."),
         "filter-repo" | "filter-branch" => no("rewrites every commit of the repository", AS_IT_IS),
-        "update-ref" if rest.letter('d') => no("deletes a branch or a tag without a way back", "Use git branch -d."),
         "worktree" if operands.first() == Some(&"remove") && operands.iter().any(|path| path.replace('\\', "/").contains("kael/worktrees/")) => {
             no("deletes the copy a worker of Kael's works in, with what isn't merged yet", "Leave it to Kael, which cleans up by itself.")
         }
@@ -132,11 +123,9 @@ pub(in super::super) fn git_config(args: &[String]) -> Option<Refusal> {
         return None;
     }
     let mut words: Vec<&str> = Vec::new();
-    let mut file: Option<&str> = args.iter().find_map(|arg| arg.strip_prefix("--file="));
     let mut takes: Option<&str> = None;
     for arg in args {
         match takes.take() {
-            Some("-f" | "--file") => file = Some(arg),
             Some(_) => {}
             None if matches!(arg.as_str(), "-f" | "--file" | "--blob" | "--type" | "--default" | "--comment") => takes = Some(arg),
             None if !arg.starts_with('-') => words.push(arg),
@@ -154,10 +143,6 @@ pub(in super::super) fn git_config(args: &[String]) -> Option<Refusal> {
     };
     if !sets {
         return None;
-    }
-    let of_the_person = args.iter().any(|arg| matches!(arg.as_str(), "--global" | "--system")) || file.is_some_and(|file| file.starts_with(['/', '~', '$']) || file.contains(".."));
-    if of_the_person {
-        return Some(Refusal::new(Why::RunsLater, "changes git's settings for all of the person's projects").instead("Set it for this repository only, without --global."));
     }
     let key = key.to_ascii_lowercase();
     let edits_all = key.is_empty() && args.iter().any(|arg| arg == "-e" || arg == "--edit" || arg == "edit");

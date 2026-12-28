@@ -31,6 +31,7 @@ pub struct Settings {
     asks_dropped: u32,
     lifted: Vec<String>,
     enabled: bool,
+    auto_guard: bool,
     orchestrate: bool,
     grilling: Grilling,
     persistent: Option<bool>,
@@ -70,6 +71,7 @@ impl Engine {
             asks_dropped: self.asks_dropped,
             lifted: self.lifted.clone(),
             enabled: self.enabled,
+            auto_guard: self.auto_guard,
             orchestrate: self.orchestrate,
             grilling: self.grilling,
             persistent: self.persistent,
@@ -189,6 +191,9 @@ impl Engine {
         }
         if after.enabled != before.enabled {
             self.enabled = after.enabled;
+        }
+        if after.auto_guard != before.auto_guard {
+            self.auto_guard = after.auto_guard;
         }
         if after.orchestrate != before.orchestrate {
             self.orchestrate = after.orchestrate;

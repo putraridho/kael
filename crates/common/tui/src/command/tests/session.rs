@@ -75,6 +75,11 @@ fn new_session_and_context_commands() {
     assert_eq!(parse("/config"), Command::Config);
     assert_eq!(parse("/agents"), Command::Agents(None));
     assert_eq!(parse("/agents w2"), Command::Agents(Some("w2".into())));
+    assert_eq!(parse("/guard"), Command::AutoGuard(None));
+    assert_eq!(parse("/guard on"), Command::AutoGuard(Some(true)));
+    assert_eq!(parse("/guard off"), Command::AutoGuard(Some(false)));
+    assert_eq!(parse("/guard maybe"), Command::Invalid("usage: /guard [on|off]".into()));
+    assert_eq!(parse("/guard on off"), Command::Invalid("usage: /guard [on|off]".into()));
     assert_eq!(parse("/terminal-setup"), Command::TerminalSetup { install: false });
     assert_eq!(parse("/terminal-setup install"), Command::TerminalSetup { install: true });
     assert!(matches!(parse("/terminal-setup now"), Command::Invalid(_)));

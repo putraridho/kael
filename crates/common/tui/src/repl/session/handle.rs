@@ -125,6 +125,18 @@ impl Repl {
                 }
                 self.console.out(&kael_turn::domain::effort::persistent_text(self.engine.persistent()));
             }
+            Command::AutoGuard(on) => match on {
+                Some(on) => {
+                    self.engine.set_auto_guard(on);
+                    self.remember_flag(crate::app::preferences::Flag::AutoGuard, on, "auto guard");
+                    let detail = if on { "" } else { " — auto mode runs tool calls and sandbox retries without skipping" };
+                    self.console.out(&format!("  auto guard: {}{detail}", on_off(on)));
+                }
+                None => {
+                    let now = self.engine.auto_guard();
+                    self.console.out(&format!("  auto guard: {}   {}", on_off(now), style.dim("(/guard on|off)")));
+                }
+            },
             Command::Guard(cmd) => {
                 let (guards, settings) = self.engine.guards_and_settings();
                 let text = crate::repl::guard_commands::run(cmd, guards, settings, &crate::render::look::Look::new(style), crate::render::sheet::sheet_width(self.console.width()));

@@ -249,6 +249,9 @@ pub(super) fn engine_for(args: &Args, runtime: Runtime, router: Router, dir: Pat
         )
         .with_hooks(hooks)
         .with_downgrade_after(envfile::lookup_f64("DOWNGRADE_AFTER", 2.0) as u32);
+    if let Some(on) = saved.auto_guard {
+        engine = engine.with_auto_guard(on);
+    }
     if let Some(pin) = args.pin.as_ref().or(saved.pin.as_ref()) {
         engine.set_pin(pin.clone());
     }

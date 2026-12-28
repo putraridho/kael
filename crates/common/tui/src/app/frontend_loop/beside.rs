@@ -283,6 +283,7 @@ fn counts_later(cmd: &Command) -> bool {
             | Command::SetRouting(_)
             | Command::SetOrchestrate(_)
             | Command::Persistent(Some(_))
+            | Command::AutoGuard(Some(_))
             | Command::UncensoredModel(Some(_))
             | Command::SwitchProvider { on: false, .. }
             | Command::Guard(GuardCmd::LocalOnly(true))

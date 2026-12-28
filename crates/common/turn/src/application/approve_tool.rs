@@ -52,7 +52,7 @@ pub(super) struct EngineApprover<'a> {
     pub(super) hooks: &'a Arc<Hooks>,
     /// `CODE_ALLOWED_TOOLS`: calls these rules allow are not asked about.
     pub(super) allowed_tools: &'a [String],
-    /// Whether [`auto_guard`] filters calls in `auto` mode (`KAEL_AUTO_GUARD`).
+    /// Whether [`auto_guard`] filters calls in `auto` mode (default off, toggled by `/guard on|off`).
     pub(super) auto_guard: bool,
     /// The rules the person already saved, and where an "always" answer is saved.
     pub(super) rules: &'a dyn kael_approval::application::ports::RememberedRules,
@@ -246,8 +246,8 @@ impl EngineApprover<'_> {
 
     /// Settle a call with nobody to ask: it is allowed unless [`auto_guard`] refuses it (when
     /// enabled). `CODE_ALLOWED_TOOLS` and saved `/permissions` rules allow what cannot be undone,
-    /// never showing a secret or changing what runs later. When `auto_guard` is off
-    /// (`KAEL_AUTO_GUARD=off`), calls and sandbox retries are allowed directly.
+    /// never showing a secret or changing what runs later. When `auto_guard` is off (the default,
+    /// or `/guard off`), calls and sandbox retries are allowed directly.
     fn decide_alone(&self, req: &PermissionRequest) -> Decision {
         if self.mode.get() == Mode::Plan && req.tool == plan_mode::SHOWS_THE_PLAN {
             self.said_no.store(true, std::sync::atomic::Ordering::SeqCst);

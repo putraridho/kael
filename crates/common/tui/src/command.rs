@@ -153,6 +153,8 @@ pub enum Command {
     Effort(Option<kael_turn::domain::effort::EffortSetting>),
     /// `/persistent [on|off]`: show or set Codex's persistent mode for this session.
     Persistent(Option<bool>),
+    /// `/guard [on|off]`: show or set auto mode's guardrail (`off` by default, kept for the next session).
+    AutoGuard(Option<bool>),
     /// `/export [file]`: the conversation as Markdown.
     Export(Option<String>),
     /// `/copy`: the last answer to the clipboard.
@@ -325,6 +327,12 @@ pub fn parse(line: &str) -> Command {
             (Some("on"), false) => Command::Persistent(Some(true)),
             (Some("off"), false) => Command::Persistent(Some(false)),
             _ => invalid("usage: /persistent [on|off]"),
+        },
+        "/guard" => match (arg, extra) {
+            (None, _) => Command::AutoGuard(None),
+            (Some("on"), false) => Command::AutoGuard(Some(true)),
+            (Some("off"), false) => Command::AutoGuard(Some(false)),
+            _ => invalid("usage: /guard [on|off]"),
         },
         "/export" => Command::Export(rest()),
         "/copy" => Command::Copy,

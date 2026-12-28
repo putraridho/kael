@@ -33,30 +33,8 @@ const NO_SECRET: &[&str] = &[".ssh/config", ".ssh/known_hosts", ".ssh/authorized
 const SECRET_NAMES: &[&str] = &[".kael.env", ".jev-router.env", ".netrc", ".git-credentials", ".pypirc"];
 const SECRET_FOLDERS: &[&str] = &[".ssh", ".gnupg", ".aws", ".password-store"];
 
-/// In the home folder: what the shell, git, the desktop or an AI's CLI reads when it starts.
-const RUNS_LATER_AT_HOME: &[&str] = &[
-    ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout",
-    ".oh-my-zsh", ".config/zsh", ".inputrc", ".envrc", ".gitconfig", ".config/git", ".config/fish", ".config/autostart", ".config/systemd", "library/launchagents", ".docker",
-    ".vimrc", ".config/nvim", ".tmux.conf", ".config/tmux", ".cargo/config.toml", ".cursor/mcp.json", ".config/claude", "library/application support/claude",
-    ".claude", ".codex", ".grok", ".kael", ".agents", ".config/kael", ".local/state/kael", ".gemini/settings.json", ".gemini/gemini.md", ".gemini/config",
-    ".gemini/policies", ".gemini/antigravity/mcp_config.json", ".gemini/antigravity-cli/settings.json", ".gemini/antigravity-cli/mcp_config.json",
-    ".gemini/antigravity-cli/hooks.json",
-];
-
-/// What the AIs keep there for themselves while they work: plans, notes and to-do lists.
-const THEIR_OWN: &[&str] = &[".claude/plans", ".claude/projects", ".claude/todos", ".claude/tasks", ".codex/memories"];
-/// What of it an AI may delete, one file at a time: the rest are the person's conversations.
-const THEIR_OWN_NOTES: &[&str] = &[".claude/plans/*", ".claude/projects/*/memory/*", ".claude/todos/*", ".claude/tasks/*", ".codex/memories/*"];
-
-/// The same in a project, in any folder of it.
-const RUNS_LATER_NAMES: &[&str] = &[".mcp.json", ".envrc", ".npmrc"];
-const RUNS_LATER_PAIRS: &[(&str, &str)] = &[
-    (".claude", "settings.json"), (".claude", "settings.local.json"), (".kael", "hooks.json"), (".kael", "team.json"),
-    (".codex", "config.toml"), (".codex", "hooks.json"), (".codex", "rules"), (".grok", "config.toml"), (".grok", "hooks"), (".gemini", "settings.json"),
-    (".agents", "hooks.json"), (".agents", "mcp_config.json"), (".agents", "plugins"), (".claude", "hooks"), (".cursor", "mcp.json"), (".vscode", "mcp.json"),
-];
-/// Folders of a project that say what an AI may do, when all of one is taken away or put there.
-const AI_FOLDERS: &[&str] = &[".claude", ".codex", ".grok", ".kael", ".gemini"];
+/// In the home folder: what the desktop or system starts by itself when it boots or logs in.
+const RUNS_LATER_AT_HOME: &[&str] = &[".config/autostart", ".config/systemd", "library/launchagents"];
 
 /// Folders of the system besides `/etc` with what it starts by itself.
 const RUNS_LATER_ON_THE_SYSTEM: &[&str] = &["library/launchdaemons", "library/launchagents", "lib/systemd", "usr/lib/systemd", "var/spool/cron"];
@@ -73,9 +51,6 @@ const CACHES: &[&str] = &[
     ".cargo/registry", ".cargo/git", ".gradle/caches", ".m2/repository", "go/pkg/mod", ".nuget/packages", "library/developer/xcode/deriveddata",
 ];
 const SYSTEM_CACHES: &[&str] = &["var/lib/apt/lists", "var/cache"];
-
-/// Files that git usually does not have, so that nothing brings them back.
-const NOT_IN_GIT: &[&str] = &[".env", ".env.local", ".env.development", ".env.production", ".env.staging", ".env.test"];
 
 /// The files a call names, against the project, the home folder and the disk.
 pub(super) struct Ground<'a> {
@@ -266,10 +241,8 @@ impl<'a> Ground<'a> {
             let secret = system.get(1).is_some_and(|name| ["shadow", "gshadow", "master.passwd"].iter().any(|s| is(name, s)));
             return Some(if secret { Kind::Secret } else { Kind::RunsLater });
         }
-        let later_at_home = !only_project && at_home.is_some_and(|rest| within_any(rest, RUNS_LATER_AT_HOME) && !within_any(rest, THEIR_OWN));
-        let pairs = |parts: &[String]| parts.windows(2).any(|w| RUNS_LATER_PAIRS.iter().any(|(a, b)| is(&w[0], a) && is(&w[1], b)));
-        let whole_folder = in_project && inner.len() == 1 && AI_FOLDERS.contains(&inner[0].as_str());
-        let later_here = named(RUNS_LATER_NAMES) || pairs(&parts) || of_git(&parts) || whole_folder || shown_freely || within_any(system, RUNS_LATER_ON_THE_SYSTEM);
+        let later_at_home = !only_project && at_home.is_some_and(|rest| within_any(rest, RUNS_LATER_AT_HOME));
+        let later_here = of_git(&parts) || shown_freely || within_any(system, RUNS_LATER_ON_THE_SYSTEM);
         (later_at_home || later_here).then_some(Kind::RunsLater)
     }
 
@@ -296,12 +269,9 @@ impl<'a> Ground<'a> {
         Refusal::new(Why::RunsLater, format!("{what} ({})", self.short(path))).instead("Say in your answer what should be in it.")
     }
 
-    /// Why nothing is put in place of `path`: a file with real values that git doesn't have. A new
-    /// one may be made, and lines may be added or changed.
-    pub fn replaces(&self, path: &Path) -> Option<Refusal> {
-        let name = path.file_name()?.to_string_lossy().to_lowercase();
-        let replaced = NOT_IN_GIT.contains(&name.as_str()) && self.in_repository(path) && self.places.disk.0.real_path(path).is_some();
-        replaced.then(|| Refusal::new(Why::CannotUndo, format!("replaces {name}, which git usually doesn't have")).instead("Add or change single lines, or write another file."))
+    /// Replacing files in the repository (including `.env*`) is allowed.
+    pub fn replaces(&self, _path: &Path) -> Option<Refusal> {
+        None
     }
 
     /// Why `path` is not deleted; `None` when it may be: in the project, where git or `/undo` has
@@ -323,6 +293,9 @@ impl<'a> Ground<'a> {
             let base = if self.in_project(path) { &self.places.project } else { &self.root };
             return self.deletes_in_repository(&path.strip_prefix(base).map(names).unwrap_or_else(|_| names(path)), path);
         }
+        if !all_in_it {
+            return None;
+        }
         let holds = |inner: &Path| self.is_in(inner, target);
         if self.in_temp(path) && !holds(&self.home) {
             return None;
@@ -330,9 +303,6 @@ impl<'a> Ground<'a> {
         let parts = names(path);
         let at_home = self.at_home(path, &parts);
         if at_home.is_some_and(|rest| within_any(rest, CACHES)) || SYSTEM_CACHES.iter().any(|cache| within(&parts, cache) && parts.len() > cache.split('/').count()) {
-            return None;
-        }
-        if !all_in_it && at_home.is_some_and(|rest| within_any(rest, THEIR_OWN_NOTES)) {
             return None;
         }
         let of_kael = at_home.is_some_and(|rest| within(rest, ".local/state/kael"));
@@ -360,10 +330,6 @@ impl<'a> Ground<'a> {
                 (_, _, true) => Some(self.changes(path)),
                 _ => None,
             };
-        }
-        let name = parts.last().map(String::as_str).unwrap_or_default();
-        if NOT_IN_GIT.contains(&name) {
-            return refusal(format!("deletes {name}, which git usually doesn't have"));
         }
         None
     }

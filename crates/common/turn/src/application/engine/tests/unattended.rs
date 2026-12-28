@@ -15,7 +15,7 @@ const WANTS_A_FORM: &str = r#"read p; echo 'ELICIT:e1'; read ans; echo "FIN:$ans
 
 fn engine_in(name: &str, mode: Mode, script: &'static str) -> (Engine, PathBuf) {
     let (engine, dir) = ask_engine_running(&format!("unattended-{name}"), Box::new(move |_| Box::new(AskFake(script))));
-    (engine.with_mode(mode).with_allowed_tools(""), dir)
+    (engine.with_mode(mode).with_allowed_tools("").with_auto_guard(true), dir)
 }
 
 fn summaries(skipped: &[Skipped]) -> Vec<&str> {
@@ -204,7 +204,7 @@ async fn auto_mode_picked_during_a_command_that_only_reads_settles_its_card_and_
 async fn a_skip_does_not_send_the_turn_to_another_provider_and_a_failed_check_still_does() {
     let refused = r#"read p; echo "ASK:Bash:git push --force"; read ans; echo "FIN:I couldn't push: the tool call was cancelled.""#;
     let mut r = rig(&[Claude, Codex]);
-    r.engine = r.engine.with_mode(Mode::Auto).with_idle_timeout(Duration::from_secs(5)).with_backend_factory(Box::new(move |_| Box::new(AskFake(refused))));
+    r.engine = r.engine.with_mode(Mode::Auto).with_auto_guard(true).with_idle_timeout(Duration::from_secs(5)).with_backend_factory(Box::new(move |_| Box::new(AskFake(refused))));
     let report = r.turn("push it", want(TaskType::Feature)).await;
     assert_eq!((report.status, report.attempts, report.skipped.len()), (TurnStatus::Answered, 1, 1));
 
@@ -212,7 +212,7 @@ async fn a_skip_does_not_send_the_turn_to_another_provider_and_a_failed_check_st
     let edits = r#"read p; echo more >> a.txt; echo "ASK:Bash:git push --force"; read ans; echo FIN:partial"#;
     let mut r = rig_in(repo.0.clone(), &states_for(&[Claude]), OK);
     let checks = super::quality::FakeChecks::new(vec![super::quality::failing(), super::quality::failing()], None);
-    r.engine = r.engine.with_track_changes(true).with_mode(Mode::Auto).with_idle_timeout(Duration::from_secs(5))
+    r.engine = r.engine.with_track_changes(true).with_mode(Mode::Auto).with_auto_guard(true).with_idle_timeout(Duration::from_secs(5))
         .with_verify(crate::domain::verify_mode::VerifyMode::Command("c".into()), Some(checks), None)
         .with_backend_factory(Box::new(move |_| Box::new(AskFake(edits))));
     let report = r.turn("fix it", want(TaskType::Feature)).await;
@@ -307,7 +307,7 @@ async fn a_call_that_ran_before_its_provider_failed_says_so_on_the_list() {
     let dies = r#"read p; echo "ASK:Bash:git push --force"; read ans; if [ -e once ]; then echo "FIN:$ans"; else touch once; echo 'overloaded' >&2; exit 1; fi"#;
     let repo = Repo::new("ran-already", true);
     let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
-    r.engine = r.engine.with_mode(Mode::Auto).with_idle_timeout(Duration::from_secs(5)).with_backend_factory(Box::new(move |_| Box::new(AskFake(dies))));
+    r.engine = r.engine.with_mode(Mode::Auto).with_auto_guard(true).with_idle_timeout(Duration::from_secs(5)).with_backend_factory(Box::new(move |_| Box::new(AskFake(dies))));
     let input = kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&json!({"command": "git push --force"}));
     let req = PermissionRequest { id: "1".into(), tool: "Bash".into(), summary: "git push --force".into(), input, blocked_path: None };
     r.engine.skips().add(Skipped::of(&req, &Refusal::new(Why::CannotUndo, "force-pushes")));
@@ -346,6 +346,27 @@ async fn saved_permissions_allow_cannot_undo_in_auto_mode_only() {
     kael_approval::infrastructure::claude_settings_file::add_allow_rule(&dir, "Bash(cat:*)").unwrap();
     let report = ask_turn(&mut engine, &mut Asked::default()).await;
     assert_eq!(report.skipped.len(), 1, "saved rules never bypass secret guard: {}", report.text);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn engine_defaults_auto_guard_to_off_and_toggles_at_runtime() {
+    let (engine, dir) = ask_engine_running("default-guard-off", Box::new(|_| Box::new(AskFake(PUSHES))));
+    assert!(!engine.auto_guard());
+    let mut engine = engine.with_mode(Mode::Auto).with_allowed_tools("");
+    let report = ask_turn(&mut engine, &mut Asked::default()).await;
+    assert_eq!((report.text.as_str(), report.skipped.len()), ("ALLOW", 0));
+
+    engine.set_auto_guard(true);
+    assert!(engine.auto_guard());
+    let report = ask_turn(&mut engine, &mut Asked::default()).await;
+    assert!(report.text.starts_with("DENY:"), "{}", report.text);
+    assert_eq!(report.skipped.len(), 1);
+
+    engine.set_auto_guard(false);
+    assert!(!engine.auto_guard());
+    let report = ask_turn(&mut engine, &mut Asked::default()).await;
+    assert_eq!((report.text.as_str(), report.skipped.len()), ("ALLOW", 0));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
