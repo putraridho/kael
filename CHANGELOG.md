@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Included Kael orchestration workers in `kael party`'s Sub-agents inspector (`/agents`, `Alt-A`) and made sidebar worker rows clickable to inspect them.** Workers now appear alongside native CLI sub-agents (labeled `worker · <model> · id <id>` with live activity and grilling/merged/failed status badges) and advertise `Alt-A agents` in the chat footer even when no native sub-agents ran.
+
 ## 1.72.0
 
 Cross-chat `kael party` orchestration, `/plugins` across all four AIs, non-blocking `auto` mode, and `/resume` for your other AI CLIs' chats.

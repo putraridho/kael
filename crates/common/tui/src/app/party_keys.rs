@@ -725,7 +725,7 @@ fn chat_key(key: KeyEvent, drawer: &mut Drawer, next_id: &mut u64) -> KeyOutcome
             drawer.selected_at = Some(Instant::now());
         }
         KeyCode::Char('a') if alt(&key) => {
-            if drawer.task_sub_agents.is_empty() {
+            if !drawer.has_agents() {
                 drawer.tell(Role::Secondary, "No sub-agents in this task yet.");
             } else {
                 drawer.selected_agent = 0;
@@ -830,7 +830,7 @@ fn send_line(drawer: &mut Drawer, next_id: &mut u64) -> KeyOutcome {
         }
         CommandAction::ShowHelp => drawer.show_help = true,
         CommandAction::ShowAgents => {
-            if drawer.task_sub_agents.is_empty() {
+            if !drawer.has_agents() {
                 drawer.tell(Role::Secondary, "No sub-agents in this task yet.");
             } else {
                 drawer.selected_agent = 0;

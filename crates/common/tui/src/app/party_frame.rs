@@ -342,20 +342,22 @@ pub(super) fn help_dialog(on_board: bool, width: usize, height: usize, lk: &Look
 
 fn agent_glyph_and_role(state: &str) -> (&'static str, Role) {
     match state {
+        "grilling" => ("●", Role::Decide),
         "spawned" | "running" => ("●", Role::Ink),
-        "done" => ("✓", Role::Added),
+        "done" | "merged" => ("✓", Role::Added),
+        "failed" => ("✗", Role::Alert),
         _ => ("■", Role::Faint),
     }
 }
 
-/// Scrollable sub-agents inspector overlay (`/agents` or `Alt-A` or clicking `AGENTS` in sidebar).
+/// Scrollable sub-agents inspector overlay (`/agents` or `Alt-A` or clicking `AGENTS`/`WORKERS` in sidebar).
 pub(super) fn agents_dialog(drawer: &Drawer, width: usize, height: usize, lk: &Look) -> Vec<String> {
     let wide = width.saturating_sub(4).clamp(36, 112);
     let inner = wide.saturating_sub(4);
     let max_body = height.saturating_sub(4).max(6);
-    let ordered = drawer.ordered_agents();
-    let total = ordered.len();
-    let live = drawer.task_sub_agents.iter().filter(|a| matches!(a.state.as_str(), "spawned" | "running")).count();
+    let agents = drawer.all_agents();
+    let total = agents.len();
+    let live = agents.iter().filter(|a| super::party::is_live_agent_state(&a.state)).count();
     let heading = if live > 0 {
         format!("Sub-agents · {live} live · {total} total")
     } else {
@@ -376,13 +378,12 @@ pub(super) fn agents_dialog(drawer: &Drawer, width: usize, height: usize, lk: &L
 
     let list_pane = |list_w: usize, list_h: usize| -> Vec<String> {
         let mut all_rows = Vec::with_capacity(total);
-        for (ord_idx, &idx) in ordered.iter().enumerate() {
-            let a = &drawer.task_sub_agents[idx];
+        for (ord_idx, a) in agents.iter().enumerate() {
             let selected = ord_idx == sel;
             let (glyph, role) = agent_glyph_and_role(&a.state);
             let right = lk.faint(&clean(&a.state).replace('\n', " "));
             let title = truncate_to_width(&clean(&a.name).replace('\n', " "), list_w.saturating_sub(5 + display_width(&right)));
-            let title_painted = if selected { lk.strong(&title) } else if matches!(a.state.as_str(), "spawned" | "running") { lk.ink(&title) } else { lk.secondary(&title) };
+            let title_painted = if selected { lk.strong(&title) } else if super::party::is_live_agent_state(&a.state) { lk.ink(&title) } else { lk.secondary(&title) };
             let left = format!("{}{} {title_painted}", look::marker(selected), lk.paint(role, glyph));
             let row = spread(&left, &right, list_w);
             all_rows.push(if selected { lk.band(&row, list_w, lk.palette.raised) } else { row });
@@ -401,15 +402,16 @@ pub(super) fn agents_dialog(drawer: &Drawer, width: usize, height: usize, lk: &L
     };
 
     let detail_pane = |det_w: usize, det_h: usize| -> Vec<String> {
-        let a = &drawer.task_sub_agents[ordered[sel]];
+        let a = &agents[sel];
         let (glyph, role) = agent_glyph_and_role(&a.state);
         let mut out = Vec::new();
         let state_badge = lk.paint(role, &format!("{glyph} {}", clean(&a.state).replace('\n', " ")));
         let name = truncate_to_width(&clean(&a.name).replace('\n', " "), det_w.saturating_sub(display_width(&state_badge) + 2));
         out.push(spread(&lk.strong(&name), &state_badge, det_w));
+        let kind_prefix = if a.is_worker { "worker · " } else { "" };
         let meta = match a.model.as_deref().filter(|m| !m.is_empty()) {
-            Some(m) => format!("{} · id {}", clean(m).replace('\n', " "), clean(&a.id).replace('\n', " ")),
-            None => format!("id {}", clean(&a.id).replace('\n', " ")),
+            Some(m) => format!("{kind_prefix}{} · id {}", clean(m).replace('\n', " "), clean(&a.id).replace('\n', " ")),
+            None => format!("{kind_prefix}id {}", clean(&a.id).replace('\n', " ")),
         };
         out.push(lk.faint(&truncate_to_width(&meta, det_w)));
 
@@ -436,17 +438,22 @@ pub(super) fn agents_dialog(drawer: &Drawer, width: usize, height: usize, lk: &L
             push_section(&mut out, "Prompt", prompt, prompt_budget.saturating_sub(2).max(1), Role::Secondary);
         }
         let msg_rem = det_h.saturating_sub(out.len() + 2);
+        let section_title = if a.is_worker { "Activity" } else { "Output" };
         if has_msg {
             if let Some(msg) = a.message.as_deref() {
-                push_section(&mut out, "Output", msg, msg_rem.max(1), Role::Ink);
+                push_section(&mut out, section_title, msg, msg_rem.max(1), Role::Ink);
             }
         } else if msg_rem >= 1 {
-            let note = if matches!(a.state.as_str(), "spawned" | "running") {
+            let note = if a.state == "grilling" {
+                "Grilling…"
+            } else if super::party::is_live_agent_state(&a.state) {
                 "Still working…"
+            } else if a.is_worker {
+                "No activity recorded."
             } else {
                 "No output message recorded."
             };
-            push_section(&mut out, "Output", note, 1, Role::Faint);
+            push_section(&mut out, section_title, note, 1, Role::Faint);
         }
         out.truncate(det_h);
         out
