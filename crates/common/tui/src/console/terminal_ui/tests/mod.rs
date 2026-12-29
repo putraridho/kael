@@ -97,9 +97,9 @@ fn wait<T>(f: impl Future<Output = T>) -> T {
 }
 
 /// What the engine offers for `req` in this console's project, with home `/home/u` and
-/// the temp folder `/tmp`.
+/// the OS temp folder.
 fn offer_for(c: &Console, req: &PermissionRequest) -> Offer {
-    let places = grantable::Places { project: c.lock().cfg.project.clone(), home: Some("/home/u".into()), temp: "/tmp".into(), disk: kael_approval::domain::grantable::Disk(std::sync::Arc::new(kael_approval::infrastructure::path_facts::SystemPathFacts)) };
+    let places = grantable::Places { project: c.lock().cfg.project.clone(), home: Some("/home/u".into()), temp: std::env::temp_dir(), disk: kael_approval::domain::grantable::Disk(std::sync::Arc::new(kael_approval::infrastructure::path_facts::SystemPathFacts)) };
     always_plan::always_plan(&req.tool, &req.input, req.blocked_path.as_deref(), &places)
 }
 
