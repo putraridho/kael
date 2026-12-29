@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Added mid-turn steering and queued-turn visibility in `kael party`, and gave `Everything` a dedicated non-blocking coordinator prompt.** Messages sent while a turn is running now steer steerable backends (Claude Code, Codex) immediately instead of waiting for the previous turn to finish; non-steerable turns display `· N queued` on the working line while follow-ups wait. `Everything` now uses a Chief-of-Staff prompt that dispatches long work to other party chats instead of blocking or running `[swarm]`/`[grill]` worktree workers inside itself, and `party_read` preserves up to 4,000 characters per message.
+
 - **Folding, a "needs you" count and a clearer `[shift+tab]`.** On the full screen, long thinking, edit previews and tool output sit under a `▾` header: click it or press `Alt-E` (the newest) to fold it to one `▸` row with its line count, and again to open it. A count of what waits for you (questions, workers, `/skipped`) shows beside the mode, and `Ctrl-.` jumps to it. The mode key reads `[shift+tab]`, a mistyped option such as `--mod` suggests `--mode`, and the side panel lists recent steps.
 
 ## 1.72.0

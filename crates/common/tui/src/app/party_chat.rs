@@ -133,6 +133,7 @@ pub(super) fn record_event(drawer: &mut Drawer, event: &PartyEvent, at_ms: u64) 
         PartyEvent::User { text } => {
             drawer.chat_scroll = 0;
             drawer.live_thought = None;
+            drawer.unstarted_users = drawer.unstarted_users.saturating_add(1);
             drawer.task_sub_agents.retain(|a| matches!(a.state.as_str(), "spawned" | "running"));
             if drawer.task_sub_agents.is_empty() {
                 drawer.show_agents = false;
@@ -166,7 +167,11 @@ pub(super) fn record_event(drawer: &mut Drawer, event: &PartyEvent, at_ms: u64) 
             drawer.task_mode = mode.clone();
             drawer.chat_entries.push(ChatEntry::Meta(format!("now in {}", mode_words(mode))));
         }
-        PartyEvent::Question { .. } | PartyEvent::TurnStarted { .. } => {}
+        PartyEvent::Question { .. } => {}
+        PartyEvent::TurnStarted { .. } => {
+            drawer.turn_active = true;
+            drawer.unstarted_users = drawer.unstarted_users.saturating_sub(1);
+        }
         PartyEvent::Todos { items } => drawer.task_todos = items.clone(),
         PartyEvent::Answered { choice, by, .. } => {
             let what = drawer.answering.take().map(|q| format!(" · {q}")).unwrap_or_default();
@@ -298,9 +303,13 @@ pub(super) fn record_event(drawer: &mut Drawer, event: &PartyEvent, at_ms: u64) 
             step(drawer, format!("· agent {name} {state}"));
         }
         PartyEvent::BackgroundGroup { command, .. } => step(drawer, format!("· left running: {command}")),
-        PartyEvent::Steered { text } => drawer.chat_entries.push(ChatEntry::Meta(format!("added to the turn: {text}"))),
+        PartyEvent::Steered { text } => {
+            drawer.unstarted_users = drawer.unstarted_users.saturating_sub(1);
+            drawer.chat_entries.push(ChatEntry::Meta(format!("added to the turn: {text}")));
+        }
         PartyEvent::TurnEnded { status, .. } if status == "answered" => {
             drawer.live_thought = None;
+            drawer.turn_active = false;
             for a in &mut drawer.task_sub_agents {
                 if matches!(a.state.as_str(), "spawned" | "running") {
                     a.state = "done".into();
@@ -309,6 +318,10 @@ pub(super) fn record_event(drawer: &mut Drawer, event: &PartyEvent, at_ms: u64) 
         }
         PartyEvent::TurnEnded { status, text, .. } => {
             drawer.live_thought = None;
+            drawer.turn_active = false;
+            if status == "cancelled" {
+                drawer.unstarted_users = 0;
+            }
             for a in &mut drawer.task_sub_agents {
                 if matches!(a.state.as_str(), "spawned" | "running") {
                     a.state = "stopped".into();
@@ -626,11 +639,15 @@ fn working_line(drawer: &Drawer, width: usize, now: Instant, lk: &Look) -> Strin
             _ => None,
         }
     });
+    let queued_note = (drawer.turn_active && drawer.unstarted_users > 0).then(|| {
+        format!(" · {} queued", drawer.unstarted_users)
+    });
     let indent = if width >= GUTTER_FROM { " ".repeat(GUTTER) } else { "  ".into() };
     let head = format!(
-        "{mark} {}  {meter}{}{}",
+        "{mark} {}  {meter}{}{}{}",
         lk.secondary("working"),
         lk.faint(&clock),
+        queued_note.as_deref().map_or(String::new(), |s| lk.decide(s)),
         swarm_note.as_deref().map_or(String::new(), |s| lk.faint(s))
     );
     let live_worker_act = current_board.and_then(|t| {
@@ -1657,5 +1674,30 @@ mod tests {
         let resolved_rail = drawer.frame(125, 30).text();
         assert!(resolved_rail.contains("RESOLVED") && resolved_rail.contains("Resolved Hidden"), "{resolved_rail}");
         assert!(!resolved_rail.contains("Resolved Other"), "rail shows only the open resolved task:\n{resolved_rail}");
+    }
+
+    #[test]
+    fn working_line_shows_queued_count_and_clears_on_steered_or_next_turn() {
+        let mut drawer = Drawer::new(Style::off());
+        drawer.task_status = "working".into();
+        let lk = Look::new(Style::off());
+        let now = Instant::now();
+
+        record_event(&mut drawer, &PartyEvent::User { text: "first".into() }, 100);
+        record_event(&mut drawer, &PartyEvent::TurnStarted { turn: 1 }, 110);
+        assert!(!working_line(&drawer, 100, now, &lk).contains("queued"));
+
+        record_event(&mut drawer, &PartyEvent::User { text: "second".into() }, 120);
+        assert!(working_line(&drawer, 100, now, &lk).contains("1 queued"));
+
+        record_event(&mut drawer, &PartyEvent::User { text: "third".into() }, 130);
+        assert!(working_line(&drawer, 100, now, &lk).contains("2 queued"));
+
+        record_event(&mut drawer, &PartyEvent::Steered { text: "second".into() }, 140);
+        assert!(working_line(&drawer, 100, now, &lk).contains("1 queued"));
+
+        record_event(&mut drawer, &PartyEvent::TurnEnded { turn: 1, status: "answered".into(), text: "ok".into() }, 150);
+        record_event(&mut drawer, &PartyEvent::TurnStarted { turn: 2 }, 160);
+        assert!(!working_line(&drawer, 100, now, &lk).contains("queued"));
     }
 }
