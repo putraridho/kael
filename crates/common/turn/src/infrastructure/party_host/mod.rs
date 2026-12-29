@@ -31,7 +31,7 @@ use tokio::sync::{broadcast, mpsc, watch as latest};
 use crate::application::cancel::Cancel;
 use crate::application::engine::{CallBackBlocked, Engine, Settings};
 use crate::application::party_feed::{Clock, TaskFeed};
-use crate::application::party_ui::{AnswerError, PartyQuestions, PartyUi};
+use crate::application::party_ui::{AnswerError, BeginTurn, PartyQuestions, PartySteering, PartyUi};
 use crate::application::ports::Ui;
 use crate::application::remote_answers::RemoteAnswers;
 use crate::application::skips::Skips;
@@ -382,6 +382,7 @@ pub(super) struct PartyTask {
     epoch: String,
     feed: Arc<TaskFeed>,
     questions: Arc<PartyQuestions>,
+    steering: Arc<PartySteering>,
     meta: Mutex<TaskMeta>,
     live: Mutex<TaskLive>,
     /// Serializes `persist_row` / `Status` / `Board` side-effects so concurrent updates never land out of order.
@@ -429,6 +430,7 @@ impl PartyTask {
         let (rename_tx, rename_rx) = mpsc::unbounded_channel();
         let feed = Arc::new(TaskFeed::new(key.clone(), host.inner.clock.clone()));
         let questions = Arc::new(PartyQuestions::default());
+        let steering = Arc::new(PartySteering::default());
         let is_everything = key == EVERYTHING_KEY;
         let task = Arc::new(Self {
             key,
@@ -441,6 +443,7 @@ impl PartyTask {
             epoch: host.inner.epoch.clone(),
             feed: feed.clone(),
             questions: questions.clone(),
+            steering,
             meta: Mutex::new(meta),
             live: Mutex::default(),
             status_lock: Mutex::default(),
@@ -521,13 +524,19 @@ impl PartyTask {
         }
         let (id, cancel) = (self.queued.fetch_add(1, Ordering::SeqCst), Cancel::new());
         lock(&self.pending).push((id, cancel.clone()));
-        self.working.fetch_add(1, Ordering::SeqCst);
+        let was_working = self.working.fetch_add(1, Ordering::SeqCst) > 0;
+        let steer_text = (was_working && pass.is_none()).then(|| text.clone());
+        let steer_cancel = cancel.clone();
         if queue.send(Queued { id, text, cancel, pass }).is_err() {
             self.forget(id);
             self.working.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
-        Some(self.feed.push(PartyEvent::User { text: shown }))
+        let seq = self.feed.push(PartyEvent::User { text: shown });
+        if let Some(msg) = steer_text {
+            self.steering.enqueue(id, msg, steer_cancel);
+        }
+        Some(seq)
     }
 
     /// Stops the running turn and the queued ones.
@@ -1053,6 +1062,7 @@ struct Done<'a>(&'a PartyHost, &'a PartyTask, u64, bool);
 
 impl Drop for Done<'_> {
     fn drop(&mut self) {
+        self.1.steering.finish_id(self.2);
         self.1.forget(self.2);
         self.1.working.fetch_sub(1, Ordering::SeqCst);
         if std::thread::panicking() {
@@ -1078,6 +1088,7 @@ impl Drop for WorkCleanup<'_> {
     fn drop(&mut self) {
         self.queue.close();
         while let Ok(q) = self.queue.try_recv() {
+            self.task.steering.finish_id(q.id);
             self.task.forget(q.id);
             self.task.working.fetch_sub(1, Ordering::SeqCst);
         }
@@ -1186,6 +1197,12 @@ async fn run_user_turn(
 ) -> bool {
     let Queued { id, text, cancel, pass } = queued;
     let done = Done(host, task, id, false);
+    if task.steering.begin_turn(id) == BeginTurn::AlreadySteered {
+        refresh_workers_active(host, task);
+        drop(done);
+        host.recompute_status(task);
+        return false;
+    }
     if cancel.is_cancelled() {
         task.feed.push(PartyEvent::Note { text: "Stopped before it started.".into() });
         refresh_workers_active(host, task);
@@ -2004,7 +2021,7 @@ impl PartyHost {
     /// The `Ui` of one turn on `task`: a `PartyUi`, and when the state folder is known also
     /// wrapped in `RemoteAnswers`, so the desktop app can answer beside the terminals (F14).
     fn ui_for(&self, task: &PartyTask, answers: Arc<AtomicU64>) -> Box<dyn Ui> {
-        let ui = PartyUi::new(task.feed.clone(), answers, task.questions.clone());
+        let ui = PartyUi::with_steering(task.feed.clone(), answers, task.questions.clone(), Some(Arc::clone(&task.steering)));
         match &self.inner.state_dir {
             Some(state_dir) => {
                 let board = Arc::new(AskFiles::new(state_dir));
@@ -5769,5 +5786,70 @@ mod tests {
 
         let row = task_db::get(state.path(), &key).unwrap().expect("task row");
         assert_eq!(row.title, "Alpha Task", "explicit rename must never be overwritten by in-flight auto-naming");
+    }
+
+    #[tokio::test]
+    async fn mid_turn_message_steers_running_steerable_turn_without_running_duplicate_turn() {
+        let turns_run = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        struct SteerableRunner {
+            turns_run: Arc<AtomicUsize>,
+            entered: Arc<tokio::sync::Notify>,
+        }
+        impl TurnRunner for SteerableRunner {
+            fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, _cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+                let n = self.turns_run.fetch_add(1, Ordering::SeqCst);
+                let entered = Arc::clone(&self.entered);
+                Box::pin(async move {
+                    let mut rx = ui.steering().expect("PartyUi must expose steering channel");
+                    let wanted = ui.steer_wanted().expect("PartyUi must expose steer_wanted filter");
+                    entered.notify_one();
+                    if n == 0 {
+                        let follow_up = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                            .await
+                            .expect("steered message should arrive mid-turn")
+                            .expect("steering channel stayed open");
+                        assert!(wanted(&follow_up), "un-cancelled message should be wanted");
+                        ui.event(&kael_backend::Event::Steered(follow_up.clone()));
+                        let reply = format!("handled {prompt} + {follow_up}");
+                        ui.event(&kael_backend::Event::Text(reply.clone()));
+                        return (TurnStatus::Answered, reply);
+                    }
+                    (TurnStatus::Answered, format!("unexpected second turn: {prompt}"))
+                })
+            }
+        }
+
+        let runs_for_make = Arc::clone(&turns_run);
+        let entered_for_make = Arc::clone(&entered);
+        let make: MakeRunner = Arc::new(move |_dir, _mode| {
+            let runs = Arc::clone(&runs_for_make);
+            let entered = Arc::clone(&entered_for_make);
+            Box::pin(async move { Box::new(SteerableRunner { turns_run: runs, entered }) as Box<dyn TurnRunner> })
+        });
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::new(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)));
+        let port = serve_host(host).await;
+
+        let mut term = Terminal::open(port).await;
+        term.send(&PartyCommand::NewTask { id: "nt".into(), dir: "/repo".into(), text: "first part".into() }).await;
+        let _key = term.wait_joined().await;
+        entered.notified().await;
+
+        term.send(&PartyCommand::Send { id: "s2".into(), text: "second part".into() }).await;
+        term.until_turn_ended(1).await;
+        assert!(
+            term.seen.iter().any(|l| matches!(l, PartyLine::Event(Numbered { event: PartyEvent::Steered { text }, .. }) if text == "second part")),
+            "expected Steered event in {:?}",
+            term.seen
+        );
+        assert!(
+            term.seen.iter().any(|l| matches!(l, PartyLine::Event(Numbered { event: PartyEvent::TurnEnded { turn: 1, text, .. }, .. }) if text.contains("handled first part + second part"))),
+            "expected combined turn answer in {:?}",
+            term.seen
+        );
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(turns_run.load(Ordering::SeqCst), 1, "steered follow-up must not run a duplicate second turn");
     }
 }

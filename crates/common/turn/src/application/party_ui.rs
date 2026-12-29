@@ -1,7 +1,7 @@
 //! The [`Ui`] of a party turn: what it shows goes onto the task's [`TaskFeed`], and its
 //! questions wait on [`PartyQuestions`] until a terminal answers or withdraws them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -9,8 +9,9 @@ use kael_approval::domain::always_plan::{Offer, Settled};
 use kael_backend::{self as backend, Decision, Event, PermissionRequest};
 use kael_approval::domain::question::{Answer as QuestionAnswer, Question, QuestionRequest};
 
+use crate::application::cancel::Cancel;
 use crate::application::party_feed::TaskFeed;
-use crate::application::ports::{Answer, ElicitationReply, QuestionReply, Ui};
+use crate::application::ports::{Answer, ElicitationReply, QuestionReply, SteerFilter, Ui};
 use crate::domain::failover::Failover;
 use crate::domain::party_event::{PartyEvent, Translator};
 use crate::domain::route_facts::RouteFacts;
@@ -266,10 +267,104 @@ fn map_question_choice(q: &Question, choice: Option<String>) -> Option<QuestionA
     }
 }
 
+/// Outcome when `PartyHost` dequeues a turn and checks whether it was already absorbed mid-turn
+/// by the previous steerable turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeginTurn {
+    Run,
+    AlreadySteered,
+}
+
+#[derive(Default)]
+struct SteeringInner {
+    active_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    pending: VecDeque<(u64, String, Cancel)>,
+    steered_ids: HashSet<u64>,
+}
+
+/// Shared mid-turn steering state between [`PartyTask`](crate::infrastructure::party_host::PartyHost)
+/// and the active turn's [`PartyUi`]. Messages sent while a turn is running are offered immediately
+/// to steerable backends (Claude Code, Codex); any message confirmed via [`Event::Steered`] is
+/// skipped when the FIFO queue later pops its queued entry, while unsteered messages fall back cleanly
+/// to running as the next turn.
+#[derive(Default)]
+pub struct PartySteering {
+    inner: Mutex<SteeringInner>,
+}
+
+impl PartySteering {
+    /// Registers a queued message that arrived while a turn is already running, and immediately
+    /// forwards it if the active turn has an open steerable channel.
+    pub fn enqueue(&self, id: u64, text: String, cancel: Cancel) {
+        let mut inner = lock(&self.inner);
+        inner.pending.push_back((id, text.clone(), cancel));
+        if let Some(tx) = inner.active_tx.as_ref() {
+            let _ = tx.send(text);
+        }
+    }
+
+    /// Called when the task worker pops `id` from its FIFO queue. Returns `AlreadySteered` if
+    /// the previous turn already absorbed it via `Event::Steered`, otherwise removes `id` from
+    /// `pending` so it is never steered into itself.
+    pub fn begin_turn(&self, id: u64) -> BeginTurn {
+        let mut inner = lock(&self.inner);
+        inner.pending.retain(|(entry_id, _, _)| *entry_id != id);
+        if inner.steered_ids.remove(&id) {
+            BeginTurn::AlreadySteered
+        } else {
+            BeginTurn::Run
+        }
+    }
+
+    /// Opens a fresh steering channel for the active steerable backend attempt and replays any
+    /// still-pending, non-cancelled queued messages into it.
+    pub fn open_channel(&self) -> tokio::sync::mpsc::UnboundedReceiver<String> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut inner = lock(&self.inner);
+        for (_, text, cancel) in &inner.pending {
+            if !cancel.is_cancelled() {
+                let _ = tx.send(text.clone());
+            }
+        }
+        inner.active_tx = Some(tx);
+        rx
+    }
+
+    /// Closes the active steering channel when the turn's UI finishes or drops.
+    pub fn close_channel(&self) {
+        lock(&self.inner).active_tx = None;
+    }
+
+    /// Returns true iff `text` still corresponds to a non-cancelled pending message.
+    pub fn is_wanted(&self, text: &str) -> bool {
+        let inner = lock(&self.inner);
+        inner.pending.iter().any(|(_, msg, cancel)| !cancel.is_cancelled() && (msg == text || msg.trim() == text.trim()))
+    }
+
+    /// Records that the active backend confirmed taking `text` mid-turn (`Event::Steered`),
+    /// so the FIFO queue skips running a duplicate turn for it later.
+    pub fn note_steered(&self, text: &str) {
+        let mut inner = lock(&self.inner);
+        if let Some(pos) = inner.pending.iter().position(|(_, msg, _)| msg == text || msg.trim() == text.trim()) {
+            if let Some((id, _, _)) = inner.pending.remove(pos) {
+                inner.steered_ids.insert(id);
+            }
+        }
+    }
+
+    /// Cleans up tracking state for `id` when its turn finishes, cancels, or is drained on shutdown.
+    pub fn finish_id(&self, id: u64) {
+        let mut inner = lock(&self.inner);
+        inner.pending.retain(|(entry_id, _, _)| *entry_id != id);
+        inner.steered_ids.remove(&id);
+    }
+}
+
 pub struct PartyUi {
     feed: Arc<TaskFeed>,
     translator: Translator,
     questions: Arc<PartyQuestions>,
+    steering: Option<Arc<PartySteering>>,
     /// The party question opened for each request still waiting, by the request's id.
     asked: Arc<Mutex<HashMap<String, (String, usize)>>>,
     /// Approvals answered in Flashboard awaiting `permission_settled` to emit `Answered`.
@@ -278,10 +373,20 @@ pub struct PartyUi {
 
 impl PartyUi {
     pub fn new(feed: Arc<TaskFeed>, answers: Arc<AtomicU64>, questions: Arc<PartyQuestions>) -> Self {
+        Self::with_steering(feed, answers, questions, None)
+    }
+
+    pub fn with_steering(
+        feed: Arc<TaskFeed>,
+        answers: Arc<AtomicU64>,
+        questions: Arc<PartyQuestions>,
+        steering: Option<Arc<PartySteering>>,
+    ) -> Self {
         Self {
             feed,
             translator: Translator::counting(answers),
             questions,
+            steering,
             asked: Arc::default(),
             elsewhere: Arc::default(),
         }
@@ -305,6 +410,9 @@ impl PartyUi {
 
 impl Drop for PartyUi {
     fn drop(&mut self) {
+        if let Some(steering) = &self.steering {
+            steering.close_channel();
+        }
         let stale: Vec<String> = lock(&self.asked).drain().map(|(_, (id, _))| id).collect();
         for id in stale {
             if self.questions.take(&id).is_some() {
@@ -328,9 +436,23 @@ impl Ui for PartyUi {
     }
 
     fn event(&mut self, e: &Event) {
+        if let Event::Steered(text) = e {
+            if let Some(steering) = &self.steering {
+                steering.note_steered(text);
+            }
+        }
         if let Some(event) = self.translator.event(e) {
             self.feed.push(event);
         }
+    }
+
+    fn steering(&mut self) -> Option<tokio::sync::mpsc::UnboundedReceiver<String>> {
+        self.steering.as_ref().map(|s| s.open_channel())
+    }
+
+    fn steer_wanted(&mut self) -> Option<SteerFilter> {
+        let steering = Arc::clone(self.steering.as_ref()?);
+        Some(Box::new(move |text| steering.is_wanted(text)))
     }
 
     fn note(&mut self, line: &str) {
@@ -911,5 +1033,31 @@ mod tests {
         drop(questions.take("q9"));
         questions.abandon_all();
         assert_eq!(*lock(&seen), [1, 2, 1, 0], "the second take found nothing and reported nothing");
+    }
+
+    #[test]
+    fn party_steering_forwards_mid_turn_messages_skips_taken_and_rejects_cancelled() {
+        let (feed, questions) = setup();
+        let steering = Arc::new(PartySteering::default());
+        let mut ui = PartyUi::with_steering(feed.clone(), Arc::new(AtomicU64::new(0)), questions, Some(Arc::clone(&steering)));
+
+        let mut rx = ui.steering().expect("steering channel should open");
+        let wanted = ui.steer_wanted().expect("steer_wanted filter should exist");
+
+        let c1 = Cancel::new();
+        let c2 = Cancel::new();
+        steering.enqueue(1, "also check clippy".into(), c1.clone());
+        steering.enqueue(2, "never mind".into(), c2.clone());
+        assert_eq!(rx.try_recv().unwrap(), "also check clippy");
+        assert_eq!(rx.try_recv().unwrap(), "never mind");
+
+        assert!(wanted("also check clippy"));
+        c2.cancel();
+        assert!(!wanted("never mind"), "cancelled queued messages must not be steered");
+
+        ui.event(&Event::Steered("also check clippy".into()));
+        assert_eq!(steering.begin_turn(1), BeginTurn::AlreadySteered, "taken message must not run again");
+        assert_eq!(steering.begin_turn(2), BeginTurn::Run, "unsteered message remains runnable (until cancel check)");
+        assert!(pushed(&ui).contains(&PartyEvent::Steered { text: "also check clippy".into() }));
     }
 }

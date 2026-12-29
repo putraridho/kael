@@ -181,7 +181,8 @@ impl Engine {
                 }
             }
         }
-        if party_tools_attached {
+        let is_everything = self.is_everything_coordinator();
+        if party_tools_attached && (!is_everything || self.mode == Mode::Plan) {
             let note = if self.mode == Mode::Plan { orchestrate::PARTY_PLAN_NOTE } else { orchestrate::PARTY_ORCHESTRATE_NOTE };
             sent = format!("{note}\n\n{sent}");
         }
@@ -193,6 +194,9 @@ impl Engine {
             }
         } else if called_back {
             sent = format!("{}\n\n{sent}", orchestrate::CALL_BACK_NOTE);
+        }
+        if party_tools_attached && is_everything && self.mode != Mode::Plan {
+            sent = format!("{sent}\n\n{}", orchestrate::PARTY_EVERYTHING_NOTE);
         }
         if self.persons_mode() == Mode::Auto {
             sent = format!("{sent}\n\n(kael: {})", auto_skip::NOTE);

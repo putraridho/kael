@@ -23,7 +23,7 @@ const DEFAULT_WAIT_SECS: u64 = 60;
 const MAX_WAIT_SECS: u64 = 120;
 
 /// Per-character clip for individual transcript messages returned by `party_read`.
-const MAX_MSG_CHARS: usize = 1200;
+const MAX_MSG_CHARS: usize = 4000;
 
 /// Sensitive subdirectories under `$HOME` that `party_start` refuses to target (in addition
 /// to every hidden `.` directory under `$HOME`).

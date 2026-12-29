@@ -26,10 +26,18 @@ impl Engine {
         self.orchestrate && self.may_swarm()
     }
 
+    /// Whether this engine is running the pinned `Everything` Chief-of-Staff party chat,
+    /// which coordinates other party chats via `party_*` rather than spawning worktree workers.
+    pub(super) fn is_everything_coordinator(&self) -> bool {
+        self.surface == kael_shared::domain::audit::Surface::Party
+            && self.conversation_key().as_deref() == Some(crate::domain::party_event::EVERYTHING_KEY)
+    }
+
     /// Whether a message that asks for workers may have a planner: bypasses `/agents off`,
-    /// while still respecting Plan mode (no working-tree edits) and uncensored routes.
+    /// while still respecting Plan mode (no working-tree edits), uncensored routes, and the
+    /// `Everything` coordinator chat (which coordinates party chats instead of worktree workers).
     pub(super) fn may_swarm(&self) -> bool {
-        self.mode != Mode::Plan && !self.uncensored_asked()
+        self.mode != Mode::Plan && !self.uncensored_asked() && !self.is_everything_coordinator()
     }
 
     /// What the person's own words ask about workers.

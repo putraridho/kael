@@ -376,6 +376,13 @@ When the user asks you to check, start, run, steer, or coordinate other chats/ta
 Tasks you start run in parallel on the party board and inherit your permission mode (clamped to ask in another folder); \
 you can only steer chats whose permission mode is no higher than yours, and only the user can answer permission prompts.)";
 
+/// Coordinator variant of [`PARTY_ORCHESTRATE_NOTE`] for the pinned `Everything` Chief-of-Staff chat.
+pub const PARTY_EVERYTHING_NOTE: &str = "(kael party: You are the pinned Everything coordinator (Chief of Staff) across all party chats and repos. \
+You have cross-chat tools on the `kael` MCP server: `party_list`, `party_read`, `party_start`, `party_send`, `party_wait`, `party_stop`, and `party_resolve`. \
+Stay fast and responsive so the user can message you anytime: delegate coding, builds, tests, PR fixes, and long-running watches to dedicated party chats via `party_start` or `party_send` instead of doing heavy work or long blocking waits inside Everything. \
+When dispatching multi-minute work, start or steer the task(s), summarize in a few lines what is running on the board, and end your turn immediately—do not block in long `party_wait` calls or watch loops. Only use a short `party_wait` for quick questions/checks, or `timeout_seconds: 0` to poll. \
+Tasks you start run in parallel on the party board and inherit your permission mode (clamped to ask in another folder); you can only steer chats whose permission mode is no higher than yours, and only the user can answer permission prompts.)";
+
 /// Plan-mode variant of [`PARTY_ORCHESTRATE_NOTE`]: read-only inspection across party chats.
 pub const PARTY_PLAN_NOTE: &str = "(kael party: You are in Plan mode. You can inspect other chats read-only with \
 `party_list`, `party_read`, and `party_wait` on the `kael` MCP server. \

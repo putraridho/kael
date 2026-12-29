@@ -132,6 +132,10 @@ pub struct Drawer {
     pub(super) last_route: Option<(Option<String>, Option<String>)>,
     /// Latest reasoning line shown on the working row while a turn runs (kept out of scrollback).
     pub(super) live_thought: Option<String>,
+    /// True between `TurnStarted` and `TurnEnded` on the open task.
+    pub(super) turn_active: bool,
+    /// Number of `PartyEvent::User` messages not yet started or absorbed via `Steered`.
+    pub(super) unstarted_users: usize,
     pub(super) chat_scroll: usize,
     pub(super) chat_entries: Vec<ChatEntry>,
     /// Rows a page key scrolls.
@@ -210,6 +214,8 @@ impl Drawer {
             last_speaker: "kael".into(),
             last_route: None,
             live_thought: None,
+            turn_active: false,
+            unstarted_users: 0,
             chat_scroll: 0,
             chat_entries: Vec::new(),
             page: 10,
@@ -423,6 +429,8 @@ impl Drawer {
         self.last_note = None;
         self.last_route = None;
         self.live_thought = None;
+        self.turn_active = false;
+        self.unstarted_users = 0;
         self.last = 0;
         self.screen = Screen::Board;
         self.clamp_selection();
@@ -479,6 +487,8 @@ impl Drawer {
         self.reply_input.take();
         self.filtering = false;
         self.live_thought = None;
+        self.turn_active = false;
+        self.unstarted_users = 0;
         self.selection = None;
         self.screen = Screen::Chat;
         self.show_help = false;
@@ -698,6 +708,8 @@ impl Drawer {
                     self.show_agents = false;
                     self.selected_agent = 0;
                     self.last_route = None;
+                    self.turn_active = false;
+                    self.unstarted_users = 0;
                     self.current_task = next_task;
                     if let Some(draft) = self.current_task.as_ref().filter(|_| self.input.is_empty()).and_then(|key| self.drafts.remove(key)) {
                         self.input.set(&draft);
