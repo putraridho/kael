@@ -153,3 +153,29 @@ pub(super) fn show(screen: &mut Screen<std::io::Stdout>, app: &mut App, text: &s
         screen.print_above(text, &f);
     }
 }
+
+/// A collapsible section: folded/expandable in the full-screen transcript, plain output inline.
+pub(super) fn show_collapsible(
+    screen: &mut Screen<std::io::Stdout>,
+    app: &mut App,
+    summary: &str,
+    body: &str,
+    collapsed: bool,
+    style: Style,
+) {
+    let body = body.strip_suffix('\n').unwrap_or(body);
+    if !app.fullscreen {
+        show(screen, app, body, style);
+        return;
+    }
+    let body = match body.strip_prefix('\n') {
+        Some(rest) => {
+            app.show_at("", Instant::now());
+            rest
+        }
+        None => body,
+    };
+    let width = text_width(app);
+    let wrapped = body.split('\n').flat_map(|line| crate::render::wrap_styled(line, width)).collect::<Vec<_>>().join("\n");
+    app.show_collapsible(summary, &wrapped, collapsed);
+}

@@ -65,6 +65,11 @@ pub fn note_keyboard_protocol(on: bool) -> bool {
     KEYBOARD_PROTOCOL.swap(on, Ordering::SeqCst)
 }
 
+/// Whether the keyboard protocol is pushed now, so keys such as Ctrl-. reach Kael.
+pub fn keyboard_protocol_on() -> bool {
+    KEYBOARD_PROTOCOL.load(Ordering::SeqCst)
+}
+
 /// Set while a list with the terminal to itself has it mark pastes.
 static PASTES_MARKED: AtomicBool = AtomicBool::new(false);
 

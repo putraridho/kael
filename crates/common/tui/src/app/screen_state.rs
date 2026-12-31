@@ -84,6 +84,8 @@ pub enum Action {
     Quit,
     /// Put finished output above the live area.
     Print(String),
+    /// Put a collapsible block in the full-screen transcript (inline prints `body`).
+    PrintCollapsible { summary: String, body: String, collapsed: bool },
     /// The person picked another mode (Shift-Tab).
     Mode(Mode),
     /// The person answered a question about grilling.
@@ -499,6 +501,8 @@ pub struct App {
     /// Process groups left running in the background by turns in this session, pruned when
     /// their processes exit.
     pub background_pgids: Vec<BackgroundProc>,
+    /// Number of skipped calls waiting in `/skipped` for this conversation.
+    pub skipped_count: usize,
     /// When each worker in `workers` became ready to review, so its mark blinks once, on the
     /// change, and not on every frame after. Kept by [`App::set_workers`].
     pub ready_since: HashMap<String, Instant>,
@@ -697,6 +701,23 @@ impl App {
         asking.into_iter().chain(away).collect()
     }
 
+    /// Unified count of everything waiting on the person: pending approval/question/form/confirm
+    /// cards, workers in [`App::needs_you`], shared-file conflicts, and `/skipped` items.
+    pub fn attention_count(&self) -> usize {
+        let cards = usize::from(self.approval.is_some())
+            + usize::from(self.asking.is_some())
+            + usize::from(self.elicitation.is_some())
+            + usize::from(self.confirm.is_some());
+        cards + self.needs_you().len() + crate::views::team::shared_files(&self.workers).len() + self.skipped_count
+    }
+
+    /// Whether `Ctrl-.` currently has a target to jump to.
+    pub fn can_jump_needs_you(&self) -> bool {
+        let has_card = self.approval.is_some() || self.asking.is_some() || self.elicitation.is_some() || self.confirm.is_some();
+        let obscured_card = has_card && (self.command_over_card || self.worker_view.is_some() || self.open_tasks.is_some() || self.agent_view.is_some());
+        obscured_card || !self.needs_you().is_empty() || self.skipped_count > 0
+    }
+
     /// Take the workers as read at `now`, noting when each became ready to review. Workers
     /// that are gone or running again are forgotten, so a later change blinks again.
     pub fn set_workers(&mut self, mut workers: Vec<WorkerChip>, now: Instant) {
@@ -773,6 +794,7 @@ impl App {
             dismissed_workers: std::collections::HashSet::new(),
             sub_agents: Vec::new(),
             background_pgids: Vec::new(),
+            skipped_count: 0,
             ready_since: HashMap::new(),
             vim: vim::enabled_from(kael_shared::infrastructure::env_file::lookup("JEV_VIM").as_deref()).then(Vim::default),
             keymap: Keymap::default(),
@@ -870,6 +892,15 @@ impl App {
         let arrives = if seen || self.motion.is_still() { None } else { Some(now) };
         let rows = self.transcript.push_text_at(text, arrives);
         if arrives.is_some() {
+            self.moments.hold(now + crate::render::motion::Motion::stagger(rows) + crate::render::motion::INK_TIME, now);
+        }
+    }
+
+    /// Add a collapsible section to the conversation (full-screen layout).
+    pub fn show_collapsible(&mut self, summary: &str, body: &str, collapsed: bool) {
+        let arrives = if self.motion.is_still() { None } else { Some(Instant::now()) };
+        let rows = self.transcript.push_collapsible_at(summary, body, collapsed, arrives);
+        if let Some(now) = arrives {
             self.moments.hold(now + crate::render::motion::Motion::stagger(rows) + crate::render::motion::INK_TIME, now);
         }
     }

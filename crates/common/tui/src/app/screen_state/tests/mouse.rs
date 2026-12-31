@@ -324,3 +324,54 @@ fn a_click_on_the_agents_list_opens_that_worker_and_a_click_on_the_switch_only_s
     click(&mut a, 3, 12);
     assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-2"), "anywhere on its row");
 }
+
+#[test]
+fn ctrl_dot_jumps_to_needs_you_and_skipped() {
+    let mut a = app();
+    a.fullscreen = true;
+    let ctrl_dot = with(KeyCode::Char('.'), KeyModifiers::CONTROL);
+    let alt_dot = with(KeyCode::Char('.'), KeyModifiers::ALT);
+    assert!(a.on_key(alt_dot, Instant::now()).is_empty(), "nothing to jump to yet");
+    a.on_front(FrontMsg::SkippedCount(2));
+    assert_eq!(a.attention_count(), 2);
+    assert!(a.can_jump_needs_you());
+    let out = a.on_key(ctrl_dot, Instant::now());
+    assert!(matches!(out.as_slice(), [Action::Submit(cmd)] if cmd == "/skipped"), "idle uses Submit: {out:?}");
+
+    a.on_front(FrontMsg::TurnStarted);
+    let out = a.on_key(ctrl_dot, Instant::now());
+    assert!(matches!(out.as_slice(), [Action::RunNow(cmd)] if cmd == "/skipped"), "during turn uses RunNow: {out:?}");
+
+    a.on_front(FrontMsg::Confirm { question: "Apply?".into(), reply: std::sync::mpsc::channel().0 });
+    a.command_over_card = true;
+    assert_eq!(a.attention_count(), 3);
+    assert!(a.on_key(ctrl_dot, Instant::now()).is_empty());
+    assert!(!a.command_over_card, "Ctrl-. brings an obscured card back into focus");
+}
+
+#[test]
+fn clicking_does_not_toggle_transcript_folds_when_hidden_or_inline() {
+    let mut a = app();
+    a.pane_rows = 4;
+    a.screen_rows = vec!["▸ tool output (2 lines)".into(); 4];
+    a.transcript.push_collapsible_at("tool output", "line 1\nline 2", true, None);
+    let before = a.transcript.window_cut(4, 40);
+    let click = |a: &mut App, row: u16, column: u16| {
+        for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+            a.on_mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }, Instant::now());
+        }
+    };
+
+    a.fullscreen = false;
+    click(&mut a, 3, 2);
+    assert_eq!(a.transcript.window_cut(4, 40), before, "inline mode does not toggle transcript folds on click");
+
+    a.fullscreen = true;
+    a.on_front(FrontMsg::Sheet("sheet".into()));
+    click(&mut a, 3, 3);
+    assert_eq!(a.transcript.window_cut(4, 40), before, "overlay open does not toggle hidden folds");
+
+    a.sheet = None;
+    click(&mut a, 3, 4);
+    assert_eq!(a.transcript.window_cut(4, 40), vec!["", "▾ tool output", "line 1", "line 2"]);
+}

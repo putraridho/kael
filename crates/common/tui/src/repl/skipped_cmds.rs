@@ -129,6 +129,7 @@ impl Repl {
         match cmd {
             SkippedCmd::List => {
                 self.take_in_workers();
+                self.sync_skipped_count();
                 let rows = self.engine.skips().rows();
                 if rows.is_empty() {
                     self.say_dim("Nothing was skipped in this conversation since you opened it. In auto mode, what is too risky to run with nobody there is listed here.");
@@ -139,6 +140,7 @@ impl Repl {
             }
             SkippedCmd::Clear => {
                 let cleared = self.engine.skips().clear();
+                self.sync_skipped_count();
                 self.console.out(&format!("{} the list of skipped calls is empty ({cleared} dropped)", Notice::Done.paint(self.out_style())));
             }
             SkippedCmd::Run(number) => return self.run_skipped(number, io).await,
@@ -184,6 +186,7 @@ impl Repl {
         let ask = skipped.go_ahead();
         let flow = self.canned(&ask, &ask, &label, None, io).await;
         self.engine.skips().end_pass();
+        self.sync_skipped_count();
         if self.engine.skips().get(number).is_some() {
             self.say_dim(&format!("The model did not make this call, so it is still {number} on the /skipped list."));
         }
@@ -196,6 +199,13 @@ impl Repl {
         self.tell(&skipped);
         for one in skipped {
             self.engine.skips().add(one);
+        }
+        self.sync_skipped_count();
+    }
+
+    pub(super) fn sync_skipped_count(&self) {
+        if let Some(front) = self.console.front() {
+            front.send(crate::console::front::FrontMsg::SkippedCount(self.engine.skips().rows().len()));
         }
     }
 
@@ -216,6 +226,7 @@ impl Repl {
     /// nobody can type `/skipped` there.
     pub(super) fn tell_skipped(&self, report: &TurnReport) {
         self.tell(&report.skipped);
+        self.sync_skipped_count();
     }
 
     fn tell(&self, all: &[Skipped]) {

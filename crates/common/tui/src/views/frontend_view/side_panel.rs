@@ -150,9 +150,9 @@ fn mod_rows(app: &App, lines: &[crate::app::panel_mod::ink::InkLine], now: Insta
 /// The built-in panel.
 fn built_in_rows(app: &App, now: Instant, height: usize, pw: usize, lk: &Look) -> Vec<String> {
     let mut below = Vec::new();
-    for (name, mut block) in [("plans", plans(app, now, pw, lk)), ("context", context(app, pw, lk))] {
-        super::arrive::section(app, name, &mut block, pw, now, lk);
+    for (name, mut block) in [("waiting", waiting_panel(app, pw, lk)), ("plans", plans(app, now, pw, lk)), ("context", context(app, pw, lk))] {
         if !block.is_empty() {
+            super::arrive::section(app, name, &mut block, pw, now, lk);
             below.push(String::new());
             below.extend(block);
         }
@@ -180,7 +180,7 @@ fn built_in_rows(app: &App, now: Instant, height: usize, pw: usize, lk: &Look) -
     } else if app.sub_agents.iter().any(is_live_sub_agent) {
         ("agents", sub_agents_panel(app, pw, lk))
     } else {
-        ("this turn", this_turn(app, now, pw, lk))
+        ("this turn", this_turn(app, now, budget, pw, lk))
     };
     super::arrive::section(app, name, &mut block, pw, now, lk);
     rows.extend(block);
@@ -211,12 +211,6 @@ fn answers_in(need: &Need<'_>) -> Option<String> {
         Need::Asks(_, q) => q.answers_in_ms.filter(|ms| *ms >= 1000).map(|ms| format!("no in {}", clock(ms))),
         Need::Away(..) => None,
     }
-}
-
-/// How many things wait on the person, counted as NEEDS YOU counts them, so the box's
-/// `⚑ N need you` and the card always say the same number.
-pub(super) fn needing(app: &App) -> usize {
-    app.needs_you().len() + team::shared_files(&app.workers).len()
 }
 
 /// NEEDS YOU: each worker waiting on the person ([`App::needs_you`]), most pressing first,
@@ -368,7 +362,7 @@ fn why_line(reason: &str) -> Option<String> {
 }
 
 /// THIS TURN: the running turn, or where the last one went, why, and what it cost.
-fn this_turn(app: &App, now: Instant, pw: usize, lk: &Look) -> Vec<String> {
+fn this_turn(app: &App, now: Instant, budget: usize, pw: usize, lk: &Look) -> Vec<String> {
     let badge = grill_badge(app).unwrap_or_default();
     let mut rows = vec![section("this turn", &badge, pw, lk)];
     if let Some(since) = app.turn_waits_since() {
@@ -385,6 +379,16 @@ fn this_turn(app: &App, now: Instant, pw: usize, lk: &Look) -> Vec<String> {
         rows.push(super::activity::doing_row(work.activity.as_deref(), lk));
         rows.push(String::new());
         rows.push(fact("time", &working_time(now.duration_since(work.started)), lk));
+        if !app.run_rows.is_empty() {
+            let room = budget.saturating_sub(rows.len() + 1).min(5);
+            if room > 0 {
+                rows.push(String::new());
+                let skip = app.run_rows.len().saturating_sub(room);
+                for line in app.run_rows.iter().skip(skip) {
+                    rows.push(truncate_to_width(line.trim_start(), pw));
+                }
+            }
+        }
         return rows;
     }
     let Some(t) = &app.last_turn else {
@@ -441,6 +445,32 @@ fn costs(t: &SummaryFacts, lk: &Look) -> Vec<String> {
         rows.push(fact("plan", &added, lk));
     } else if let Some((who, window, used)) = &t.plan {
         rows.push(fact("plan", &format!("{}% of {who} {window}", (used.clamp(0.0, 1.0) * 100.0).round() as u32), lk));
+    }
+    if let Some((files, added, removed)) = t.files_changed {
+        if files > 0 {
+            let noun = if files == 1 { "file" } else { "files" };
+            rows.push(fact("files", &format!("{files} {noun} · +{added} -{removed}"), lk));
+        }
+    }
+    rows
+}
+
+/// WAITING: queued follow-up messages and `/skipped` items when present.
+fn waiting_panel(app: &App, pw: usize, lk: &Look) -> Vec<String> {
+    if app.queue.is_empty() && app.skipped_count == 0 {
+        return Vec::new();
+    }
+    let mut rows = vec![section("waiting", "", pw, lk)];
+    if app.skipped_count > 0 {
+        let noun = if app.skipped_count == 1 { "item" } else { "items" };
+        rows.push(lk.decide(&format!("⚑ {} skipped {noun} · /skipped", app.skipped_count)));
+    }
+    for (i, msg) in app.queue.iter().take(3).enumerate() {
+        let one = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+        rows.push(truncate_to_width(&lk.secondary(&format!("{}. {one}", i + 1)), pw));
+    }
+    if app.queue.len() > 3 {
+        rows.push(lk.faint(&format!("… +{} queued", app.queue.len() - 3)));
     }
     rows
 }
@@ -934,7 +964,7 @@ mod tests {
             cut_off: false,
         });
 
-        let turn_rows = this_turn(&app, Instant::now(), PANEL, &lk);
+        let turn_rows = this_turn(&app, Instant::now(), 20, PANEL, &lk);
         assert!(turn_rows[0].contains("GRILL ON"), "{turn_rows:#?}");
 
         app.sub_agents.push(SubAgentChip::from_step(&SubAgentStep {
@@ -958,5 +988,30 @@ mod tests {
         app.sub_agents.retain(|c| c.agent_id != "d4");
         let built = built_in_rows(&app, Instant::now(), 24, PANEL, &lk);
         assert!(built.iter().all(|r| !r.contains("Old Finished") && !r.contains("AGENTS")), "panel hides AGENTS once all sub-agents finish: {built:#?}");
+    }
+
+    #[test]
+    fn side_panel_shows_recent_steps_diff_and_waiting_queue() {
+        let mut app = App::new(
+            std::path::PathBuf::from("."),
+            crate::input::history::History::load(None),
+            kael_approval::domain::mode::Mode::Edit,
+            String::new(),
+            Vec::new(),
+        );
+        let lk = Look::new(crate::render::Style::off());
+        app.working = Some(crate::app::screen_state::Working { label: "codex".into(), activity: None, started: Instant::now() });
+        app.run_rows = vec!["✓ read a.rs".into(), "● cargo test".into()];
+        let turn_rows = this_turn(&app, Instant::now(), 20, PANEL, &lk);
+        assert!(turn_rows.iter().any(|r| r.contains("✓ read a.rs")), "{turn_rows:#?}");
+        assert!(turn_rows.iter().any(|r| r.contains("● cargo test")), "{turn_rows:#?}");
+        let tight = this_turn(&app, Instant::now(), 5, PANEL, &lk);
+        assert!(!tight.iter().any(|r| r.contains("✓ read a.rs")), "short panel skips extra run rows: {tight:#?}");
+
+        app.skipped_count = 2;
+        app.queue.push_back("fix clippy".into());
+        let waiting = waiting_panel(&app, PANEL, &lk);
+        assert!(waiting.iter().any(|r| r.contains("⚑ 2 skipped items · /skipped")), "{waiting:#?}");
+        assert!(waiting.iter().any(|r| r.contains("1. fix clippy")), "{waiting:#?}");
     }
 }

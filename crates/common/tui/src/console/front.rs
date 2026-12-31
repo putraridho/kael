@@ -35,6 +35,8 @@ pub enum FrontMsg {
     /// Finished output, styled, possibly several lines: it goes above the live area, into
     /// the scrollback, and never changes again.
     Print(String),
+    /// A collapsible block in the full-screen transcript (prints `body` inline).
+    Collapsible { summary: String, body: String, collapsed: bool },
     /// A report or setting sheet (`/cost`, `/model`, …): full screen, a box over the screen
     /// until Esc closes it; inline, printed like [`FrontMsg::Print`].
     Sheet(String),
@@ -63,6 +65,8 @@ pub enum FrontMsg {
     SubAgent(crate::app::screen_state::SubAgentChip),
     /// A turn's CLI left process group `pgid` running, started by `command`.
     BackgroundGroup { pgid: u32, command: String },
+    /// How many skipped calls wait in `/skipped` for this conversation.
+    SkippedCount(usize),
     /// What the model is doing right now (the last tool call, "stopping...").
     Activity(String),
     /// A tool call waits for the person.

@@ -7,6 +7,7 @@ impl App {
     pub fn on_front(&mut self, msg: FrontMsg) -> Vec<Action> {
         match msg {
             FrontMsg::Print(text) => return vec![Action::Print(text)],
+            FrontMsg::Collapsible { summary, body, collapsed } => return vec![Action::PrintCollapsible { summary, body, collapsed }],
             FrontMsg::Sheet(text) => return self.open_sheet(text),
             FrontMsg::Pick { picker, text } => return self.open_picker(*picker, text),
             FrontMsg::TurnStarted => {
@@ -49,6 +50,7 @@ impl App {
                     self.background_pgids.push(BackgroundProc { pgid, command, since: Instant::now() });
                 }
             }
+            FrontMsg::SkippedCount(n) => self.skipped_count = n,
             FrontMsg::Activity(text) => {
                 if let Some(w) = self.working.as_mut() {
                     w.activity = Some(text);

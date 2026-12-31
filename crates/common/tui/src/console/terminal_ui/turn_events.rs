@@ -42,7 +42,15 @@ impl Inner {
                     self.set_activity("Thinking");
                     let block = self.step(uifmt::thinking_block(t, style, width));
                     self.fresh_turn = false;
-                    self.emit_err(&block);
+                    if block.lines().count() > 3 {
+                        if let Some(front) = &self.front {
+                            front.send(FrontMsg::Collapsible { summary: "thinking".into(), body: block, collapsed: false });
+                        } else {
+                            self.emit_err(&block);
+                        }
+                    } else {
+                        self.emit_err(&block);
+                    }
                 } else {
                     let latest = uifmt::strip_ansi(t).lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_string();
                     self.set_activity(&if latest.is_empty() { "Thinking".to_string() } else { format!("Thinking · {latest}") });
@@ -64,7 +72,16 @@ impl Inner {
                     let start = edit_start_line(&self.cfg.project, path, removed, added);
                     let preview = uifmt::edit_preview_at(removed, added, start, style, width);
                     self.record_tool_log(preview.clone());
-                    self.emit_err(&preview);
+                    if preview.lines().count() > 6 {
+                        if let Some(front) = &self.front {
+                            let rel = uifmt::relativize_paths(path, &self.cfg.project);
+                            front.send(FrontMsg::Collapsible { summary: format!("edit {rel}"), body: preview, collapsed: false });
+                        } else {
+                            self.emit_err(&preview);
+                        }
+                    } else {
+                        self.emit_err(&preview);
+                    }
                 }
             }
             Event::ToolResult { ok, text, exit } => {
@@ -109,6 +126,13 @@ impl Inner {
                     }
                     None => {
                         for row in rows {
+                            if row.lines().count() > 4 {
+                                if let Some(front) = &self.front {
+                                    let label = if tool.is_empty() { "tool output".to_string() } else { tool.clone() };
+                                    front.send(FrontMsg::Collapsible { summary: label, body: row, collapsed: false });
+                                    continue;
+                                }
+                            }
                             self.emit_err(&row);
                         }
                     }

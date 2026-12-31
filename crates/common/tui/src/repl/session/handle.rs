@@ -107,11 +107,13 @@ impl Repl {
             Command::Plan(cmd) => return self.plan(&cmd, io).await,
             Command::New => {
                 self.fresh_session();
+                self.sync_skipped_count();
                 self.console.out(&format!("{} new session", Notice::Done.paint(style)));
             }
             Command::Clear => {
                 self.console.clear_screen();
                 self.fresh_session();
+                self.sync_skipped_count();
                 self.console.out(&format!("{} new session", Notice::Done.paint(style)));
             }
             Command::Compact(focus) => return self.compact(focus.as_deref(), io).await,

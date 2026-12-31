@@ -98,8 +98,13 @@ pub(super) fn footer(app: &App, w: usize, now: Instant, th: &Theme) -> String {
     if to_workers && !shell && app.menu.is_none() && app.team_selected().is_none() {
         keys.insert(0, ("←", "workers"));
     }
-    let keys = keys.as_slice();
-    let needing = super::side_panel::needing(app);
+    let needing = app.attention_count();
+    let mut keys_vec = keys;
+    if app.can_jump_needs_you() && app.fullscreen && app.menu.is_none() && !shell && app.team_selected().is_none() && app.plan_panel.selected().is_none() {
+        let jump = if crate::tty::terminal_guard::keyboard_protocol_on() { "Ctrl+." } else { "Alt+." };
+        keys_vec.insert(0, (jump, "next"));
+    }
+    let keys = keys_vec.as_slice();
     let waiting = if needing > 0 && app.fullscreen { format!("   {}", lk.decide(&format!("⚑ {needing} need you"))) } else { String::new() };
     let bg = app.background_pgids.len();
     let bg_note = match bg {

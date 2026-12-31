@@ -4,9 +4,12 @@ use super::*;
 fn printed(heard: &mut tokio::sync::mpsc::UnboundedReceiver<FrontMsg>) -> String {
     let mut out = String::new();
     while let Ok(msg) = heard.try_recv() {
-        if let FrontMsg::Print(text) = msg {
-            out.push_str(&uifmt::strip_ansi(&text));
-            out.push('\n');
+        match msg {
+            FrontMsg::Print(text) | FrontMsg::Collapsible { body: text, .. } => {
+                out.push_str(&uifmt::strip_ansi(&text));
+                out.push('\n');
+            }
+            _ => {}
         }
     }
     out

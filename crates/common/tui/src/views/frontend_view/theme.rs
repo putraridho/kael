@@ -31,7 +31,7 @@ impl Theme {
     pub(super) fn mode(&self, m: Mode) -> String {
         look::mode_word(m.name(), &self.look())
     }
-    /// Key hints as keycaps on one row of `width`, `[⏎] send   [⇧⇥] mode`: the key on a
+    /// Key hints as keycaps on one row of `width`, `[⏎] send   [shift+tab] mode`: the key on a
     /// keycap, what it does faint. The ones that do not fit are left off whole, never cut in half.
     pub(super) fn keys(&self, pairs: &[(&str, &str)], width: usize) -> String {
         let named: Vec<(String, &str)> = pairs.iter().map(|(k, does)| (keycap_name(k), *does)).collect();
@@ -40,10 +40,10 @@ impl Theme {
     }
 }
 
-/// A key as its keycap reads: `Shift+Tab` → `⇧⇥`, `Enter` → `⏎`, `Ctrl+C` → `ctrl c`.
+/// A key as its keycap reads: `Shift+Tab` → `shift+tab`, `Enter` → `⏎`, `Ctrl+C` → `ctrl c`.
 pub(super) fn keycap_name(key: &str) -> String {
     let k = key.to_lowercase().replace('+', " ");
-    let k = k.replace("shift tab", "⇧⇥").replace("shift enter", "⇧⏎");
+    let k = k.replace("shift tab", "shift+tab").replace("shift enter", "⇧⏎");
     k.split('/').map(|part| if part == "enter" { "⏎" } else { part }).collect::<Vec<_>>().join("/")
 }
 
@@ -53,13 +53,13 @@ mod tests {
 
     #[test]
     fn keys_read_as_keycaps() {
-        assert_eq!(keycap_name("Shift+Tab"), "⇧⇥");
+        assert_eq!(keycap_name("Shift+Tab"), "shift+tab");
         assert_eq!(keycap_name("Shift+Enter"), "⇧⏎");
         assert_eq!(keycap_name("Enter"), "⏎");
         assert_eq!(keycap_name("Ctrl+C"), "ctrl c");
         assert_eq!(keycap_name("n/Esc"), "n/esc");
         let th = Theme::new(Style::off());
-        assert_eq!(th.keys(&[("Enter", "send"), ("Shift+Tab", "mode")], 40), "[⏎] send   [⇧⇥] mode");
+        assert_eq!(th.keys(&[("Enter", "send"), ("Shift+Tab", "mode")], 40), "[⏎] send   [shift+tab] mode");
         assert_eq!(th.keys(&[("Enter", "send"), ("Shift+Tab", "mode")], 12), "[⏎] send", "a hint that does not fit is left off whole");
     }
 }

@@ -277,7 +277,7 @@ where
             long if long.starts_with("--mode=") => {
                 out.mode = Some(long["--mode=".len()..].parse().map_err(|e: kael_approval::domain::mode::UnknownMode| UsageError(e.to_string()))?);
             }
-            other => return err(format!("unknown option {other}")),
+            other => return err(unknown_option_message(other)),
         }
     }
     out.repeat = match (every, times, &print) {
@@ -293,6 +293,56 @@ where
         (false, None) => Action::Session,
     };
     Ok(out)
+}
+
+fn unknown_option_message(other: &str) -> String {
+    let matches = closest_options(other);
+    match matches.as_slice() {
+        [] => format!("unknown option {other}"),
+        [one] => format!("unknown option {other}. Did you mean {one}?"),
+        [first, second, ..] => format!("unknown option {other}. Did you mean {first} or {second}?"),
+    }
+}
+
+fn closest_options(other: &str) -> Vec<&'static str> {
+    const OPTIONS: &[&str] = &[
+        "--help",
+        "--version",
+        "--continue",
+        "--no-color",
+        "--startup-profile",
+        "--trace",
+        "--print",
+        "--model",
+        "--every",
+        "--times",
+        "--profile",
+        "--output-format",
+        "--mode",
+    ];
+    let flag = other.split('=').next().unwrap_or(other);
+    if !flag.starts_with("--") {
+        return Vec::new();
+    }
+    if flag.len() >= 4 {
+        let prefixes: Vec<&'static str> = OPTIONS.iter().copied().filter(|opt| opt.starts_with(flag)).collect();
+        if prefixes.len() == 1 {
+            return prefixes;
+        }
+    }
+    let body = &flag[2..];
+    let mut scored: Vec<(usize, &'static str)> = OPTIONS
+        .iter()
+        .copied()
+        .map(|opt| (crate::command::typo::edit_distance(body, &opt[2..]), opt))
+        .filter(|(d, _)| *d <= 2)
+        .collect();
+    let Some(best) = scored.iter().map(|(d, _)| *d).min() else {
+        return Vec::new();
+    };
+    scored.retain(|(d, _)| *d == best);
+    scored.sort_by_key(|(_, opt)| opt.len());
+    scored.into_iter().map(|(_, opt)| opt).collect()
 }
 
 fn prompt_source(value: String) -> Result<PromptSource, UsageError> {
@@ -508,6 +558,11 @@ mod tests {
         assert_eq!(bad(&["--frobnicate"]), "unknown option --frobnicate");
         assert_eq!(bad(&["-x"]), "unknown option -x");
         assert!(bad(&["dir", "--nope"]).contains("--nope"));
+        assert_eq!(bad(&["--mod"]), "unknown option --mod. Did you mean --mode?");
+        assert_eq!(bad(&["--modl=opus"]), "unknown option --modl=opus. Did you mean --mode or --model?");
+        assert_eq!(bad(&["--mdoel=opus"]), "unknown option --mdoel=opus. Did you mean --model?");
+        assert_eq!(bad(&["--cont"]), "unknown option --cont. Did you mean --continue?");
+        assert_eq!(bad(&["--out=json"]), "unknown option --out=json. Did you mean --output-format?");
     }
 
     #[test]

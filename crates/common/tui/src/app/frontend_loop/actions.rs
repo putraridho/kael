@@ -112,6 +112,7 @@ pub(super) fn carry_out(
                 return next;
             }
             Action::Print(text) => show(screen, app, &text, style),
+            Action::PrintCollapsible { summary, body, collapsed } => super::tty_io::show_collapsible(screen, app, &summary, &body, collapsed, style),
             Action::Mode(_) => app.mode_picked = Some(std::time::Instant::now()),
             Action::SetTitle(name) => app.session_name = Some(name),
             Action::ClearScreen => {

@@ -57,7 +57,7 @@ are in `/home/claude/terminal-design/v2/*.png` (main screens) and `/home/claude/
   input line under it is the filter, the key row ends with the live count (`61 commands`).
 - **Input** is a `›` prompt on an underline (empty colour), not a box. Shell input uses an amber `$`.
 - **Status line**: the mode word in spaced capitals (`EDIT`; `ASK`/`AUTO`/`SHELL` amber), what's happening,
-  and keycaps on the right: `[⇧⇥] mode   [/] commands   [?] keys` (`[esc] stop` while a turn runs).
+  and keycaps on the right: `[shift+tab] mode   [/] commands   [?] keys` (`[esc] stop` while a turn runs).
   Keycaps are only for keys the screen handles right now; a slash command is written in ink, not on a
   keycap (`/model auto  router picks`), and a sheet printed into the chat shows no keys at all.
 - **Sheets on the full screen** (`/cost`, `/context`, `/why`, `/config`, `/status`, `/model`, … any output
@@ -76,7 +76,7 @@ are in `/home/claude/terminal-design/v2/*.png` (main screens) and `/home/claude/
 - **Marks** (never colour alone): `→` step (`→ route` for where a turn went), `⇉` handed to a worker, `»` a CLI's own native sub-agent
   (not Kael's tracked worker: no worktree, merge or cost tracking), `●` working, `▶` worker running,
   `◆` ready to review / needs you (`◆ waiting for you`), `?` a worker's question, `✓` done, `✗` failed, `■` limit/stopped, `↻` retrying, `◌` needs login,
-  `○` off, not checked or a note.
+  `○` off, not checked or a note. In the chat, a `▾` header opens a block that folds (long thinking, a long edit preview or tool output) and `▸ … (N lines)` is one folded; a click or `Alt-E` (the newest) flips it. Outside the chat `▸ ` still marks the selected row.
 - **Motion**: under a third of a second, only on change, whole cells only (colour steps empty → faint →
   secondary → final, rules drawn a group of cells at a time). Review blink ×2 and limit blink ×3 are the only
   attention motions. Off under reduced motion, in a pipe, with `-p`, and with `NO_COLOR`. Timings

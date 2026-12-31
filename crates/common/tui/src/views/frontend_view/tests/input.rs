@@ -8,9 +8,9 @@ fn the_idle_screen_is_the_header_the_prompt_on_its_underline_and_the_status_line
     assert!(f.rows[0].starts_with("KAEL ── /nonexistent ─") && f.rows[0].ends_with("─ auto · no provider ready · /doctor"), "the header: {}", f.rows[0]);
     assert_eq!(f.rows[1], "› ask anything · / commands · @ files · ! shell");
     assert_eq!(f.rows[2], "─".repeat(69), "the underline, not a box");
-    assert!(f.rows[3].starts_with("EDIT   auto ") && f.rows[3].ends_with("[⇧⇥] mode   [ctrl p] commands   [?] keys"), "the mode word, what's happening, the keycaps: {}", f.rows[3]);
+    assert!(f.rows[3].starts_with("EDIT   auto ") && f.rows[3].ends_with("[shift+tab] mode   [ctrl p] commands   [?] keys"), "the mode word, what's happening, the keycaps: {}", f.rows[3]);
     assert_eq!(display_width(&f.rows[3]), 69);
-    assert_eq!(render(&a, 40, Instant::now(), OFF).rows[3], "EDIT   auto                   [⇧⇥] mode", "a hint that does not fit is left off whole");
+    assert_eq!(render(&a, 40, Instant::now(), OFF).rows[3], "EDIT   auto            [shift+tab] mode", "a hint that does not fit is left off whole");
     assert_eq!(f.rows.len(), 4, "nothing else is boxed or listed: {:?}", f.rows);
     assert_eq!(f.cursor, Some((1, 2)));
     let on = render(&a, 70, Instant::now(), ON);
@@ -90,7 +90,7 @@ fn a_long_message_wraps_above_the_underline_and_the_cursor_follows() {
     assert_eq!(under, 1 + INPUT_ROWS, "{:?}", f.rows);
     assert!(f.rows[1].starts_with("  word"), "the first row scrolled away: {:?}", f.rows);
     assert_eq!(f.cursor.map(|c| c.0), Some(INPUT_ROWS), "the cursor on the last text row");
-    assert!(f.rows[under + 1].contains(" lines"), "{}", f.rows[under + 1]);
+    assert!(f.rows[under + 1].contains("12 lin"), "{}", f.rows[under + 1]);
 }
 
 #[test]

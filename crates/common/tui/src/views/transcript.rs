@@ -9,8 +9,59 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone)]
+enum Entry {
+    Plain(Vec<String>),
+    Fold { summary: String, body: Vec<String>, collapsed: bool },
+}
+
+fn entry_len(entry: &Entry) -> usize {
+    match entry {
+        Entry::Plain(lines) => lines.len(),
+        Entry::Fold { collapsed: true, .. } => 1,
+        Entry::Fold { body, collapsed: false, .. } => 1 + body.len(),
+    }
+}
+
+fn push_rendered(entry: &Entry, out: &mut Vec<String>) {
+    match entry {
+        Entry::Plain(lines) => out.extend(lines.iter().cloned()),
+        Entry::Fold { summary, body, collapsed: true } => {
+            let noun = if body.len() == 1 { "line" } else { "lines" };
+            out.push(format!("▸ {summary} ({} {noun})", body.len()));
+        }
+        Entry::Fold { summary, body, collapsed: false } => {
+            out.push(format!("▾ {summary}"));
+            out.extend(body.iter().cloned());
+        }
+    }
+}
+
+fn trim_entries(entries: &mut Vec<Entry>, mut drop: usize) {
+    while drop > 0 && !entries.is_empty() {
+        let len = entry_len(&entries[0]);
+        if drop >= len {
+            drop -= len;
+            entries.remove(0);
+            continue;
+        }
+        match &mut entries[0] {
+            Entry::Plain(lines) => {
+                lines.drain(..drop);
+            }
+            Entry::Fold { body, collapsed: false, .. } => {
+                let remaining = body.split_off(drop - 1);
+                entries[0] = Entry::Plain(remaining);
+            }
+            Entry::Fold { collapsed: true, .. } => {}
+        }
+        break;
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Transcript {
+    entries: Vec<Entry>,
     lines: Vec<String>,
     /// How many lines the view is above the newest (0 follows the end).
     scroll: usize,
@@ -79,6 +130,30 @@ impl Transcript {
     /// [`Transcript::push_text`], noting that the text arrived at `at` (when it is to ink in).
     /// Returns how many lines it added.
     pub fn push_text_at(&mut self, text: &str, at: Option<Instant>) -> usize {
+        let new_lines = crate::render::ansi::split_styled_lines(text);
+        let added = new_lines.len();
+        if let Some(Entry::Plain(tail)) = self.entries.last_mut() {
+            tail.extend(new_lines.iter().cloned());
+        } else {
+            self.entries.push(Entry::Plain(new_lines.clone()));
+        }
+        self.append_rendered(new_lines, at);
+        added
+    }
+
+    /// Add a collapsible block with a `summary` header and `body` lines.
+    pub fn push_collapsible_at(&mut self, summary: &str, body: &str, collapsed: bool, at: Option<Instant>) -> usize {
+        let body_lines = if body.is_empty() { Vec::new() } else { crate::render::ansi::split_styled_lines(body) };
+        let entry = Entry::Fold { summary: summary.to_string(), body: body_lines, collapsed };
+        let mut rendered = Vec::new();
+        push_rendered(&entry, &mut rendered);
+        let added = rendered.len();
+        self.entries.push(entry);
+        self.append_rendered(rendered, at);
+        added
+    }
+
+    fn append_rendered(&mut self, rendered: Vec<String>, at: Option<Instant>) {
         let w = self.wrapped.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
         let width = w.width;
         fit(w, &self.lines, self.dropped, width);
@@ -88,8 +163,7 @@ impl Transcript {
         if self.arrivals.len() > ARRIVALS {
             self.arrivals.pop_front();
         }
-        self.lines.extend(crate::render::ansi::split_styled_lines(text));
-        let added = self.lines.len() - before;
+        self.lines.extend(rendered);
         fit(w, &self.lines, self.dropped, width);
         if self.scroll > 0 {
             self.scroll += w.rows.len() - rows_before;
@@ -98,6 +172,7 @@ impl Transcript {
             let drop = self.lines.len() - MAX_LINES;
             let gone = w.starts[drop];
             self.lines.drain(..drop);
+            trim_entries(&mut self.entries, drop);
             self.dropped += drop;
             w.rows.drain(..gone);
             w.starts.drain(..drop);
@@ -106,10 +181,73 @@ impl Transcript {
             w.dropped = self.dropped;
             self.scroll = self.scroll.saturating_sub(gone);
         }
-        added
+    }
+
+    fn rebuild_lines(&mut self) {
+        let rows_before = self.wrapped.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).rows.len();
+        self.arrivals.clear();
+        self.lines.clear();
+        for entry in &self.entries {
+            push_rendered(entry, &mut self.lines);
+        }
+        if self.lines.len() > MAX_LINES {
+            let drop = self.lines.len() - MAX_LINES;
+            self.lines.drain(..drop);
+            trim_entries(&mut self.entries, drop);
+            self.dropped += drop;
+        }
+        let w = self.wrapped.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let width = w.width;
+        *w = Wrapped { width, dropped: self.dropped, ..Wrapped::default() };
+        fit(w, &self.lines, self.dropped, width);
+        if self.scroll > 0 {
+            self.scroll = (self.scroll + w.rows.len()).saturating_sub(rows_before);
+        }
+        self.scroll = self.scroll.min(w.rows.len());
+    }
+
+    /// Toggle the most recently added collapsible block; returns `true` if one existed.
+    pub fn toggle_last_fold(&mut self) -> bool {
+        let Some(Entry::Fold { collapsed, .. }) = self.entries.iter_mut().rev().find(|e| matches!(e, Entry::Fold { .. })) else {
+            return false;
+        };
+        *collapsed = !*collapsed;
+        self.rebuild_lines();
+        true
+    }
+
+    /// Toggle the collapsible block whose header is at `visible_row` in a pane `height` rows tall.
+    pub fn toggle_fold_at_row(&mut self, visible_row: usize, height: usize) -> bool {
+        let line_idx = {
+            let w = self.layout(0);
+            let (start, end) = self.span(&w, height);
+            let blank = height.saturating_sub(end - start);
+            if visible_row < blank {
+                return false;
+            }
+            let row_idx = start + (visible_row - blank);
+            if row_idx >= end {
+                return false;
+            }
+            w.line_of(row_idx)
+        };
+        let mut cursor = 0;
+        for entry in &mut self.entries {
+            let len = entry_len(entry);
+            if let Entry::Fold { collapsed, .. } = entry {
+                if line_idx == cursor {
+                    *collapsed = !*collapsed;
+                    self.rebuild_lines();
+                    return true;
+                }
+            }
+            cursor += len;
+        }
+        false
     }
 
     pub fn clear(&mut self) {
+        self.entries.clear();
         self.arrivals.clear();
         self.dropped += self.lines.len();
         self.lines.clear();
@@ -381,5 +519,35 @@ mod tests {
         let mut t = Transcript::default();
         t.push_text(&"x\n".repeat(MAX_LINES + 50));
         assert_eq!(t.len(), MAX_LINES);
+    }
+
+    #[test]
+    fn collapsible_blocks_toggle_by_key_and_by_header_row() {
+        let mut t = Transcript::default();
+        t.push_text("before");
+        t.push_collapsible_at("tool output", "line 1\nline 2\nline 3", true, None);
+        t.push_text("after");
+        assert_eq!(t.window_cut(5, 40), vec!["", "", "before", "▸ tool output (3 lines)", "after"]);
+        assert!(t.toggle_last_fold());
+        assert_eq!(
+            t.window_cut(7, 40),
+            vec!["", "before", "▾ tool output", "line 1", "line 2", "line 3", "after"]
+        );
+        assert!(t.toggle_fold_at_row(2, 7));
+        assert_eq!(t.window_cut(5, 40), vec!["", "", "before", "▸ tool output (3 lines)", "after"]);
+        assert!(!t.toggle_fold_at_row(4, 5));
+    }
+
+    #[test]
+    fn opening_a_fold_while_scrolled_up_keeps_its_header_where_it_was() {
+        let mut t = Transcript::default();
+        t.push_text("before");
+        t.push_collapsible_at("tool output", "line 1\nline 2\nline 3", true, None);
+        t.push_text(&"after\n".repeat(10));
+        t.scroll_by(9, 3);
+        let before = t.window_cut(3, 40);
+        let at = before.iter().position(|r| r.starts_with("▸ tool output")).unwrap_or_else(|| panic!("header shown: {before:?}"));
+        assert!(t.toggle_fold_at_row(at, 3));
+        assert_eq!(t.window_cut(3, 40)[at], "▾ tool output", "the header stays put");
     }
 }

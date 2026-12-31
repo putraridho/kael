@@ -10,6 +10,8 @@
 | Ctrl-P                         | Command menu, as `/` on an empty box                                                                                                          |
 | Ctrl-N                         | New session, as `/new`                                                                                                                        |
 | Ctrl-T                         | Full screen: watch the worker that needs you, else the newest; again for the next that needs you, or back                                     |
+| Ctrl-. (or Alt-.)              | Full screen (Alt-. where the terminal can't send Ctrl-.): jump to what needs you: a hidden question, a worker that needs you, then `/skipped`                                              |
+| Alt-E                          | Full screen: fold or unfold the newest collapsible block (a click on its ▸ or ▾ row does it too)                                              |
 | In a picker or list            | Up/Down or Ctrl-P/Ctrl-N move, PageUp/PageDown, Home/End, Enter choose, Esc close (Ctrl-P and Ctrl-N move here; `/resume` differs, below)      |
 | `/resume` list (full screen)   | Type to search; Ctrl-P pins or unpins, Ctrl-T tags, Delete archives the selected session                                                      |
 | `/agents` list (full screen)   | Up/Down choose, Enter opens a worker or flips the switch, `y`/`n` answer its question, `s` and `s` again stops it, `/` finds, Esc closes           |

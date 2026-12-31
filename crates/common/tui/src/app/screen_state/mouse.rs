@@ -110,6 +110,28 @@ impl App {
             self.open_worker(&id);
             return Vec::new();
         }
+        if self.fullscreen
+            && self.worker_view.is_none()
+            && !self.agents_listed()
+            && self.sheet.is_none()
+            && self.stop_menu.is_none()
+            && self.view.is_none()
+            && self.picker.is_none()
+        {
+            let chat_pane = self.screen_panes.first().copied();
+            let in_chat = chat_pane.is_none_or(|p| (p.top..p.bottom).contains(&r) && c < p.right);
+            let chat_top = chat_pane.map_or(0, |p| p.top);
+            let following = self.transcript.scrolled() == 0;
+            let has_preview = following && self.live_answer.as_deref().is_some_and(|t| !t.trim().is_empty());
+            let run_h = if following && !has_preview { self.run_rows.len().min(self.pane_rows) } else { 0 };
+            let transcript_h = self.pane_rows.saturating_sub(run_h);
+            if in_chat && !has_preview && r >= chat_top {
+                let rel = r - chat_top;
+                if rel < transcript_h && self.transcript.toggle_fold_at_row(rel, transcript_h) {
+                    return Vec::new();
+                }
+            }
+        }
         sel::url_at(row, c).map(|url| vec![Action::Open(url)]).unwrap_or_default()
     }
 
@@ -194,6 +216,45 @@ impl App {
             Some(id) => self.open_worker(&id),
             None => self.notice = Some(("no worker to watch: this conversation has none open".to_string(), Instant::now())),
         }
+    }
+
+    /// Ctrl-. : jump to the next item waiting on the person — first an obscured approval,
+    /// question, form or confirm card, then workers in [`App::needs_you`], then `/skipped`.
+    pub(super) fn jump_needs_you(&mut self) -> Vec<Action> {
+        let has_card = self.approval.is_some() || self.asking.is_some() || self.elicitation.is_some() || self.confirm.is_some();
+        if has_card && (self.command_over_card || self.worker_view.is_some() || self.open_tasks.is_some() || self.agent_view.is_some()) {
+            self.command_over_card = false;
+            self.menu = None;
+            self.worker_view = None;
+            self.open_tasks = None;
+            self.agent_view = None;
+            return Vec::new();
+        }
+        let needs = self.needs_you();
+        if let Some(first) = needs.first().map(|n| n.worker().id.clone()) {
+            self.menu = None;
+            self.open_tasks = None;
+            self.agent_view = None;
+            self.open_worker(&first);
+            return Vec::new();
+        }
+        if self.skipped_count > 0 {
+            self.menu = None;
+            self.open_tasks = None;
+            self.agent_view = None;
+            self.sheet = None;
+            self.view = None;
+            let action = if self.working.is_some() { Action::RunNow("/skipped".into()) } else { Action::Submit("/skipped".into()) };
+            return vec![action];
+        }
+        if self.worker_view.is_some() {
+            self.worker_view = None;
+            return Vec::new();
+        }
+        if !has_card {
+            self.notice = Some(("nothing needs you right now".into(), Instant::now()));
+        }
+        Vec::new()
     }
 
     /// `/agents <worker>` on the full screen: watch the worker that `name` names.

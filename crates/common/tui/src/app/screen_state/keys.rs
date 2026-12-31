@@ -28,6 +28,9 @@ impl App {
         if let Some(actions) = self.stop_menu_key(&k) {
             return actions;
         }
+        if self.fullscreen && k.code == KeyCode::Char('.') && ctrl(&k) != alt(&k) && self.keymap.action(&k).is_none() {
+            return self.jump_needs_you();
+        }
         if self.confirm.is_some() && self.elicitation.is_none() && self.asking.is_none() {
             return self.confirm_key(k, now);
         }
@@ -184,6 +187,9 @@ impl App {
             }
             KeyCode::Char('g') if ctrl(&k) => return self.build_plan(now),
             KeyCode::Char('g') if alt(&k) && !ctrl(&k) => return self.toggle_plan_auto(now),
+            KeyCode::Char('e') if alt(&k) && !ctrl(&k) => {
+                self.transcript.toggle_last_fold();
+            }
             KeyCode::Char('l') if ctrl(&k) => return vec![Action::ClearScreen],
             KeyCode::Char('r') if ctrl(&k) => {
                 let needle = self.editor.text().to_string();

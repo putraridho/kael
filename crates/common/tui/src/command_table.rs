@@ -103,7 +103,7 @@ pub const COMMANDS: [Cmd; 62] = [
     Cmd { name: "/terminal-setup", args: "[install]", group: Group::Info, about: "Make Shift-Enter insert a new line in your terminal", short: "Make Shift-Enter add a new line", example: "/terminal-setup install", hint: "[install]" },
 ];
 
-pub const KEYS: [(&str, &str); 25] = [
+pub const KEYS: [(&str, &str); 27] = [
     ("Enter", "send; while a turn runs, a message waits for it and a command runs at once"),
     ("Shift-Enter", "new line inside your message (also Alt-Enter, Ctrl-J, or \\ then Enter)"),
     ("/", "open the command menu, with your custom commands after Kael's: ↑↓ choose, Tab complete, Enter run, Esc close"),
@@ -111,6 +111,8 @@ pub const KEYS: [(&str, &str); 25] = [
     ("Ctrl-N", "start a new session (as /new does)"),
     ("←", "full screen, on an empty box: go to your workers (`/agents` lists them all); ↑↓ choose, Enter open, Esc back"),
     ("Ctrl-T", "full screen: watch the worker that needs you, else the newest; again for the next that needs you, or back"),
+    ("Ctrl-.", "full screen (Alt-. where the terminal can't send Ctrl-.): jump to what needs you: a hidden question, a worker that needs you, then `/skipped`"),
+    ("Alt-E", "full screen: fold or unfold the newest collapsible block (a click on its ▸ or ▾ row does it too)"),
     ("Ctrl-O", "go to the plan beside the chat: ↑↓ choose, e edit, a add, d remove, Space done, s skip, J/K move, Esc back"),
     ("Ctrl-G", "start building the plan: leaves Plan mode for the mode you were in before"),
     ("Alt-G", "auto-build the plan across turns until done (again to stop)"),
