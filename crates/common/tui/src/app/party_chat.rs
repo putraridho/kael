@@ -135,11 +135,12 @@ pub(super) fn record_event(drawer: &mut Drawer, event: &PartyEvent, at_ms: u64) 
             drawer.live_thought = None;
             drawer.unstarted_users = drawer.unstarted_users.saturating_add(1);
             drawer.task_sub_agents.retain(|a| matches!(a.state.as_str(), "spawned" | "running"));
-            if drawer.task_sub_agents.is_empty() {
+            let total_agents = drawer.all_agents().len();
+            if total_agents == 0 {
                 drawer.show_agents = false;
                 drawer.selected_agent = 0;
-            } else if drawer.selected_agent >= drawer.task_sub_agents.len() {
-                drawer.selected_agent = drawer.task_sub_agents.len() - 1;
+            } else if drawer.selected_agent >= total_agents {
+                drawer.selected_agent = total_agents - 1;
             }
             drawer.sending.retain(|sent| sent != text);
             drawer.chat_entries.push(ChatEntry::User { text: text.clone(), at_ms });
@@ -298,6 +299,7 @@ pub(super) fn record_event(drawer: &mut Drawer, event: &PartyEvent, at_ms: u64) 
                     state: state.clone(),
                     message: message.clone(),
                     updated_ms: at_ms,
+                    is_worker: false,
                 });
             }
             step(drawer, format!("· agent {name} {state}"));
@@ -762,7 +764,7 @@ fn chat_footer(drawer: &Drawer, width: usize, now: Instant, lk: &Look) -> String
         keys.push((&answer_key, "answer"));
     }
     keys.push(("Ctrl-B", "board"));
-    if !drawer.task_sub_agents.is_empty() {
+    if drawer.has_agents() {
         keys.push(("Alt-A", "agents"));
     }
     if matches!(status, "working" | "waiting for you") {
@@ -890,8 +892,13 @@ fn panel_rows(drawer: &Drawer, width: usize, height: usize, now: Instant, lk: &L
         if !cur.workers.is_empty() || cur.grill.is_some() {
             top.push((String::new(), None));
             let room = (height / 3).max(4);
-            for line in party_board::render_workers_block(&cur.workers, cur.grill.as_deref(), width, room, lk) {
-                top.push((line, None));
+            for (line, worker_id) in party_board::render_workers_block_with_ids(&cur.workers, cur.grill.as_deref(), width, room, lk) {
+                let hit = match worker_id {
+                    Some(id) => Some(SidebarHit::Agent(id)),
+                    None if !cur.workers.is_empty() => Some(SidebarHit::AllAgents),
+                    None => None,
+                };
+                top.push((line, hit));
             }
         }
     }
@@ -1518,6 +1525,72 @@ mod tests {
 
         record_event(&mut drawer, &PartyEvent::User { text: "next turn".into() }, 21_000);
         assert!(drawer.task_sub_agents.is_empty(), "finished sub-agents must clear when the next turn starts");
+    }
+
+    #[test]
+    fn workers_appear_in_sub_agents_inspector_and_sidebar_hits() {
+        use kael_turn::domain::party_event::{BoardTask, BoardWorker};
+        use super::super::party::Screen;
+
+        let mut drawer = Drawer::new(Style::off());
+        drawer.screen = Screen::Chat;
+        drawer.current_task = Some("t1".into());
+        drawer.task_dir = "/repo".into();
+        drawer.board = vec![BoardTask {
+            task: "t1".into(),
+            title: "Main task".into(),
+            dir: "/repo".into(),
+            status: "working".into(),
+            group: "important".into(),
+            updated_ms: 1_000,
+            prompt: None,
+            summary: None,
+            question: None,
+            todos: Vec::new(),
+            workers: vec![
+                BoardWorker {
+                    id: "w1".into(),
+                    title: "Fix PR #1348".into(),
+                    provider: "codex".into(),
+                    model: "gpt-5".into(),
+                    state: "grilling".into(),
+                    activity: Some("cargo test -p kael-tui".into()),
+                    started_ms: 2_000,
+                },
+                BoardWorker {
+                    id: "w2".into(),
+                    title: "Audit docs".into(),
+                    provider: "claude".into(),
+                    model: "claude-sonnet".into(),
+                    state: "merged".into(),
+                    activity: None,
+                    started_ms: 1_000,
+                },
+            ],
+            grill: Some("1 grilling".into()),
+        }];
+
+        assert!(drawer.has_agents(), "workers should enable /agents and Alt-A");
+        let frame_text = drawer.frame(125, 34).text();
+        assert!(frame_text.contains("[Alt-A] agents"), "footer should advertise Alt-A agents for workers:\n{frame_text}");
+
+        let lk = Look::new(Style::off());
+        let sidebar = panel_rows(&drawer, CHAT_PANEL_W, 28, Instant::now(), &lk);
+        assert!(sidebar.iter().any(|(_, hit)| matches!(hit, Some(SidebarHit::AllAgents))), "Workers header should open AllAgents");
+        assert!(sidebar.iter().any(|(_, hit)| matches!(hit, Some(SidebarHit::Agent(id)) if id == "w1")), "worker row should hit Agent(w1)");
+
+        drawer.show_agents = true;
+        drawer.selected_agent = 0;
+        let modal0 = drawer.frame(125, 34).text();
+        assert!(modal0.contains("Sub-agents · 1 live · 2 total"), "{modal0}");
+        assert!(modal0.contains("Fix PR #1348"), "{modal0}");
+        assert!(modal0.contains("worker · codex/gpt-5 · id w1"), "{modal0}");
+        assert!(modal0.contains("ACTIVITY") && modal0.contains("cargo test -p kael-tui"), "{modal0}");
+
+        drawer.move_agent_selection(1);
+        let modal1 = drawer.frame(125, 34).text();
+        assert!(modal1.contains("Audit docs") && modal1.contains("worker · claude/claude-sonnet · id w2"), "{modal1}");
+        assert!(modal1.contains("No activity recorded."), "{modal1}");
     }
 
     #[test]
