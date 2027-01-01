@@ -41,7 +41,8 @@ const ALONE: &[&str] = &["enter", "tab", "Tab", "space", "Space", "del", "Del", 
 const HELD: &[&str] = &["ctrl", "control", "alt", "shift", "option", "opt", "cmd", "command", "meta", "super"];
 const AFTER_HELD: &[&str] = &["enter", "return", "tab", "space", "esc", "del", "backspace", "delete", "home", "end", "up", "down", "click", "drag"];
 
-/// What in `text` names a key, if anything.
+/// What in `text` names a key, if anything. `{esc}` is a value that `format!` puts there, and
+/// `/escape`, `esc_x` and `\u{..}` are no words of a sentence.
 fn key_in(text: &str) -> Option<String> {
     if let Some(sign) = SIGNS.iter().find(|sign| text.contains(**sign)) {
         return Some((*sign).to_string());
@@ -51,9 +52,7 @@ fn key_in(text: &str) -> Option<String> {
     }
     let words: Vec<(usize, &str)> = words(text);
     for (i, (at, word)) in words.iter().enumerate() {
-        // `{esc}` is a value that `format!` puts there.
         let is_value = text[..*at].ends_with('{') && text[at + word.len()..].starts_with('}');
-        // `/escape`, `esc_x` and `\u{..}` are no words of a sentence.
         if WORDS.contains(word) && !is_value && !text[..*at].ends_with(['/', '\\']) {
             return Some((*word).to_string());
         }
@@ -91,6 +90,8 @@ fn words(text: &str) -> Vec<(usize, &str)> {
 }
 
 /// The string literals of Rust `source` with the line each starts on; comments are left out.
+/// A character (`'"'`, `'\''`, `'\u{1b}'`) is no string, and a lifetime has no closing quote. An
+/// escape reads as a space, not as part of the word next to it: `\nEsc` starts with Esc.
 fn strings(source: &str) -> Vec<(usize, String)> {
     let chars: Vec<char> = source.chars().collect();
     let at = |i: usize| chars.get(i).copied().unwrap_or('\0');
@@ -120,7 +121,6 @@ fn strings(source: &str) -> Vec<(usize, String)> {
                 }
                 continue;
             }
-            // A character: `'"'`, `'\''`, `'\u{1b}'`. A lifetime has no closing quote.
             '\'' if at(i + 1) == '\\' => {
                 i += 3;
                 while i < chars.len() && at(i) != '\'' {
@@ -149,7 +149,6 @@ fn strings(source: &str) -> Vec<(usize, String)> {
                     line += usize::from(at(i) == '\n');
                     if at(i) == '\\' {
                         line += usize::from(at(i + 1) == '\n');
-                        // Not part of a word next to it: `\nEsc` starts with Esc.
                         text.push(if at(i + 1) == '\\' { '\\' } else { ' ' });
                         i += 2;
                         continue;

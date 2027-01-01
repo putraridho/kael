@@ -28,6 +28,7 @@ const fn on(is_mac: bool, name: &'static str, mac: &[&'static str]) -> &'static 
 #[cfg(test)]
 type Named = (&'static str, [&'static str; 2], &'static [[&'static str; 2]]);
 
+/// A row is the key, its keycap and word everywhere, and after `=>` both as a Mac has them.
 macro_rules! names {
     ($($key:ident: $cap:literal, $word:literal $(=> $mac_cap:literal, $mac_word:literal)?;)*) => {
         /// Keys as a keycap reads: `[esc] close`.
@@ -44,7 +45,6 @@ macro_rules! names {
 }
 
 names! {
-    // The key      everywhere                     on a Mac
     ENTER:          "enter", "Enter"               => "return", "Return";
     BACKSPACE:      "backspace", "Backspace"       => "delete", "Delete";
     DEL:            "del", "Del"                   => "fn delete", "Fn-Delete";
