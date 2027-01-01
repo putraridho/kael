@@ -1,5 +1,7 @@
 //! The planner's side of a worker that waits for review: page its diff, merge, discard, undo.
 
+use kael_checks::domain::diff_slop::{format_findings, DiffScope};
+
 use crate::domain::file_patch::{char_page, join_diffs, FileDiff, MAX_DIFF_CHARS, MAX_REPORT_PAGE_CHARS, split_patch};
 use crate::domain::worker::Worker;
 
@@ -154,11 +156,25 @@ impl Delegator {
             ));
         }
         let patch = join_diffs(chosen.iter().copied());
+        if !worker.slop_warned {
+            let findings = self.check_slop(&worker.repo, &patch, &DiffScope { brief_words: worker.brief_words, files: worker.hinted.clone() });
+            if !findings.is_empty() {
+                self.update(id, |w| w.slop_warned = true).await;
+                return Err(format!(
+                    "slop check flagged worker {id}'s diff:\n{}\nFix it first (discard({id}) and delegate again), or call merge again to merge it as it is. Nothing was changed.",
+                    format_findings(&findings)
+                ));
+            }
+        }
         let done: Vec<String> = chosen.iter().map(|p| p.path.clone()).collect();
         let turn = self.main_tree.lock().await;
-        let applied = self.blocking(move |w| w.apply(&patch)).await;
+        let applied = self.blocking({
+            let patch = patch.clone();
+            move |w| w.apply(&patch)
+        }).await;
         drop(turn);
         applied.map_err(|e| format!("{e:#}\nWorker {id}'s worktree is kept; discard({id}) it or merge by hand."))?;
+        self.record_merged_helpers(&worker.repo, &patch);
         self.claim(&done);
         self.update(id, |w| w.merged.extend(done.iter().cloned())).await;
         let left: Vec<&str> = parts.iter().map(|p| p.path.as_str()).filter(|p| !done.iter().any(|d| d == p)).collect();

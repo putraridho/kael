@@ -70,7 +70,8 @@ mod steps;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -79,8 +80,9 @@ use anyhow::{anyhow, Result};
 
 use kael_backend::{BackendFactory, ProviderId};
 use kael_catalog::domain::model_table::ModelSpec;
+use kael_checks::domain::diff_slop::{added_free_fn_names, format_findings, scan_duplicate_helpers, scan_unified_diff, DiffScope, SlopFinding};
 use crate::domain::brief_signals::BriefSignals;
-use crate::domain::delegation::DelegateRequest;
+use crate::domain::delegation::{DelegateRequest, ReviewReason};
 use crate::domain::grilling::{GrillMode, DEFAULT_GRILL_POOL, MAX_GRILL_REVIEWERS};
 use crate::domain::worker::{Owner, Saved, Worker};
 use crate::domain::worker_part::Part;
@@ -186,6 +188,9 @@ pub struct Delegator {
     /// What each auto-merged worker applied, so `undo` can take exactly that back out.
     /// Kept for this server's life only.
     merged: Arc<Mutex<HashMap<String, Applied>>>,
+    /// Top-level helper function names added by merged workers per repository, for catching
+    /// cross-worker duplicate helpers.
+    merged_helpers: Mutex<HashMap<PathBuf, BTreeSet<String>>>,
     /// Full reports of finished workers in this server, backed by `<state>/workers/reports`
     /// when a store is attached.
     reports: Mutex<HashMap<String, String>>,
@@ -252,11 +257,56 @@ impl Delegator {
             auto_merge: true,
             main_tree: tokio::sync::Mutex::new(()),
             merged: Arc::default(),
+            merged_helpers: Mutex::default(),
             reports: Mutex::default(),
             tasks: Mutex::new(BTreeMap::new()),
             next_task: AtomicU64::new(1),
             noting: Mutex::new(()),
         }
+    }
+
+    /// Runs the deterministic diff slop scan plus cross-worker duplicate helper detection for `repo`.
+    pub(super) fn check_slop(&self, repo: &Path, patch: &str, scope: &DiffScope) -> Vec<SlopFinding> {
+        let mut findings = scan_unified_diff(patch, scope);
+        if let Some(existing) = lock(&self.merged_helpers).get(repo) {
+            findings.extend(scan_duplicate_helpers(patch, existing));
+        }
+        findings
+    }
+
+    /// Returns `ReviewReason::SlopCheck` when `check_slop` flags `patch`.
+    pub(super) fn slop_block(&self, repo: &Path, patch: &str, scope: &DiffScope) -> Option<ReviewReason> {
+        let findings = self.check_slop(repo, patch, scope);
+        (!findings.is_empty()).then(|| ReviewReason::SlopCheck(format_findings(&findings)))
+    }
+
+    /// Records newly added top-level helper function names from a merged patch for `repo`.
+    pub(super) fn record_merged_helpers(&self, repo: &Path, patch: &str) {
+        let names = added_free_fn_names(patch);
+        if !names.is_empty() {
+            lock(&self.merged_helpers)
+                .entry(repo.to_path_buf())
+                .or_default()
+                .extend(names.into_iter().map(|(_, _, name)| name));
+        }
+    }
+
+    /// Checks whether any currently running worker in the same repo already owns one of `files`.
+    pub(super) fn overlapping_live_worker(&self, files: &[String]) -> Option<(String, String)> {
+        let repo = self.worktrees.repo();
+        let wanted: BTreeSet<&str> = files.iter().map(|f| f.trim_start_matches("./")).filter(|f| !f.is_empty()).collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        lock(&self.live).iter().find_map(|(id, w)| {
+            (w.running && w.repo == repo).then(|| {
+                w.hinted
+                    .iter()
+                    .map(|f| f.trim_start_matches("./"))
+                    .find(|f| wanted.contains(f))
+                    .map(|f| (id.clone(), f.to_string()))
+            })?
+        })
     }
 
     /// Bounds total concurrent grill reviewers across all workers (M-to-N pool).

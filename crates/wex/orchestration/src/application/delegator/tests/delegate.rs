@@ -419,3 +419,79 @@ async fn a_reviewed_merge_is_written_down_and_a_server_with_no_conversation_writ
     alone.d.delegate(brief("x")).await;
     assert!(!quiet.exists(), "a merge with no conversation to name is not written down");
 }
+
+#[tokio::test]
+async fn slop_check_blocks_auto_merge_and_skips_grill_reviewers() {
+    let slop_patch = "\
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,0 +2,2 @@
++#[allow(dead_code)]
++fn unused() {}
+";
+    let (r, _) = tested(rig_on(FakeWorktrees::new().with_patch(slop_patch.into()), &[Claude], TaskType::Feature), CheckRun::Passed);
+    let res = r.d.delegate(brief("x")).await;
+    assert!(matches!(&res.landing, Landing::Review(ReviewReason::SlopCheck(why)) if why.contains("src/lib.rs:2")), "{:?}", res.landing);
+    assert!(r.wt.applied.lock().unwrap().is_empty(), "slop diff must not auto-merge");
+
+    let (r_grill, _) = tested(rig_on(FakeWorktrees::new().with_patch(slop_patch.into()), &[Claude, Codex], TaskType::Feature), CheckRun::Passed);
+    let res_grill = r_grill.d.delegate(DelegateRequest { grill: GrillMode::On, ..brief("x") }).await;
+    assert!(matches!(&res_grill.landing, Landing::Review(ReviewReason::SlopCheck(_))), "{:?}", res_grill.landing);
+    assert_eq!(r_grill.started.lock().unwrap().len(), 1, "pre-grill slop check must not spawn any reviewer");
+
+    let applied = r.d.merge(&res.worker_id, None).await;
+    assert!(applied.is_ok(), "findings already shown in the landing are not shown again: {applied:?}");
+}
+
+#[tokio::test]
+async fn the_planners_merge_shows_slop_findings_once_then_merges_when_asked_again() {
+    let slop_patch = "\
+diff --git a/src/billing/tax.rs b/src/billing/tax.rs
+--- a/src/billing/tax.rs
++++ b/src/billing/tax.rs
+@@ -1,0 +2,1 @@
++let x = 1;
+";
+    let (r, _) = tested(rig_on(FakeWorktrees::new().with_patch(slop_patch.into()), &[Claude], TaskType::Feature), CheckRun::Passed);
+    let res = r.d.delegate(DelegateRequest { review: true, files: vec!["src/auth/login.rs".into()], ..brief("fix login") }).await;
+    assert!(matches!(&res.landing, Landing::Review(ReviewReason::Asked)), "{:?}", res.landing);
+    let err = r.d.merge(&res.worker_id, None).await.unwrap_err();
+    assert!(err.contains("src/billing/tax.rs: changed outside the files the brief named") && err.contains("Nothing was changed"), "{err}");
+    assert!(r.wt.applied.lock().unwrap().is_empty());
+    assert!(r.d.merge(&res.worker_id, None).await.is_ok(), "the second merge is the planner's call");
+    assert_eq!(r.wt.applied.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn cross_worker_duplicate_helper_is_blocked_and_overlapping_non_messaging_edits_fail_fast() {
+    let helper_patch = "\
+diff --git a/src/util.rs b/src/util.rs
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -1,0 +1,4 @@
++pub fn normalize_token_header(s: &str) -> &str {
++    let t = s.trim();
++    t.strip_prefix(\"Bearer \").unwrap_or(t)
++}
+";
+    let (r, _) = tested(rig_on(FakeWorktrees::new().with_patch(helper_patch.into()), &[Claude], TaskType::Feature), CheckRun::Passed);
+    let first = r.d.delegate(brief("add token helper")).await;
+    assert_eq!(first.landing, Landing::AutoMerged { command: Some("cargo test".into()) });
+    let second = r.d.delegate(brief("add another token helper")).await;
+    assert!(
+        matches!(&second.landing, Landing::Review(ReviewReason::SlopCheck(why)) if why.contains("normalize_token_header") && why.contains("duplicates an existing function")),
+        "{:?}",
+        second.landing
+    );
+
+    let wt = Arc::new(FakeWorktrees::default());
+    let (r2, _) = tested(rig_on(wt, &[Claude, Codex], TaskType::Feature), CheckRun::Passed);
+    r2.scripts.lock().unwrap().insert(Claude, "sleep 0.2; printf 'FIN:done\\n'");
+    let d = Arc::new(r2.d);
+    let first_task = d.start(DelegateRequest { files: vec!["src/auth.rs".into()], ..brief("edit auth") });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let overlap = d.delegate(DelegateRequest { files: vec!["src/auth.rs".into()], ..brief("also edit auth") }).await;
+    assert!(!overlap.ok && overlap.error.as_deref().unwrap_or("").contains("already editing `src/auth.rs`"), "{overlap:?}");
+    let _ = d.wait(Some(vec![first_task]), Some(Duration::from_secs(5)), false).await;
+}

@@ -88,7 +88,7 @@ async fn startup_removes_abandoned_checkouts_and_prunes() {
     std::fs::write(state.join("workers").join("other.txt"), "ignored").unwrap();
     let running = wt.base.join("w1-running");
     std::fs::create_dir_all(&running).unwrap();
-    let live = Saved { grilling: false, worker_id: "w1-running".into(), path: running.clone(), repo: wt.repo(), provider: "claude".into(), model: "m".into(), created_ms: system_now_ms(), running: true, shown: Default::default(), covered: Default::default(), merged: Default::default(), owner: None, conversation: None, part: Default::default() };
+    let live = Saved { grilling: false, worker_id: "w1-running".into(), path: running.clone(), repo: wt.repo(), provider: "claude".into(), model: "m".into(), created_ms: system_now_ms(), running: true, shown: Default::default(), covered: Default::default(), merged: Default::default(), owner: None, conversation: None, part: Default::default(), brief_words: 0, hinted: Vec::new() };
     std::fs::write(state.join("workers").join("w1-running.json"), serde_json::to_string(&crate::infrastructure::worker_wire::SavedWire::from(&live)).unwrap()).unwrap();
     std::mem::drop(first);
 
@@ -252,6 +252,8 @@ fn what_recovery_does_with_a_record() {
         owner: None,
         conversation: Some("conv-a".into()),
         part: Default::default(),
+        brief_words: 0,
+        hinted: Vec::new(),
     };
     let fate = |running, age_ms, exists, owner_alive| Found { saved: saved(running, age_ms), exists, owner_alive }.fate(NOW, Some("conv-a"));
     assert_eq!(fate(false, 0, true, true), Fate::Keep, "a live owner's record is in use");

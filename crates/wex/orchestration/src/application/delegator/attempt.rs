@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use kael_backend::{self as backend, Approver, Effort, Event, ProviderId, Steering, TurnError, TurnOutcome};
 use kael_catalog::domain::model_table::ModelSpec;
+use kael_checks::domain::diff_slop::DiffScope;
 use kael_judgment::domain::security::kept_from_worker;
 use crate::domain::brief_signals::{worker_task, BriefSignals};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
@@ -361,10 +362,18 @@ impl Delegator {
         excluded: &HashSet<(ProviderId, String)>,
         this: Try<'_>,
     ) -> Result<Finished, AttemptOutcome> {
+        if !req.read_only && !req.messaging && !req.files.is_empty() {
+            if let Some((other_id, file)) = self.overlapping_live_worker(&req.files) {
+                return Err(AttemptOutcome::Stop(format!(
+                    "worker {other_id} is already editing `{file}`; wait for it to finish or pass messaging: true so both can coordinate"
+                )));
+            }
+        }
         let id = self.next_id();
         let spec = self
             .reserve(signals, excluded, req.brief.len(), &id, this.attempt - 1, this.part)
             .map_err(|e| AttemptOutcome::Stop(e.to_string()))?;
+        self.update(&id, |w| (w.brief_words, w.hinted) = (req.brief.split_whitespace().count(), req.files.clone())).await;
         self.step_given(req.step.as_deref(), &id).await;
         let reservation = Reservation::new(self, &id);
         let out = self.run_attempt(req, signals, jev, excluded, spec, id, &reservation, this).await;
@@ -541,6 +550,10 @@ impl Delegator {
         let mut built = Built { id: id.clone(), spec, path: path.clone(), part: part.title.clone(), prompt: base, messaging, steps, tools: tools.clone(), summary: summary.clone(), patch: diff, skips: skips.clone() };
         let ended = match req.grill {
             GrillMode::Off => match self.verify(&id, &path, req.review, tools.len(), reservation.slot()).await {
+                Verified::Verdict(Verdict::Passed { command }) => match self.slop_block(&self.worktrees.repo(), &built.patch, &slop_scope(req)) {
+                    Some(reason) => Grilled::Verdict { verdict: Verdict::Review(reason), report: None },
+                    None => Grilled::Verdict { verdict: Verdict::Passed { command }, report: None },
+                },
                 Verified::Verdict(verdict) => Grilled::Verdict { verdict, report: None },
                 Verified::Stopped => Grilled::Stopped,
             },
@@ -573,7 +586,12 @@ impl Delegator {
                 return Ok(Finished::done(DelegateResult { summary, grilled: report, ..done(Landing::NoChanges, vec![]) }));
             }
         };
-        self.update(&id, |w| (w.running, w.grilling) = (false, false)).await;
+        let slop_warned = matches!(verdict, Verdict::Review(ReviewReason::SlopCheck(_)));
+        self.update(&id, |w| {
+            (w.running, w.grilling, w.slop_warned) = (false, false, slop_warned);
+            (w.brief_words, w.hinted) = (req.brief.split_whitespace().count(), req.files.clone());
+        })
+        .await;
         finish_pilot();
         log(&Ok(out), &files, Some(verdict.tag()));
         Ok(Finished::Pending(Box::new(Pending { result: DelegateResult { summary, grilled: report, ..done(Landing::NoChanges, stats) }, patch, verdict })))
@@ -681,6 +699,11 @@ impl Delegator {
             CheckRun::CouldNotStart { error } => ReviewReason::TestsNotRun { command, error },
         }))
     }
+}
+
+/// The brief's size and named files, which the slop scan holds the diff to.
+pub(super) fn slop_scope(req: &DelegateRequest) -> DiffScope {
+    DiffScope::new(&req.brief, &req.files)
 }
 
 /// Gets what the person sent a worker and says whether they stopped it.

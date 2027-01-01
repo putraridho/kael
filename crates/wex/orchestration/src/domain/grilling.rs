@@ -24,7 +24,8 @@ pub struct ReviewerSlice {
     pub files: Vec<String>,
 }
 
-const REVIEW_LENSES: [&str; 6] = [
+const REVIEW_LENSES: [&str; 7] = [
+    "slop, bloat, unrequested extras, duplicate helpers & single-use wrappers",
     "correctness, missing requirements & edge cases",
     "security, permissions & invariants",
     "tests, regressions & weakened assertions",
@@ -283,7 +284,7 @@ do not fix anything: say what is wrong.\n\n\
 Look for, in this order: anything the task asked for that is missing or different; wrong results on empty, odd, large or \
 repeated input; lost or overwritten data; security holes; races; callers and docs the change breaks; tests that were \
 weakened or that prove nothing. Report a problem only when you can say where it is, in which situation it happens and what \
-goes wrong. Style, names and extra wishes are not problems.";
+goes wrong. Reject unrequested extras, duplicate helpers, and single-use wrappers; ignore cosmetic style.";
 
 const REVIEW_ANSWER: &str = "End your reply with these lines, each problem on one line of its own:\n\
 PROBLEM: <file and line> - <what goes wrong, and when>\n\
@@ -357,7 +358,7 @@ pub fn fix_prompt(brief_prompt: &str, steps: &[WorkerStep], reviewer: &str, mail
     let mut out = recap_prompt(brief_prompt, steps, "finished a pass at it", "in that pass");
     out.push_str(&format!(
         "\n\nWorker {reviewer} grilled your work before it merges and sent it back. Your messages:\n{}\n\n\
-         Check each problem yourself. When it is right, fix it properly and cover it with a test. When it is not, leave the code as it is and \
+         Check each problem yourself. When it is right, fix its cause in the code that is wrong rather than adding a guard or special case around it, and cover it with a test; prefer deleting or simplifying over adding code. When it is not, leave the code as it is and \
          say why, with what you ran to find out. Change nothing else, and run the project's tests again. Then reply with what you did about each problem: \
          {reviewer} reads your reply next.",
         mail.trim()
