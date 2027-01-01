@@ -481,11 +481,21 @@ impl Sessions {
     /// The files that the conversation had to do with, by the provider that ran the turn. Empty for
     /// a turn that Kael ran.
     pub fn files(&self) -> BTreeMap<ProviderId, FilesSeen> {
-        let mut all = self.files_before.clone();
-        for turn in self.log.iter().filter(|turn| !turn.shown.files.is_empty()) {
-            all.entry(turn.provider).or_default().extend(&turn.shown.files);
-        }
+        let mut all: BTreeMap<ProviderId, FilesSeen> = BTreeMap::new();
+        self.files_of_turns().for_each(|(provider, files)| all.entry(provider).or_default().extend(files));
         all
+    }
+
+    /// [`Sessions::files`], each as it was kept.
+    pub fn files_of_turns(&self) -> impl Iterator<Item = (ProviderId, &FilesSeen)> {
+        let before = self.files_before.iter().map(|(provider, files)| (*provider, files));
+        before.chain(self.log.iter().map(|turn| (turn.provider, &turn.shown.files))).filter(|(_, files)| !files.is_empty())
+    }
+
+    /// For a copy that someone else can get.
+    pub fn without_what_may_be_secret(mut self) -> Self {
+        self.files_before.values_mut().chain(self.log.iter_mut().map(|turn| &mut turn.shown.files)).for_each(FilesSeen::leave_out_what_may_be_secret);
+        self
     }
 
     /// Has what `other` had to do with, which this session sums up.

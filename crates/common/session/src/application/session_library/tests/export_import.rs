@@ -53,6 +53,44 @@ fn export_masks_secrets_without_changing_the_stored_session() {
     assert!(entry.saved.sessions.log()[0].prompt.contains("hunter2"));
 }
 
+/// A chat of an app's that ran `command`, and a session of it.
+fn session_of_a_chat(state: &std::path::Path, project: &std::path::Path, command: &str) -> PathBuf {
+    use crate::infrastructure::session_import::{load, Source};
+    let chat = state.join("chat.jsonl");
+    let asks = serde_json::json!({ "type": "user", "message": { "role": "user", "content": "go" } });
+    let runs = serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "1", "name": "Bash", "input": { "command": command } }, { "type": "text", "text": "done" }] } });
+    std::fs::write(&chat, format!("{asks}\n{runs}\n")).unwrap();
+    put(state, project, 1, load(Source::ClaudeCode, &chat, project).unwrap())
+}
+
+#[test]
+fn an_export_of_another_apps_chat_shows_no_secret_of_its_commands() {
+    let (bearer, password) = (concat!("made", "UpTokenValue12345"), concat!("hunter2", "hunter2"));
+    for (n, command) in [
+        format!("curl -H \"Authorization: Bearer {bearer}\" https://example.com; cat secrets/a.yml"),
+        format!("ls\ncurl -H \"Authorization: Bearer {bearer}\" https://example.com\nDB_PASSWORD={password} x\nmysql --password {password}; cat secrets/a.yml"),
+    ].into_iter().enumerate() {
+        let state = temp(&format!("export-app-{n}"));
+        let project = state.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        session_of_a_chat(&state, &project, &command);
+        let entry = scan_all(&DbSessions, &state).into_iter().next().unwrap();
+        assert!(!DbSessions.render_session(&entry.saved).contains(password), "it isn't saved either");
+        let file = state.join("out.json");
+        export_to(&DbSessions, &SystemHost, &entry, &file).unwrap();
+        let exported = std::fs::read_to_string(&file).unwrap();
+        assert!(!exported.contains(bearer) && !exported.contains(password), "{exported}");
+        let files = DbSessions.parse_session(&exported).unwrap().sessions.files();
+        assert!(files.values().any(|files| files.named().any(|path| path == "secrets/a.yml")), "{files:?}");
+        let old = exported.replace("\"blanked\":true,", "").replace("\"named\":[", &format!("\"named\":[\"{bearer}\","));
+        let saved = DbSessions.parse_session(&old).unwrap();
+        assert!(DbSessions.render_session(&saved).contains(bearer), "Kael 1.72.0 saved it");
+        let (file, entry) = (state.join("old.json"), LibraryEntry { saved, ..entry });
+        export_to(&DbSessions, &SystemHost, &entry, &file).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains(bearer));
+    }
+}
+
 #[test]
 fn an_imported_chat_still_counts_as_uncensored_after_a_compaction() {
     let mut before = Sessions::new();

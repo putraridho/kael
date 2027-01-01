@@ -106,7 +106,8 @@ impl Engine {
     /// id comes its size.
     fn own_chat_to_copy(&mut self, provider: ProviderId, backend: &mut dyn kael_backend::Backend, ui: &mut dyn Ui) -> Option<(String, usize)> {
         if let Some(app) = self.sessions.reads_from().filter(|_| self.sessions.own_chat_of(provider).is_none()) {
-            ui.note(&format!("[chat] {provider} gets the chat as text; the one in {app} stays as it is"));
+            let why = self.kept_from_own.take().map(|why| format!("{why}, so ")).unwrap_or_default();
+            ui.note(&format!("[chat] {why}{provider} gets the chat as text; the one in {app} stays as it is"));
         }
         let chat = self.sessions.own_chat_of(provider)?.clone();
         let app = chat.app();

@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
 use super::calls::starts_an_agent;
-use super::turns::{inside, is_injected, is_of_person, tool_summary, Call, TurnBuilder, PICTURE};
+use super::turns::{UNREADABLE, inside, is_injected, is_of_person, tool_summary, Call, TurnBuilder, PICTURE};
 use super::About;
 use kael_backend::ProviderId;
 use crate::domain::files_seen::{FilesSeen, ANY_PATH};
@@ -77,10 +77,16 @@ struct Attachment {
     prompt: Option<Value>,
     /// `prompt`, or what else waits in the queue (a task's end, a shell line).
     command_mode: Option<String>,
-    /// A file that the model was shown: one the person named, or what an editor had open.
-    filename: Option<String>,
-    path: Option<String>,
+    /// The rest of it, which names the files that the model was shown: one the person named, what an
+    /// editor had open, what a CLAUDE.md takes in, and the command of a hook.
+    #[serde(flatten)]
+    rest: Value,
 }
+
+/// What an attachment calls a file whose text it has.
+const SHOWN_FILES: &[&str] = &["path", "filename", "filePath", "file_path", "planFilePath", "uri"];
+/// What it calls the text that a hook gave the model.
+const SAID_BY_A_HOOK: &[&str] = &["content", "stdout", "stderr", "blockingError"];
 
 impl Attachment {
     fn typed(&self) -> Option<ClaudeContent> {
@@ -116,6 +122,34 @@ enum ClaudeBlock {
     Image,
     #[serde(other)]
     Other,
+}
+
+/// Tells `turns` of each file that `shown` names, and of what hooks ran.
+fn add_shown(turns: &mut TurnBuilder, shown: &Value) {
+    match shown {
+        Value::Array(all) => all.iter().for_each(|one| add_shown(turns, one)),
+        Value::Object(all) => {
+            SHOWN_FILES.iter().filter_map(|key| all.get(*key)?.as_str()).for_each(|path| turns.showed_file(path));
+            let says = |value: &Value| value.as_str().is_none_or(|text| !text.trim().is_empty()) && !value.is_null();
+            if let Some(command) = all.get("command").and_then(Value::as_str).filter(|_| all.iter().any(|(key, value)| SAID_BY_A_HOOK.contains(&key.as_str()) && says(value))) {
+                let said: Vec<&str> = SAID_BY_A_HOOK.iter().filter_map(|key| all.get(*key)?.as_str()).collect();
+                turns.ran_beside(command, &said);
+            }
+            all.values().filter(|one| one.is_array() || one.is_object()).for_each(|one| add_shown(turns, one));
+        }
+        _ => {}
+    }
+}
+
+/// The commands that a skill or a command file of Claude Code's has run for its text: `` !`ls` ``.
+fn commands_of_skill(name: &str, project: &Path, home: Option<&Path>) -> Vec<String> {
+    let name = name.trim_start_matches('/').replace(':', "/");
+    if name.is_empty() || name.split('/').any(|part| part.starts_with('.')) {
+        return Vec::new();
+    }
+    let homes = [Some(project.join(".claude")), home.map(Path::to_path_buf)];
+    let files = homes.into_iter().flatten().flat_map(|home| [home.join("commands").join(format!("{name}.md")), home.join("skills").join(&name).join("SKILL.md")]);
+    files.filter_map(|file| std::fs::read_to_string(file).ok()).flat_map(|text| text.split("!`").skip(1).filter_map(|rest| Some(rest.split_once('`')?.0.to_string())).collect::<Vec<_>>()).collect()
 }
 
 /// What a call is about, of the arguments it got.
@@ -212,6 +246,12 @@ impl ClaudeLine {
         self.parent_uuid.as_deref().or(kept).or(self.logical_parent_uuid.as_deref())
     }
 
+    /// Whether it has what a call gave back.
+    fn has_a_result(&self) -> bool {
+        let content = self.message.as_ref().filter(|_| self.is("user")).and_then(|m| m.content.as_ref());
+        matches!(content, Some(ClaudeContent::Blocks(blocks)) if blocks.iter().any(|b| matches!(b, ClaudeBlock::ToolResult { .. })))
+    }
+
     /// What says the same message of the model on several lines.
     fn message_id(&self) -> Option<&str> {
         self.message.as_ref().filter(|_| self.is("assistant"))?.id.as_deref()
@@ -222,12 +262,15 @@ impl ClaudeLine {
 /// line names the one before it, so the lines that count are those that lead to the last one.
 pub(super) fn claude_turns(path: &Path, project: &Path, part: Part) -> std::io::Result<ChatNow> {
     let mut lines = Vec::new();
+    let mut has_an_unreadable_call = false;
     each_line(path, part, |line| {
-        lines.extend(ClaudeLine::read(line).filter(|l| !l.is_sidechain && (l.uuid.is_some() || l.message.is_some())));
+        let read = ClaudeLine::read(line);
+        has_an_unreadable_call |= read.is_none() && line.contains("\"tool_");
+        lines.extend(read.filter(|l| !l.is_sidechain && (l.uuid.is_some() || l.message.is_some())));
         ControlFlow::Continue(())
     })?;
     let counts = lines_that_count(&lines, part == Part::Whole);
-    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Claude, project), agents: HashMap::new(), agents_in: Some(path.with_extension("").join("subagents")) };
+    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Claude, project), agents: HashMap::new(), agents_in: Some(path.with_extension("").join("subagents")), project: project.to_path_buf(), home: path.ancestors().find(|a| a.file_name().is_some_and(|name| name == "projects")).and_then(Path::parent).map(Path::to_path_buf) };
     for (line, _) in lines.into_iter().zip(counts).filter(|(_, counts)| *counts) {
         line.beside_the_message().into_iter().for_each(|text| chat.turns.left_out(text));
         chat.files_of(&line);
@@ -238,12 +281,18 @@ pub(super) fn claude_turns(path: &Path, project: &Path, part: Part) -> std::io::
                 }
                 chat.turns.prompt(&text);
             }
-            Some(Typed::Command(text)) => chat.turns.command(&text),
+            Some(Typed::Command(text)) => {
+                chat.turns.command(&text);
+                chat.used_skill(text.split_whitespace().next().unwrap_or_default());
+            }
             None if line.is_an_answer() => chat.add_answer(line),
             None => {}
         }
     }
     chat.end_agents();
+    if has_an_unreadable_call {
+        chat.turns.can_be_any(UNREADABLE);
+    }
     Ok(chat.turns.finish())
 }
 
@@ -254,13 +303,16 @@ struct Chat {
     agents: HashMap<String, String>,
     /// Where those agents' own chats are.
     agents_in: Option<PathBuf>,
+    project: PathBuf,
+    /// Claude Code's own folder.
+    home: Option<PathBuf>,
 }
 
 impl Chat {
     /// Which files the results in `line` are of, and those that the app put beside a message.
     fn files_of(&mut self, line: &ClaudeLine) {
         if let Some(attached) = &line.attachment {
-            [&attached.filename, &attached.path].into_iter().flatten().for_each(|path| self.turns.showed_file(path));
+            add_shown(&mut self.turns, &attached.rest);
         }
         let kept = line.tool_use_result.as_ref();
         if let Some(path) = kept.and_then(|kept| kept.pointer("/file/filePath")?.as_str()) {
@@ -269,7 +321,7 @@ impl Chat {
         let Some(ClaudeContent::Blocks(blocks)) = line.message.as_ref().filter(|_| line.is("user")).and_then(|m| m.content.as_ref()) else { return };
         for block in blocks {
             let ClaudeBlock::ToolResult { tool_use_id, content } = block else { continue };
-            texts_of(content).into_iter().for_each(|text| self.turns.result(Some(tool_use_id), text));
+            self.turns.result(Some(tool_use_id), &texts_of(content));
             if let Some(told) = self.agents.remove(tool_use_id) {
                 let agent = kept.and_then(|kept| kept.get("agentId")?.as_str()).filter(|id| super::is_an_id(id));
                 self.saw_an_agent(agent, &told);
@@ -287,6 +339,12 @@ impl Chat {
         }));
     }
 
+    fn used_skill(&mut self, name: &str) {
+        for command in commands_of_skill(name, &self.project, self.home.as_deref()) {
+            self.turns.ran_beside(&command, &[]);
+        }
+    }
+
     fn end_agents(&mut self) {
         let left: Vec<String> = self.agents.drain().map(|(_, told)| told).collect();
         left.iter().for_each(|told| self.saw_an_agent(None, told));
@@ -300,6 +358,9 @@ impl Chat {
                 ClaudeBlock::Text { text } => self.turns.answer(&text, model.as_deref()),
                 ClaudeBlock::ToolUse { id, name, input } => {
                     self.turns.tool(tool_summary(&name, tool_arg(&input)), &Call { id: Some(&id), input: &input, folder: folder.as_deref() });
+                    if let Some(skill) = input.get("skill").and_then(Value::as_str) {
+                        self.used_skill(skill);
+                    }
                     if starts_an_agent(&name, &input) {
                         let told = ["description", "prompt"].iter().find_map(|key| input.get(key)?.as_str()).unwrap_or_default();
                         self.agents.insert(id, format!("{name}: {told}"));
@@ -313,7 +374,7 @@ impl Chat {
 
 /// The files that the agent whose chat is at `path` had to do with.
 fn files_of_agent(path: &Path) -> Option<FilesSeen> {
-    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Claude, Path::new("")), agents: HashMap::new(), agents_in: None };
+    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Claude, Path::new("")), agents: HashMap::new(), agents_in: None, project: PathBuf::new(), home: None };
     each_line(path, Part::Whole, |line| {
         if let Some(line) = ClaudeLine::read(line) {
             chat.files_of(&line);
@@ -340,8 +401,8 @@ fn texts_of(result: &Value) -> Vec<&str> {
 /// Which lines lead to the last message. A line whose parent is not in a file that was read
 /// `whole` takes the one before it, so a damaged line costs itself and not everything before it; in
 /// the end of a file its parent is further up, and what stands between may be taken back. Calls
-/// that ran at once hang beside each other, so every line of a message of the model counts when
-/// one does.
+/// that ran at once hang beside each other, and so do their results, so every line of a message of
+/// the model counts when one does, and so does what its calls gave back.
 fn lines_that_count(lines: &[ClaudeLine], whole: bool) -> Vec<bool> {
     let at: HashMap<&str, usize> = lines.iter().enumerate().filter_map(|(i, l)| Some((l.uuid.as_deref()?, i))).collect();
     let mut counts = vec![false; lines.len()];
@@ -360,6 +421,10 @@ fn lines_that_count(lines: &[ClaudeLine], whole: bool) -> Vec<bool> {
     let messages: HashSet<&str> = lines.iter().zip(&counts).filter(|(_, counts)| **counts).filter_map(|(l, _)| l.message_id()).collect();
     for (line, counts) in lines.iter().zip(&mut counts) {
         *counts |= line.message_id().is_some_and(|id| messages.contains(id));
+    }
+    for (i, line) in lines.iter().enumerate() {
+        let parent = line.parent_uuid.as_deref().and_then(|parent| at.get(parent)).filter(|parent| counts[**parent]);
+        counts[i] |= parent.is_some_and(|parent| line.has_a_result() || (line.is("attachment") && line.typed().is_none() && lines[*parent].has_a_result()));
     }
     counts
 }

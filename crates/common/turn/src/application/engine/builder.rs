@@ -103,6 +103,7 @@ impl Engine {
             persist: None,
             settings: None,
             git_snapshot: None,
+            kept_from_own: None,
             session_file: None,
             compacted_from: None,
             opened: 0,

@@ -11,10 +11,9 @@ use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
 use super::calls::starts_an_agent;
-use super::turns::{is_injected, is_of_person, tool_summary, Call, TurnBuilder, FILE, PICTURE};
-use super::{has_kaels_note, About};
+use super::turns::{UNREADABLE, is_injected, is_of_person, tool_summary, Call, TurnBuilder, FILE, PICTURE};
+use super::{has_kaels_note, is_an_id, About};
 use kael_backend::ProviderId;
-use crate::domain::files_seen::{FilesSeen, ANY_PATH};
 use crate::domain::own_chat::ChatNow;
 use crate::domain::shell_words::percent_decoded;
 
@@ -88,10 +87,15 @@ struct Update {
     input: Option<Value>,
     #[serde(rename = "rawOutput")]
     output: Option<Value>,
+    status: Option<String>,
     /// The files that a call is about.
     #[serde(default)]
     locations: Vec<Location>,
     target_prompt_index: Option<usize>,
+    /// The chat of an agent that worked for this one.
+    child_session_id: Option<String>,
+    /// What a task in the background printed.
+    task_snapshot: Option<Value>,
     #[serde(rename = "_meta")]
     meta: Option<AboutUpdate>,
 }
@@ -181,9 +185,12 @@ impl Update {
         }
     }
 
-    /// The texts that a tool gave back.
+    /// The texts that a tool gave back. Before it is done, its call has only words about it.
     fn results(&self) -> Vec<String> {
         let mut texts = Vec::new();
+        if self.input.is_some() && self.output.is_none() && !self.status.as_deref().is_some_and(|status| matches!(status, "completed" | "failed")) {
+            return texts;
+        }
         if let Some(Content::Parts(parts)) = &self.content {
             parts.iter().for_each(|part| add_texts(part, &mut texts));
         }
@@ -191,19 +198,21 @@ impl Update {
         texts
     }
 
-    /// Tells `turns` which files the call had to do with, beside what it was called with.
-    fn add_files(&self, turns: &mut TurnBuilder) {
+    /// Tells `turns` which files the call had to do with, beside what it was called with, and
+    /// `agents` when it starts one.
+    fn add_files(&self, turns: &mut TurnBuilder, agents: &mut Agents) {
         self.locations.iter().for_each(|file| turns.showed_file(&file.path));
         let ran = self.output.as_ref().and_then(|output| Some(serde_json::json!({ "command": output.get("command")?, "cwd": output.get("current_dir")? })));
         if let Some(input) = &ran {
             turns.got(&Call { id: self.call.as_deref(), input, folder: None });
         }
-        self.results().iter().for_each(|text| turns.result(self.call.as_deref(), text));
+        let results = self.results();
+        if !results.is_empty() {
+            turns.result(self.call.as_deref(), &results);
+        }
         let title = self.title.as_deref().unwrap_or_default();
         if self.input.as_ref().is_some_and(|input| starts_an_agent(title, input)) {
-            let mut any = FilesSeen::default();
-            any.cannot_tell(ANY_PATH, title);
-            turns.saw(&any);
+            agents.asked_for = Some(title.to_string());
         }
     }
 
@@ -225,6 +234,49 @@ fn add_texts(value: &Value, texts: &mut Vec<String>) {
         },
         Value::Object(all) => all.values().for_each(|one| add_texts(one, texts)),
         _ => {}
+    }
+}
+
+/// The other agents that work for a chat. Each has a chat of its own, which says what it read.
+struct Agents {
+    /// Where the chats of every folder are.
+    sessions: Option<PathBuf>,
+    /// A call that starts one, until Grok says which.
+    asked_for: Option<String>,
+    /// Those that are not done yet.
+    at_work: Vec<String>,
+    /// How many chats this one is inside of.
+    depth: usize,
+}
+
+/// An agent of an agent of an agent is followed, and no further.
+const DEEPEST: usize = 4;
+
+impl Agents {
+    fn began(&mut self, id: &str) {
+        self.asked_for = None;
+        self.at_work.push(id.to_string());
+    }
+
+    fn ended(&mut self, id: &str, turns: &mut TurnBuilder) {
+        self.asked_for = None;
+        self.at_work.retain(|one| one != id);
+        let chats = self.sessions.iter().filter(|_| is_an_id(id) && self.depth < DEEPEST).flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten()).map(|group| group.path().join(id));
+        let chat = chats.filter(|chat| chat.join(CONVERSATION).is_file()).find_map(|chat| read(&chat, Path::new(""), Part::Whole, false, self.depth + 1).ok());
+        match chat {
+            Some(chat) => turns.saw(&chat.files),
+            None => turns.can_be_any("another agent"),
+        }
+    }
+
+    /// The model is done for now: what is known of its agents is all there is.
+    fn rest(&mut self, turns: &mut TurnBuilder) {
+        for id in std::mem::take(&mut self.at_work) {
+            self.ended(&id, turns);
+        }
+        if let Some(call) = self.asked_for.take() {
+            turns.can_be_any(&call);
+        }
     }
 }
 
@@ -268,17 +320,23 @@ impl Pieces {
 }
 
 pub(super) fn grok_turns(chat: &Path, project: &Path, part: Part) -> std::io::Result<ChatNow> {
-    read(chat, project, part, false)
+    read(chat, project, part, false, 0)
 }
 
 /// The turns of a part of the chat, or of its beginning up to the first one.
-fn read(chat: &Path, project: &Path, part: Part, first_only: bool) -> std::io::Result<ChatNow> {
+fn read(chat: &Path, project: &Path, part: Part, first_only: bool, depth: usize) -> std::io::Result<ChatNow> {
     let mut turns = TurnBuilder::new(ProviderId::Grok, project);
     let folder = started_in(chat).map(|folder| folder.to_string_lossy().into_owned());
     let mut pieces = Pieces::default();
     let mut calls: HashMap<String, usize> = HashMap::new();
+    let mut agents = Agents { sessions: chat.parent().and_then(Path::parent).map(Path::to_path_buf), asked_for: None, at_work: Vec::new(), depth };
     each_line(&chat.join(CONVERSATION), part, |line| {
-        let Some((update, at)) = Update::read(line) else { return ControlFlow::Continue(()) };
+        let Some((update, at)) = Update::read(line) else {
+            if line.contains("\"tool_call") {
+                turns.can_be_any(UNREADABLE);
+            }
+            return ControlFlow::Continue(());
+        };
         match update.kind.as_str() {
             kind @ ("user_message_chunk" | "agent_message_chunk") => {
                 let of_person = kind == "user_message_chunk";
@@ -305,10 +363,14 @@ fn read(chat: &Path, project: &Path, part: Part, first_only: bool) -> std::io::R
                 match kind {
                     "tool_call" => {
                         let at = turns.tool(update.tool_summary(), &Call { id: update.call.as_deref(), input: update.input.as_ref().unwrap_or(&Value::Null), folder: folder.as_deref() });
-                        update.add_files(&mut turns);
+                        update.add_files(&mut turns, &mut agents);
                         if let Some(id) = update.call {
                             calls.insert(id, at);
                         }
+                    }
+                    "turn_completed" if !first_only => {
+                        agents.rest(&mut turns);
+                        calls.clear();
                     }
                     "rewind_marker" => turns.back_to(update.target_prompt_index.unwrap_or(usize::MAX)),
                     _ => calls.clear(),
@@ -318,13 +380,26 @@ fn read(chat: &Path, project: &Path, part: Part, first_only: bool) -> std::io::R
                 if let Some((at, input)) = update.call.as_ref().and_then(|id| calls.get(id)).zip(update.input.as_ref()).filter(|_| update.title.is_some()) {
                     turns.rename_tool(*at, update.tool_summary(), &Call { id: update.call.as_deref(), input, folder: folder.as_deref() });
                 }
-                update.add_files(&mut turns);
+                update.add_files(&mut turns, &mut agents);
+            }
+            "subagent_spawned" => update.child_session_id.iter().for_each(|id| agents.began(id)),
+            "subagent_finished" if !first_only => update.child_session_id.iter().for_each(|id| agents.ended(id, &mut turns)),
+            "task_completed" => {
+                if let Some(task) = &update.task_snapshot {
+                    let mut printed = Vec::new();
+                    task.get("output").into_iter().for_each(|output| add_texts(output, &mut printed));
+                    let folder = ["cwd", "current_dir"].iter().find_map(|key| task.get(*key)?.as_str()).or(folder.as_deref());
+                    turns.ran_inside(&serde_json::json!({ "command": task.get("command") }), folder, &printed.join("\n"));
+                }
             }
             _ => {}
         }
         if first_only && turns.has_one() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     })?;
     pieces.flush(&mut turns);
+    if !first_only {
+        agents.rest(&mut turns);
+    }
     Ok(turns.finish())
 }
 
@@ -342,7 +417,7 @@ pub(super) fn grok_about(chat: &Path) -> Option<About> {
     if copy.is_some() && grok_turns(chat, Path::new(""), Part::End(HEAD)).ok()?.turns.iter().any(|turn| has_kaels_note(&turn.prompt)) {
         return None;
     }
-    let first = read(chat, Path::new(""), Part::Start(HEAD), true).ok()?.turns.into_iter().next()?.prompt;
+    let first = read(chat, Path::new(""), Part::Start(HEAD), true, 0).ok()?.turns.into_iter().next()?.prompt;
     let name = [summary.generated_title, summary.session_summary].into_iter().flatten().find(|t| !t.trim().is_empty());
     Some(About { id: chat.file_name()?.to_str()?.to_string(), first, name })
 }

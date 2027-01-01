@@ -15,7 +15,9 @@ pub fn export_to(store: &dyn SessionStore, host: &dyn Host, entry: &LibraryEntry
     if dest.exists() {
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} exists already", dest.display())));
     }
-    let mut value: serde_json::Value = serde_json::from_str(&store.render_session(&entry.saved))
+    let mut saved = entry.saved.clone();
+    saved.sessions = saved.sessions.without_what_may_be_secret();
+    let mut value: serde_json::Value = serde_json::from_str(&store.render_session(&saved))
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     redact_export(&mut value);
     host.write_private(dest, &value.to_string())

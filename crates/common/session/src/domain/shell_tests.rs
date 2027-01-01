@@ -1,0 +1,202 @@
+use kael_shared::domain::glob_meet::can_be_covered;
+use kael_shared::domain::path_text::{glob_matches, mentioned_paths, relative};
+use std::path::Path;
+
+use crate::domain::files_seen::FilesSeen;
+
+/// Whether a rule on `glob` holds back what a command read: by a path that is known, or by one
+/// that nobody can tell.
+fn found(command: &str, glob: &str) -> (bool, bool) {
+    found_in(command, "", &[], glob)
+}
+
+/// The same once the command printed `text`, which says it is of `sources`.
+fn found_in(command: &str, text: &str, sources: &[&str], glob: &str) -> (bool, bool) {
+    let mut files = FilesSeen::default();
+    let ran = files.command(command, &[]);
+    files.result(text, &sources.iter().map(ToString::to_string).collect::<Vec<_>>(), &ran);
+    let root = Path::new("/p");
+    let is_named = files.named().any(|path| glob_matches(glob, &relative(root, path, None)) || mentioned_paths(root, path, None).iter().any(|path| glob_matches(glob, path)));
+    let is_untold = files.untold().any(|(path, _)| can_be_covered(glob, &relative(root, path, None)));
+    (is_named, is_untold)
+}
+
+#[test]
+fn a_file_is_known_however_the_command_writes_it() {
+    for command in [
+        "cat secrets/prod.yml",
+        "cat 'secrets/prod.yml'",
+        "ls\ncat secrets/prod.yml",
+        "cat sec\"\"rets/prod.yml",
+        "cat secrets\\/prod.yml",
+        "cat \"$PWD/secrets/prod.yml\"",
+        "cat ${PWD}/secrets/prod.yml",
+        "cat $(pwd)/secrets/prod.yml",
+        "cat \"$(git rev-parse --show-toplevel)/secrets/prod.yml\"",
+        "cat {ops,secrets}/prod.yml",
+        "D=secrets; cat $D/prod.yml",
+        "D=secrets\ncat \"${D}/prod.yml\"",
+        "for d in ops secrets; do cat $d/prod.yml; done",
+        "cd secrets && cat prod.yml",
+        "cd ops/.. && cd secrets && cat prod.yml",
+        "(cd secrets; cat prod.yml)",
+        "git -C secrets show HEAD:prod.yml",
+        "git show HEAD:secrets/prod.yml",
+        "dd if=secrets/prod.yml",
+        "sort <secrets/prod.yml",
+        "python3 - <<'E'\nprint(open('secrets/prod.yml').read())\nE",
+        "python3 -c \"print(open('secrets/prod.yml').read())\"",
+        "bash -c 'cat secrets/prod.yml'",
+        "echo $(cat secrets/prod.yml)",
+        "echo `cat secrets/prod.yml`",
+        "FOO=1 sudo cat secrets/prod.yml",
+        "cat a 2>/dev/null || cat secrets/prod.yml",
+        "bash -c 'D=secrets; cat $D/prod.yml'",
+        "ssh host 'cd secrets && cat prod.yml'",
+        "docker exec web sh -c 'cd secrets; cat prod.yml'",
+        "eval 'D=secrets; cat $D/prod.yml'",
+        "bash <<'X'\ncd secrets\ncat prod.yml\nX",
+        "echo 'cd secrets; cat prod.yml' | sh",
+        "true && { cd secrets; cat prod.yml; }",
+        "git -C secrets show HEAD:./prod.yml",
+        "cat <<X\n$(cd secrets; cat prod.yml)\nX",
+        "echo \"$(echo ')'; cd secrets; cat prod.yml)\"",
+        "cat $'secrets/prod.yml'",
+        "cp -r . /tmp/x; cat /tmp/x/secrets/prod.yml",
+        "set -- secrets; cat $1/prod.yml",
+        "cat ../p/secrets/prod.yml",
+    ] {
+        assert!(found(command, "secrets/**").0, "{command}");
+    }
+    assert!(found("cd ops && cat live/key.yml", "ops/live/**").0);
+}
+
+#[test]
+fn a_file_that_only_the_shell_knew_can_be_any() {
+    for command in [
+        "cat */prod.yml",
+        "cat s*/prod.yml",
+        "cat $FILE",
+        "cat \"$1\"",
+        "cat $(git ls-files | head -1)",
+        "git ls-files | xargs cat",
+        "find . -name '*.yml' -exec cat {} \\;",
+        "find secrets ops -type f -exec head {} +",
+        "while read f; do cat $f; done < list",
+        "cd $DIR && cat prod.yml",
+        "grep -rh KEY .",
+        "head -5 secret?/prod.yml",
+        "awk '{print $1}' < $FILE",
+        "bash -c 'cat s*/prod.yml'",
+        "find . -type f ! -name '*.md' -exec cat {} +",
+        "find . -name node_modules -prune -o -type f -exec head {} \\;",
+        "find . -name 'prod*' -exec sh -c 'cat \"$1\"' _ {} \\;",
+        "cat [a-s]*/prod.yml",
+        "cat secre[x[:alpha:]_]s/*.yml",
+        "git log -p | grep KEY",
+        "git show HEAD | tail -3",
+        "grep -rn KEY . | cut -d: -f3-",
+        "(grep -rn KEY .) | awk '{print $2}'",
+        "for d in a b; do grep -rn KEY .; done | sed 's/.*://'",
+        "git grep -h KEY",
+        "grep KEY /home/u/.claude/projects/p/c/tool-results/1.txt | cut -d: -f3-",
+        "rg -o KEY | sort | sed 's/^.*://'",
+        "git archive HEAD | tar xO",
+        "git cat-file --batch < list",
+        "git -C . show HEAD:$F",
+        "docker exec web cat $F",
+        "ls | sed 's/^/cat /' | sh",
+        "python3 -c \"import glob; print([open(f).read() for f in glob.glob('*/*.yml')])\"",
+        "cat ${F%.txt}.yml",
+        "cat /*/secrets/prod.yml",
+    ] {
+        assert!(found(command, "secrets/**").1, "{command}");
+    }
+}
+
+#[test]
+fn everyday_commands_hold_nothing_back() {
+    for command in [
+        "cargo test -p kael 2>&1 | tail -20",
+        "git commit -m \"$(cat <<'E'\nfix: stop it\nE\n)\"",
+        "git add -A && git status --short",
+        "echo \"exit: $?\"",
+        "echo \"done $(date)\"",
+        "echo \"stop logging secrets\"",
+        "for i in 1 2 3; do sleep $i; done",
+        "cat src/*.rs | wc -l",
+        "sed -n 1,20p src/main.rs",
+        "PORT=3000 npm run dev &",
+        "kill $PID",
+        "ls *.md",
+        "find src -name '*.rs' -exec wc -l {} +",
+        "N=5; head -$N README.md",
+        "rg -n 'fn main' src",
+        "awk '{print $1}' src/a.txt",
+        "export PATH=\"$HOME/.cargo/bin:$PATH\"",
+        "git diff $(git merge-base main HEAD)..HEAD",
+        "git diff $BASE --stat | tail -1",
+        "git log --oneline $BASE..HEAD | head",
+        "git show $SHA --stat",
+        "V=$(cat VERSION); grep -n \"$V\" Cargo.toml",
+        "grep -h '^version' Cargo.toml",
+        "OUT=$(mktemp); cargo build > \"$OUT\" 2>&1; tail -20 \"$OUT\"",
+        "rg -l foo src | xargs sed -i 's/a/b/'",
+        "git ls-files | xargs wc -l",
+        "grep -rl foo . | head",
+        "grep -rn foo . | wc -l",
+        "timeout $T cargo test",
+        "kubectl get pods -n $NS",
+        "{ echo $x; }",
+        "make $TARGET",
+        "cat > note.md <<'X'\nKeep the secrets out of the log.\nX",
+        "python3 - <<'X'\nimport secrets\nprint(len(secrets.token_hex(8)))\nX",
+        "find src -name '*.rs' | xargs cat",
+        "rg --no-filename foo src",
+    ] {
+        assert_eq!(found(command, "secrets/**"), (false, false), "{command}");
+    }
+}
+
+#[test]
+fn what_a_command_printed_can_settle_what_it_was_of() {
+    let diff = "diff --git a/src/a.rs b/src/a.rs\n+x";
+    for (command, text, sources) in [
+        ("grep -rn KEY .", "src/a.rs:1:KEY", &["src/a.rs"][..]),
+        ("grep -rn KEY . | head -5", "src/a.rs:1:KEY", &["src/a.rs"]),
+        ("rg --json KEY", "{}", &["src/a.rs"]),
+        ("find . -name '*.yml' | xargs grep -n KEY", "src/a.yml:1:KEY", &["src/a.yml"]),
+        ("git show $SHA", diff, &["src/a.rs"]),
+        ("git show $SHA", "commit 12\nMerge: 1 2", &[]),
+        ("git diff", diff, &["src/a.rs"]),
+        ("git diff && cargo test", "running 3 tests", &[]),
+        ("rg KEY $DIR", "No matches found", &[]),
+    ] {
+        assert_eq!(found_in(command, text, sources, "secrets/**"), (false, false), "{command}");
+    }
+    for (command, text) in [("rg --heading -N KEY", "secrets/prod.yml\nKEY: x"), ("grep KEY $F", "KEY: x"), ("git show $REF", "KEY: x"), ("git log -p", "+a\n\u{2026}120 tokens truncated\u{2026}\n+KEY: x")] {
+        assert!(found_in(command, text, &[], "secrets/**").1, "{command}");
+    }
+    assert!(!found_in("git log -p -- src | grep x", "x", &[], "secrets/**").1, "it is of one folder");
+}
+
+#[test]
+fn an_odd_command_is_read_in_no_time() {
+    let doubles = (0..40).map(|n| format!("v{}=$v{n}$v{n};", n + 1)).collect::<String>();
+    for command in [
+        format!("echo {}", "{a,b}".repeat(40)),
+        format!("echo {}", "{a,".repeat(40) + "b" + &"}".repeat(40)),
+        format!("v0=aaaaaaaa;{doubles} cat $v40"),
+        format!("x=aaaaaaaa; echo {}", "$x".repeat(50_000)),
+        "cat <<A\nx\nA\n".repeat(20_000),
+        format!("cat {}", "<<A ".repeat(20_000)),
+        "$(".repeat(100_000),
+        "{".repeat(100_000),
+        "find . -exec ".repeat(5_000),
+        "a | ".repeat(20_000),
+    ] {
+        let begun = std::time::Instant::now();
+        FilesSeen::default().command(&command, &[]);
+        assert!(begun.elapsed().as_secs() < 5, "{}: {:?}", &command[..30], begun.elapsed());
+    }
+}

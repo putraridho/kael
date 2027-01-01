@@ -9,8 +9,9 @@ use kael_shared::domain::path_text::without_a_spaced_root;
 use kael_shared::domain::text::strip_ansi;
 use serde_json::Value;
 
-use super::calls;
-use crate::domain::files_seen::FilesSeen;
+use super::{calls, printed};
+use crate::domain::files_seen::{FilesSeen, Kept, Ran, ANY_PATH};
+use crate::domain::shell::{Told, Unknown};
 use crate::domain::own_chat::ChatNow;
 use crate::domain::turn_record::TurnRecord;
 
@@ -39,6 +40,16 @@ pub(super) struct Call<'a> {
     pub(super) folder: Option<&'a str>,
 }
 
+/// What to say of a part of a chat that Kael can't read.
+pub(super) const UNREADABLE: &str = "a step of the chat that Kael can't read";
+
+/// A call, or a few of them, while its result can still come.
+#[derive(Default)]
+struct Asked {
+    what: Ran,
+    has_a_result: bool,
+}
+
 /// Builds turns from a stream of user prompts, answers and tool calls. What the files say is
 /// plain text here: nothing in it can move a terminal's cursor or pose as a note of Kael's.
 pub(super) struct TurnBuilder {
@@ -51,10 +62,10 @@ pub(super) struct TurnBuilder {
     waiting: FilesSeen,
     /// The folder the chat is about.
     project: String,
-    /// Where each call ran, by its id, and where those did that have none, since the model last
-    /// spoke.
-    ran_in: HashMap<String, Vec<String>>,
-    last_ran_in: Vec<String>,
+    /// Where each call ran and what it left open, by its id, and the same of those that have none,
+    /// since the model last spoke.
+    ran: HashMap<String, Asked>,
+    last_ran: Asked,
     provider: ProviderId,
     done: Vec<Numbered>,
     open: Option<Numbered>,
@@ -68,8 +79,8 @@ impl TurnBuilder {
             files: FilesSeen::default(),
             waiting: FilesSeen::default(),
             project: project.to_string_lossy().into_owned(),
-            ran_in: HashMap::new(),
-            last_ran_in: Vec::new(),
+            ran: HashMap::new(),
+            last_ran: Asked::default(),
             provider,
             done: Vec::new(),
             open: None,
@@ -108,9 +119,43 @@ impl TurnBuilder {
         self.open = Some(Numbered { number, turn: turn.of_another_app(), unsure: false, went_on: false });
         let before = std::mem::take(&mut self.waiting);
         self.saw(&before);
+        text.split('@').skip(1).for_each(|named| self.named_by_person(named));
         if let Some(command) = text.trim_start().strip_prefix('!') {
             self.shell_line(command);
         }
+    }
+
+    /// What follows an `@` in a message: a file whose text the app puts beside it.
+    fn named_by_person(&mut self, text: &str) {
+        let quoted = ['"', '\''].iter().find_map(|quote| text.strip_prefix(*quote)?.split(*quote).next());
+        let name = quoted.unwrap_or_else(|| text.split_whitespace().next().unwrap_or_default().trim_end_matches([',', '.', ';', ':', ')', '?', '!']));
+        if !name.is_empty() && !text.starts_with(char::is_whitespace) {
+            self.showed_file(name);
+        }
+    }
+
+    /// A command that ran inside a call, in `folder`, and what it printed.
+    pub(super) fn ran_inside(&mut self, input: &Value, folder: Option<&str>, printed: &str) {
+        let folders: Vec<String> = folder.filter(|folder| !self.is_the_project(folder)).map(String::from).into_iter().collect();
+        let mut files = FilesSeen::default();
+        let ran = calls::add(&mut files, &self.written_from_project(input), &folders);
+        let text = &*without_a_spaced_root(Path::new(&self.project), printed);
+        files.result(text, &printed::sources(text, ran.is_a_search()), &ran);
+        self.ran.values_mut().filter(|ran| !ran.has_a_result).for_each(|ran| ran.what.open.retain(|open| open.told != Told::Program));
+        self.saw(&files);
+    }
+
+    /// The app ran `command` and gave the model what it `said`.
+    pub(super) fn ran_beside(&mut self, command: &str, said: &[&str]) {
+        let mut files = FilesSeen::default();
+        let ran = files.command(command, &[]);
+        let text = said.join("\n");
+        let sources = printed::sources(&text, ran.is_a_search());
+        if said.is_empty() {
+            ran.open.iter().filter(|open| open.told != Told::Lines).for_each(|open| files.cannot_tell(&open.path, &open.by));
+        }
+        files.result(&text, &sources, &ran);
+        self.saw(&files);
     }
 
     /// The person ran `command` themselves.
@@ -137,7 +182,8 @@ impl TurnBuilder {
 
     /// One text of the answer; an answer has several when the model spoke between its steps.
     pub(super) fn answer(&mut self, text: &str, model: Option<&str>) {
-        self.last_ran_in.clear();
+        let last = std::mem::take(&mut self.last_ran);
+        self.never_answered(last);
         let Some(Numbered { turn, .. }) = self.open.as_mut() else { return };
         let text = plain(text);
         if !text.is_empty() {
@@ -174,7 +220,7 @@ impl TurnBuilder {
         let text = &*without_a_spaced_root(Path::new(&self.project), text);
         let mut files = FilesSeen::default();
         files.text(text);
-        files.result(text, &[]);
+        files.result(text, &printed::sources(text, false), &Ran::default());
         if let Some(command) = inside(text, "bash-input") {
             files.command(command, &[]);
         }
@@ -192,20 +238,53 @@ impl TurnBuilder {
     pub(super) fn got(&mut self, call: &Call) {
         let folders: Vec<String> = call.folder.filter(|folder| !self.is_the_project(folder)).map(String::from).into_iter().collect();
         let mut files = FilesSeen::default();
-        let ran_in = calls::add(&mut files, &self.written_from_project(call.input), &folders);
-        match call.id {
-            Some(id) => _ = self.ran_in.insert(id.to_string(), ran_in),
-            None => self.last_ran_in.extend(ran_in),
-        }
+        let ran = calls::add(&mut files, &self.written_from_project(call.input), &folders);
+        let known = match call.id {
+            Some(id) => self.ran.entry(id.to_string()).or_default(),
+            None => &mut self.last_ran,
+        };
+        known.what.folders.extend(ran.folders);
+        known.what.open.extend(ran.open);
         self.saw(&files);
     }
 
-    /// What the call `id` gave back, or one of the last where the app names none.
-    pub(super) fn result(&mut self, id: Option<&str>, text: &str) {
-        let text = &*without_a_spaced_root(Path::new(&self.project), text);
-        let folders = id.and_then(|id| self.ran_in.get(id)).unwrap_or(&self.last_ran_in);
+    /// What the call `id` gave back, in one text or more, or one of the last where the app names
+    /// none.
+    pub(super) fn result<T: AsRef<str>>(&mut self, id: Option<&str>, texts: &[T]) {
+        let all = texts.iter().map(|text| text.as_ref().trim_end()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
+        let text = &*without_a_spaced_root(Path::new(&self.project), &all);
+        let ran = match id.and_then(|id| self.ran.get_mut(id)) {
+            Some(ran) => ran,
+            None => &mut self.last_ran,
+        };
+        let sources: Vec<String> = texts.iter().flat_map(|one| printed::sources(&without_a_spaced_root(Path::new(&self.project), one.as_ref()), ran.what.is_a_search())).collect();
+        ran.has_a_result = true;
         let mut files = FilesSeen::default();
-        files.result(text, folders);
+        files.result(text, &sources, &ran.what);
+        self.saw(&files);
+    }
+
+    /// A tool looks for a text in `place` (the project where it is empty): its result says where it
+    /// found it, or nobody can tell.
+    pub(super) fn looks_in(&mut self, place: &str, by: &str) {
+        let any = |place: &str| format!("{}/{ANY_PATH}", place.trim_end_matches('/'));
+        let path = if matches!(place, "" | "." | "./") || self.is_the_project(place) { ANY_PATH.to_string() } else { any(place) };
+        self.last_ran.what.open.push(Unknown { path, by: by.to_string(), told: Told::Search });
+    }
+
+    /// Nobody can tell which files the model had by `by`.
+    pub(super) fn can_be_any(&mut self, by: &str) {
+        let mut any = FilesSeen::default();
+        any.cannot_tell(ANY_PATH, by);
+        self.saw(&any);
+    }
+
+    /// What `ran` left open can be any of its files when the chat has no result of it.
+    fn never_answered(&mut self, ran: Asked) {
+        let mut files = FilesSeen::default();
+        if !ran.has_a_result {
+            ran.what.open.iter().filter(|open| open.told != Told::Lines).for_each(|open| files.cannot_tell(&open.path, &open.by));
+        }
         self.saw(&files);
     }
 
@@ -283,12 +362,15 @@ impl TurnBuilder {
     }
 
     pub(super) fn finish(mut self) -> ChatNow {
+        let last = std::mem::take(&mut self.last_ran);
+        std::mem::take(&mut self.ran).into_values().chain([last]).for_each(|ran| self.never_answered(ran));
         self.close();
         self.files.write_from_project(&self.project);
         let mut turns: Vec<TurnRecord> = self.done.into_iter().map(|t| t.turn).collect();
         let mut before = FilesSeen::default();
         for files in turns.iter_mut().map(|turn| &mut turn.shown.files) {
             files.write_from_project(&self.project);
+            *files = std::mem::take(files).as_kept(Kept::Whole);
             files.without(&before);
             before.extend(files);
             files.keep_the_most();

@@ -1,6 +1,6 @@
 //! Asking routing for the one model of an attempt, or the tier's best model when routing is off.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use kael_catalog::domain::model_table::LADDER_TIERS;
 use kael_backend::{ProviderId};
@@ -276,14 +276,17 @@ impl Engine {
         };
         self.guards.set_fundings(self.runtime.fundings.clone());
         let restricted = self.guards.restrict(&usable, &turn).map_err(|why| NoRoute::Refused { why })?;
-        if let Some((p, why)) = asks_pin.as_ref().or(Some(&pin).filter(|_| pin_origin == PinOrigin::User)).filter(|_| !routes_itself).and_then(Pin::provider).and_then(|p| restricted.blocked.iter().find(|(b, _)| *b == p)) {
-            return Err(NoRoute::PinUnusable { what: format!("your privacy rules keep this turn from {p}: {why}") });
-        }
         if attempts == 0 {
             self.guards.audit_blocked(&restricted.blocked, now);
         }
+        if let Some((p, why)) = asks_pin.as_ref().or(Some(&pin).filter(|_| pin_origin == PinOrigin::User)).filter(|_| !routes_itself).and_then(Pin::provider).and_then(|p| restricted.blocked.iter().find(|(b, _)| *b == p)) {
+            return Err(NoRoute::PinUnusable { what: format!("your privacy rules keep this turn from {p}: {why}") });
+        }
         let kept_from_own = restricted.blocked.iter().find(|(p, _)| attempts == 0 && self.sessions.own_chat_of(*p).is_some());
         let kept_from_own = kept_from_own.map(|(p, why)| format!("your privacy rules keep this chat from {p}: {why}"));
+        if attempts == 0 {
+            self.kept_from_own.clone_from(&kept_from_own);
+        }
         let (usable, rule_notes) = (restricted.usable, restricted.notes);
         let context_tokens = (self.sessions.context_tokens_estimate() as u64).max(self.last_context_tokens);
         let reserves = self.outgoing_reserves(&usable, prompt, context_tokens);
@@ -465,15 +468,14 @@ impl Engine {
         for p in &providers {
             let copied = self.sessions.own_chat_of(*p).and_then(|chat| self.session_store.own_chat_now(chat, &self.dir));
             if let Some(chat) = copied {
-                let files = BTreeMap::from([(*p, chat.files)]);
-                refused.extend(self.guards.verdict_on_files(&self.dir, &files).denial(*p).map(|why| (*p, why)));
+                refused.extend(self.guards.verdict_on_files(&self.dir, [(*p, &chat.files)]).denial(*p).map(|why| (*p, why)));
             }
             texts.extend(self.sessions.own_chat_transcript(*p).map(|text| (*p, text)));
         }
-        let files = self.sessions.files();
-        if !files.is_empty() {
-            let verdict = self.guards.verdict_on_files(&self.dir, &files);
-            refused.extend(providers.iter().filter(|p| self.sessions.is_to_be_told(**p)).filter_map(|p| Some((*p, verdict.denial(*p)?))));
+        let told: Vec<ProviderId> = providers.iter().copied().filter(|p| self.sessions.is_to_be_told(*p)).collect();
+        if !told.is_empty() && self.sessions.files_of_turns().next().is_some() {
+            let verdict = self.guards.verdict_on_files(&self.dir, self.sessions.files_of_turns());
+            refused.extend(told.into_iter().filter_map(|p| Some((p, verdict.denial(p)?))));
         }
         let behind: Vec<ProviderId> = providers.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0).collect();
         if !behind.is_empty() {

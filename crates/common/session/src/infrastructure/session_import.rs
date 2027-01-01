@@ -14,6 +14,7 @@ mod claude;
 mod codex;
 mod grok;
 mod lines;
+mod printed;
 #[cfg(test)]
 mod tests;
 mod turns;

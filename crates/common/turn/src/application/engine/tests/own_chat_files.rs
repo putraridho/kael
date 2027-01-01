@@ -196,7 +196,69 @@ async fn the_person_hears_which_rule_keeps_the_chat_from_its_own_provider() {
     rule(&mut r, "block secrets/** from claude");
     r.turn("go on", want(TaskType::Feature)).await;
     assert_eq!((told(&r, Claude), told(&r, Codex)), (0, 1));
-    let said = r.ui.notes.iter().any(|note| note.contains("keep this chat from claude") && note.contains("block secrets/** from claude"));
-    let routed = r.engine.sessions.log().last().unwrap().shown.route.contains("keep this chat from claude");
-    assert!(said || routed, "{:?} {}", r.ui.notes, r.engine.sessions.log().last().unwrap().shown.route);
+    assert!(r.ui.notes.iter().any(|note| note.contains("keep this chat from claude") && note.contains("block secrets/** from claude") && note.contains("codex gets the chat as text")), "{:?}", r.ui.notes);
+    assert!(r.engine.sessions.log().last().unwrap().shown.route.contains("keep this chat from claude"));
+}
+
+#[tokio::test]
+async fn the_judge_hears_nothing_of_a_chat_that_every_other_provider_is_refused() {
+    for (command, rules, may) in [("cat $FILE", "block secrets/** from all", false), (READS_IT, "block secrets/** from all", false), ("cat $FILE", "block secrets/** from codex", true), ("cat a.rs", "block secrets/** from all", true)] {
+        let repo = Repo::new("files-judge", false);
+        let mut r = rig_in(repo.0.clone(), &states_for(&[Claude]), OK);
+        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": command })], ""));
+        rule(&mut r, rules);
+        assert_eq!(r.engine.guards.may_leave_with(&repo.0, r.engine.sessions.files_of_turns()), may, "{command} {rules}");
+        r.engine.judge("go on", &mut r.ui).await;
+        assert_eq!(r.ui.notes.iter().any(|note| note.contains("[jev] not asked: the privacy policy")), !may, "{command} {rules}: {:?}", r.ui.notes);
+    }
+}
+
+#[tokio::test]
+async fn the_audit_log_has_a_refusal_of_a_pinned_provider() {
+    use crate::application::privacy_audit::AuditLog;
+    let repo = Repo::new("files-audit", false);
+    let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
+    let log = repo.0.join("audit.jsonl");
+    r.engine.guards.audit = Some(AuditLog::new(log.clone(), Arc::new(crate::infrastructure::privacy_audit::FilePrivacyAudit)));
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+    rule(&mut r, "block secrets/** from codex");
+    r.engine.set_pin(Pin::Provider(Codex));
+    r.turn("go on", want(TaskType::Feature)).await;
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(logged.lines().any(|line| line.contains("blocked") && line.contains("codex")), "{logged}");
+}
+
+#[tokio::test]
+async fn a_fork_of_a_chat_that_was_summed_up_keeps_its_files() {
+    let repo = Repo::new("files-fork", false);
+    let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+    let known = r.engine.sessions.files();
+    r.engine.continue_session();
+    r.engine.set_pin(Pin::Provider(Claude));
+    r.turn("a summary, then: go on", want(TaskType::Feature)).await;
+    let fork = r.engine.sessions.forked(1);
+    assert_eq!((fork.turns(), fork.files()), (1, known));
+}
+
+#[tokio::test]
+async fn a_lost_thread_goes_on_as_text_only_where_the_rules_let_it() {
+    let repo = Repo::new("files-lost", false);
+    let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+    rule(&mut r, "block secrets/** from codex");
+    assert!(!r.engine.may_have_the_chat(Codex));
+    rule(&mut r, "block keys/** from codex");
+    assert!(r.engine.may_have_the_chat(Codex));
+}
+
+#[tokio::test]
+async fn what_the_chats_own_provider_copies_is_checked_as_it_is_now() {
+    let repo = Repo::new("files-now", false);
+    let mut r = rig_in(repo.0.clone(), &states_for(&[Claude]), OK);
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": "cat a.rs" })], ""));
+    rule(&mut r, "block secrets/** from claude");
+    assert!(r.engine.may_have_the_chat(Claude));
+    std::fs::write(repo.0.join("theirs.jsonl"), claude_chat(&[json!({ "command": READS_IT })], "")).unwrap();
+    assert!(!r.engine.may_have_the_chat(Claude), "it read the file since it was opened");
 }

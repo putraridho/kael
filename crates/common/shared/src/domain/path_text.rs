@@ -3,8 +3,6 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-use super::glob_meet::can_be_covered;
-
 /// The raw and unwrapped words of a prompt, relative to `root`.
 pub fn mentioned_paths(root: &Path, prompt: &str, home: Option<&str>) -> Vec<String> {
     let prompt = without_a_spaced_root(root, prompt);
@@ -92,6 +90,13 @@ pub fn relative(root: &Path, path: &str, home: Option<&str>) -> String {
         }
     }
     let normal = parts.join("/");
+    if !absolute && parts.first() == Some(&"..") && root.is_absolute() {
+        let whole = format!("{}/{normal}", root.to_string_lossy());
+        let from_root = relative(root, &whole, None);
+        if from_root != relative(Path::new(""), &whole, None) {
+            return from_root;
+        }
+    }
     let root = root.to_string_lossy();
     let root = root.trim_end_matches('/');
     if absolute && !root.is_empty() {
@@ -113,12 +118,8 @@ pub fn relative(root: &Path, path: &str, home: Option<&str>) -> String {
 /// `*` and `?` inside a path segment, `**` as a whole segment for any number of segments.
 /// A trailing `/` means everything below. A pattern with no `/` is tried on every segment
 /// of the path, so `.env` and `*.pem` match at any depth. ASCII case is ignored. An accent that is
-/// written as a sign of its own (as macOS names files) makes one letter with the one before it,
-/// which then matches any.
+/// written as a sign of its own (as macOS names files) makes one letter with the one before it.
 pub fn glob_matches(pattern: &str, path: &str) -> bool {
-    if [pattern, path].iter().any(|text| text.contains(is_an_accent)) {
-        return can_be_covered(&with_whole_letters(pattern), &with_whole_letters(path));
-    }
     let pattern = if pattern.ends_with('/') { format!("{pattern}**") } else { pattern.to_string() };
     let path_segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     if pattern.contains('/') {
@@ -128,22 +129,47 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
     path_segments.iter().any(|s| segment_matches(&pattern, s))
 }
 
-fn is_an_accent(c: char) -> bool {
-    matches!(c, '\u{300}'..='\u{36f}')
+/// A rule's glob as [`relative`] writes the paths that it is matched with, where it begins with
+/// `~`, `/`, `./` or `..`.
+pub fn relative_glob<'a>(root: &Path, glob: &'a str, home: Option<&str>) -> Cow<'a, str> {
+    if !["~/", "/", "./", "../"].iter().any(|start| glob.starts_with(start)) {
+        return Cow::Borrowed(glob);
+    }
+    let whole = relative(root, glob, home);
+    Cow::Owned(if glob.ends_with('/') || !whole.contains('/') { format!("{whole}/") } else { whole })
 }
 
-fn with_whole_letters(text: &str) -> String {
-    let mut whole = String::with_capacity(text.len());
-    for c in text.chars() {
-        if is_an_accent(c) {
-            if whole.pop().is_some() {
-                whole.push('?');
+/// A letter, and whether an accent follows it as a sign of its own.
+#[derive(Clone, Copy)]
+struct Letter {
+    c: char,
+    has_an_accent: bool,
+}
+
+impl Letter {
+    fn all(text: &str) -> Vec<Self> {
+        let mut all: Vec<Self> = Vec::with_capacity(text.len());
+        for c in text.chars() {
+            match all.last_mut().filter(|_| matches!(c, '\u{300}'..='\u{36f}')) {
+                Some(last) => last.has_an_accent = true,
+                None => all.push(Self { c, has_an_accent: false }),
             }
-        } else {
-            whole.push(c);
+        }
+        all
+    }
+
+    fn is(self, sign: char) -> bool {
+        self.c == sign && !self.has_an_accent
+    }
+
+    /// `e\u{301}` is the same as `\u{e9}`, and as every other letter that is no plain one.
+    fn is_same(self, other: Self) -> bool {
+        match (self.has_an_accent, other.has_an_accent) {
+            (false, true) => !self.c.is_ascii() && self.c.is_alphabetic(),
+            (true, false) => !other.c.is_ascii() && other.c.is_alphabetic(),
+            _ => self.c.eq_ignore_ascii_case(&other.c),
         }
     }
-    whole
 }
 
 fn segments_match(pattern: &[&str], path: &[&str]) -> bool {
@@ -155,17 +181,27 @@ fn segments_match(pattern: &[&str], path: &[&str]) -> bool {
 }
 
 fn segment_matches(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    fn go(p: &[char], t: &[char]) -> bool {
-        match p.split_first() {
-            None => t.is_empty(),
-            Some(('*', rest)) => (0..=t.len()).any(|n| go(rest, &t[n..])),
-            Some(('?', rest)) => t.split_first().is_some_and(|(_, tail)| go(rest, tail)),
-            Some((c, rest)) => t.split_first().is_some_and(|(x, tail)| x.eq_ignore_ascii_case(c) && go(rest, tail)),
+    let (pattern, text) = (Letter::all(pattern), Letter::all(text));
+    let (mut at, mut next, mut star) = (0, 0, None);
+    while next < text.len() {
+        match pattern.get(at) {
+            Some(letter) if letter.is('*') => {
+                star = Some((at, next));
+                at += 1;
+            }
+            Some(letter) if letter.is('?') || letter.is_same(text[next]) => {
+                at += 1;
+                next += 1;
+            }
+            _ => {
+                let Some((star_at, from)) = star else { return false };
+                star = Some((star_at, from + 1));
+                at = star_at + 1;
+                next = from + 1;
+            }
         }
     }
-    go(&p, &t)
+    pattern[at..].iter().all(|letter| letter.is('*'))
 }
 
 #[cfg(test)]
@@ -191,7 +227,28 @@ mod tests {
         for (glob, path) in [("caf\u{e9}/**", "cafe\u{301}/k.txt"), ("cafe\u{301}/**", "caf\u{e9}/k.txt"), ("cafe\u{301}.md", "a/cafe\u{301}.md")] {
             assert!(glob_matches(glob, path), "{glob} {path}");
         }
+        assert!(!glob_matches("secrets/**", "**U\u{308}berblick**") && !glob_matches("*.pem", "**U\u{308}berblick**"), "a star in a text is no pattern");
         assert!(!glob_matches("caf\u{e9}/**", "cafe\u{301}s/k.txt") && !glob_matches("secrets/**", "cafe\u{301}/k.txt"));
+    }
+
+    #[test]
+    fn a_path_that_leaves_the_project_and_comes_back_is_one_of_it() {
+        assert_eq!(relative(Path::new(ROOT), "../app/secrets/a", None), "secrets/a");
+        assert_eq!(relative(Path::new(ROOT), "../../work/app/secrets/a", None), "secrets/a");
+        assert_eq!(relative(Path::new(ROOT), "../other/secrets/a", None), "../other/secrets/a");
+    }
+
+    #[test]
+    fn a_glob_can_say_where_it_begins() {
+        let matches = |glob: &str, path: &str| glob_matches(&relative_glob(Path::new(ROOT), glob, Some("/home/u")), &relative(Path::new(ROOT), path, Some("/home/u")));
+        assert!(matches("~/private/**", "~/private/k") && matches("~/private/", "/home/u/private/a/k"));
+        assert!(matches("/work/app/secrets/**", "secrets/k") && matches("./secrets/", "secrets/k"));
+        assert!(matches("~/key", "/home/u/key") && !matches("~/private/**", "private/k"));
+    }
+
+    #[test]
+    fn many_stars_take_no_time() {
+        assert!(!glob_matches(&format!("{}b", "*a".repeat(40)), &"a".repeat(4000)));
     }
 
     #[test]

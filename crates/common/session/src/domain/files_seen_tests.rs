@@ -8,10 +8,10 @@ fn seen(add: impl FnOnce(&mut FilesSeen)) -> FilesSeen {
 
 #[test]
 fn a_written_text_names_only_what_looks_like_a_path() {
-    let files = seen(|files| files.content(".env\ntarget/\nimport secrets\nopen(\"ops/key.yml\") load('.env.local')"));
+    let files = seen(|files| files.content(".env\ntarget/\nsecrets/\nimport secrets\nopen(\"ops/key.yml\") load('.env')\ncat ops/live/x"));
     let named: Vec<&str> = files.named().collect();
-    assert!(named.contains(&"target/") && named.contains(&"ops/key.yml") && named.contains(&".env.local"), "{named:?}");
-    assert!(!named.contains(&".env") && !named.contains(&"secrets"), "{named:?}");
+    assert!(named.contains(&"ops/live/x") && named.contains(&"ops/key.yml"), "{named:?}");
+    assert!([".env", "secrets", "secrets/", "target/"].iter().all(|name| !named.contains(name)), "{named:?}");
 }
 
 #[test]
@@ -35,4 +35,53 @@ fn a_link_is_named_by_what_it_leads_to_too() {
     let mut files = seen(|files| files.path("notes.yml", &[]));
     files.follow_links(|path| (path == "notes.yml").then(|| "secrets/prod.yml".into()));
     assert_eq!(files.named().collect::<Vec<_>>(), ["notes.yml", "secrets/prod.yml"]);
+}
+
+/// Every text that is kept of `files`.
+fn kept(files: &FilesSeen) -> String {
+    files.named().chain(files.untold().flat_map(|(path, by)| [path, by])).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_secret_in_a_command_is_kept_nowhere() {
+    let bearer = concat!("made", "UpTokenValue12345");
+    let password = concat!("hunter2", "hunter2");
+    for command in [
+        format!("curl -H \"Authorization: Bearer {bearer}\" https://example.com/x/y"),
+        format!("ls\ncurl -H 'Authorization: Bearer {bearer}' https://example.com"),
+        format!("DB_PASSWORD={password} cat $FILE"),
+        format!("ls\nexport DB_PASSWORD='{password}'\ncat $FILE"),
+        format!("mysql --password {password} -e 'select 1'"),
+        format!("ls\ncurl -u me:{password} https://example.com"),
+        format!("python3 - <<'E'\nrun(\"cat x\", password=\"{password}\")\nE"),
+    ] {
+        let mut files = seen(|files| _ = files.command(&command, &["ops".into()]));
+        files.text(&command);
+        files.content(&command);
+        files.path(&command, &[]);
+        assert!(!kept(&files).contains(bearer) && !kept(&files).contains(password), "{command}: {}", kept(&files));
+    }
+    let key = ["-----BEGIN ", "PRIVATE KEY-----\nMIIEvQIBADANBgkq/hkiG9w0B\nAQEFAASCBKcwggSj\n-----END ", "PRIVATE KEY-----"].concat();
+    assert!(!kept(&seen(|files| files.text(&key))).contains("AQEFAASC"));
+    let named = seen(|files| files.value("api_key", password));
+    assert!(!kept(&named).contains(password), "{}", kept(&named));
+}
+
+#[test]
+fn a_path_under_a_secret_name_is_still_a_path() {
+    let files = seen(|files| _ = files.command("export TOKEN_FILE=secrets/prod.yml PASSWORD=$(cat secrets/db.txt)", &[]));
+    assert!(files.named().any(|path| path == "secrets/prod.yml") && files.named().any(|path| path == "secrets/db.txt"), "{files:?}");
+}
+
+#[test]
+fn a_list_from_before_secrets_were_blanked_is_exported_without_what_may_be_one() {
+    let old = || seen(|files| ["secrets/prod.yml", "a.rs", "madeUpTokenValue12345", "swordfish", "x=ab/c1"].iter().for_each(|name| files.name(name)));
+    let mut files = old().as_kept(Kept::WithSecrets);
+    files.cannot_tell("ops/*", "curl --password swordfish");
+    files.leave_out_what_may_be_secret();
+    assert_eq!(files.named().collect::<Vec<_>>(), ["a.rs", "secrets/prod.yml"]);
+    assert!(files.untold().any(|(path, _)| path == ANY_PATH) && !kept(&files).contains("swordfish"));
+    let mut files = old().as_kept(Kept::Whole);
+    files.leave_out_what_may_be_secret();
+    assert_eq!(files, old().as_kept(Kept::Whole));
 }

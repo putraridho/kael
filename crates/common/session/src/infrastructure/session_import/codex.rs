@@ -10,10 +10,11 @@ use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
 use super::calls::{starts_an_agent, SCRIPT};
-use super::turns::{inside, is_injected, is_of_person, tool_summary, Call, TurnBuilder, PICTURE};
+use super::turns::{UNREADABLE, inside, is_injected, is_of_person, tool_summary, Call, TurnBuilder, PICTURE};
 use super::About;
 use kael_backend::ProviderId;
 use crate::domain::files_seen::{FilesSeen, ANY_PATH};
+use crate::domain::shell_words::percent_decoded;
 use crate::domain::own_chat::ChatNow;
 
 /// `sessions/YYYY/MM/DD/rollout-*.jsonl`, found without knowing the date folders.
@@ -188,6 +189,11 @@ struct Item {
     #[serde(rename = "type")]
     kind: Option<String>,
     user_facing_hint: Option<String>,
+    /// What a command that ran was, where, and what it printed: a script of the model's can put a
+    /// command together, and give back what it printed in a form of its own.
+    command: Option<Value>,
+    cwd: Option<String>,
+    aggregated_output: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -375,8 +381,10 @@ fn turns_of(path: &Path, project: &Path, part: Part, rollouts: &OnceCell<Rollout
     let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Codex, project), folder: None, model: String::new(), works: false, asked: false };
     for (file, part) in files.into_iter().rev() {
         each_line(&file, part, |line| {
-            if let Some(payload) = CodexPayload::read(line) {
-                chat.add(&payload);
+            match CodexPayload::read(line) {
+                Some(payload) => chat.add(&payload),
+                None if line.contains("_call") => chat.turns.can_be_any(UNREADABLE),
+                None => {}
             }
             ControlFlow::Continue(())
         })?;
@@ -419,6 +427,11 @@ impl Chat {
         if let Some(what) = payload.reviews() {
             return turns.command(&format!("/review {what}"));
         }
+        if let Some(Item { command: Some(command), cwd, aggregated_output, .. }) = payload.item.as_ref().filter(|item| item.kind.as_deref() == Some("CommandExecution")) {
+            let cwd = cwd.as_deref().map(|cwd| cwd.strip_prefix("file://").and_then(percent_decoded).unwrap_or_else(|| cwd.to_string()));
+            turns.ran_inside(&serde_json::json!({ "command": command }), cwd.as_deref(), aggregated_output.as_deref().unwrap_or_default());
+            return;
+        }
         match (payload.kind.as_deref(), payload.role.as_deref()) {
             (Some("message"), Some("assistant")) => turns.answer(&payload.text(), Some(&self.model)),
             (Some("function_call" | "custom_tool_call" | "local_shell_call"), _) => {
@@ -436,7 +449,7 @@ impl Chat {
             (Some("function_call_output" | "custom_tool_call_output" | "local_shell_call_output"), _) => {
                 let mut texts = Vec::new();
                 payload.output.iter().for_each(|output| texts_of(output, &mut texts));
-                texts.into_iter().for_each(|text| turns.result(payload.call_id.as_deref(), text));
+                turns.result(payload.call_id.as_deref(), &texts);
             }
             (Some("thread_rolled_back"), _) => turns.take_back(payload.num_turns.unwrap_or(0)),
             (Some("task_started"), _) => (self.works, self.asked) = (true, false),

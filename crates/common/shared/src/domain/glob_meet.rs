@@ -38,11 +38,11 @@ fn tokens(text: &str) -> Vec<Token> {
 }
 
 /// The ways to read a glob in which `**` is always at least one name. A name alone covers all that
-/// is in a folder of that name, and one with a dot in it is taken for a file's.
+/// is in a folder of that name, unless it looks like the name of a file.
 fn readings(glob: &str) -> Vec<String> {
     let glob = if glob.ends_with('/') { format!("{glob}**") } else { glob.to_string() };
     if !glob.contains('/') {
-        let is_a_file = glob.contains('.');
+        let is_a_file = looks_like_a_file(&glob);
         return ["", "**/"].iter().flat_map(|before| ["", "/**"].iter().take(if is_a_file { 1 } else { 2 }).map(|after| format!("{before}{glob}{after}")).collect::<Vec<_>>()).collect();
     }
     let names: Vec<&str> = glob.split('/').filter(|name| !name.is_empty()).collect();
@@ -53,6 +53,12 @@ fn readings(glob: &str) -> Vec<String> {
         all.extend(without);
     }
     all.into_iter().map(|names| names.join("/")).collect()
+}
+
+/// `a.pem`, `.env.local` and `.npmrc`, and not `.aws` or `conf.d`.
+fn looks_like_a_file(name: &str) -> bool {
+    let has_an_ending = name.trim_start_matches('.').contains('.') && !name.ends_with(".d");
+    has_an_ending || name.starts_with(".env") || (name.starts_with('.') && ["rc", "pass", "passwd", "credentials", "_history"].iter().any(|end| name.ends_with(end)))
 }
 
 /// Walks both at once: `(at in a, at in b, a name begins here)`.
@@ -116,6 +122,8 @@ mod tests {
             ("**/prod/**", "prod/*"),
             ("ops/**/key", "ops/k*"),
             ("src/*.rs", "src/m**"),
+            (".secrets", "**/a.yml"),
+            ("conf.d", "etc/*/a"),
         ] {
             assert!(can_be_covered(glob, path), "{glob} {path}");
         }

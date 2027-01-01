@@ -4,7 +4,6 @@
 //! which of the usable models may take this turn ([`Guards::restrict`]) and what may leave
 //! with the prompt ([`Guards::outgoing`]).
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kael_backend::ProviderId;
@@ -170,9 +169,10 @@ impl Guards {
         verdict
     }
 
-    /// The privacy policy's verdict on a conversation whose turns had to do with `files`.
-    pub fn verdict_on_files(&self, root: &Path, files: &BTreeMap<ProviderId, FilesSeen>) -> Verdict {
-        self.privacy.check_files(root, files, self.home.as_deref())
+    /// The privacy policy's verdict on a conversation whose turns had to do with `files`, each with
+    /// the provider that ran it.
+    pub fn verdict_on_files<'a>(&self, root: &Path, files: impl IntoIterator<Item = (ProviderId, &'a FilesSeen)>) -> Verdict {
+        self.privacy.check_files(root, files.into_iter().map(|(ran, files)| (Some(ran), files)), self.home.as_deref())
     }
 
     /// The privacy policy alone, for a turn that goes to `provider` whatever routing says
@@ -197,8 +197,9 @@ impl Guards {
     }
 
     /// [`Guards::may_leave`] for what was said in a conversation whose turns had to do with `files`.
-    pub fn may_leave_with(&self, root: &Path, files: &BTreeMap<ProviderId, FilesSeen>) -> bool {
-        self.privacy.rule_count() == 0 || may_leave_for_some(&self.verdict_on_files(root, files))
+    /// Who gets it ran none of them.
+    pub fn may_leave_with<'a>(&self, root: &Path, files: impl IntoIterator<Item = (ProviderId, &'a FilesSeen)>) -> bool {
+        self.privacy.rule_count() == 0 || may_leave_for_some(&self.privacy.check_files(root, files.into_iter().map(|(_, files)| (None, files)), self.home.as_deref()))
     }
 
     /// The prompt as it may leave for `provider`, after the secret scan; the audit log
