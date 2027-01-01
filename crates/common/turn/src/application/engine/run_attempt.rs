@@ -188,10 +188,12 @@ impl Engine {
         if party_tools_attached {
             let note = if self.mode == Mode::Plan {
                 orchestrate::PARTY_PLAN_NOTE
-            } else if self.is_everything_coordinator() {
-                orchestrate::PARTY_EVERYTHING_NOTE
             } else {
-                orchestrate::PARTY_ORCHESTRATE_NOTE
+                match self.coordinator() {
+                    Some(key) if crate::domain::party_event::is_channel(&key) => orchestrate::PARTY_CHANNEL_NOTE,
+                    Some(_) => orchestrate::PARTY_EVERYTHING_NOTE,
+                    None => orchestrate::PARTY_ORCHESTRATE_NOTE,
+                }
             };
             sent = format!("{note}\n\n{sent}");
         }

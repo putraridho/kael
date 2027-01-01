@@ -4,7 +4,7 @@ use kael_shared::domain::kbd::{cap, text, word};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use kael_turn::domain::party_event::{PartyEvent, EVERYTHING_KEY};
+use kael_turn::domain::party_event::{is_channel, PartyEvent, EVERYTHING_KEY};
 
 use super::party::{Drawer, SubAgentEntry};
 use super::party_board::{self, mode_words, status_label, status_role};
@@ -375,12 +375,8 @@ fn task_title(drawer: &Drawer) -> String {
     let Some(key) = drawer.current_task.as_deref() else {
         return if drawer.opening { "Opening…" } else { "New task" }.into();
     };
-    let name = drawer
-        .board
-        .iter()
-        .find(|t| t.task == key)
-        .map_or_else(|| if key == EVERYTHING_KEY { "Everything".into() } else { "Task".into() }, party_board::title_of);
-    if key == EVERYTHING_KEY { format!("★ {name}") } else { name }
+    let unnamed = if key == EVERYTHING_KEY { "★ Everything" } else { "Task" };
+    drawer.board.iter().find(|t| t.task == key).map_or_else(|| unnamed.into(), party_board::display_title)
 }
 
 pub(super) fn status_now(drawer: &Drawer) -> &str {
@@ -691,6 +687,8 @@ fn nothing_yet(drawer: &Drawer, width: usize, lk: &Look) -> Vec<String> {
             "★ Everything coordinator — ask it to check, start, steer, wait on, or resolve your other chats. It runs in {}.",
             mode_words(mode_here(drawer))
         )
+    } else if drawer.current_task.as_deref().is_some_and(is_channel) {
+        format!("{}: say what this repo needs. Its tasks do the work, and you hear here how they went. It runs in {}.", task_title(drawer), mode_words(mode_here(drawer)))
     } else {
         format!("Write what the task should do. It runs in {}.", mode_words(mode_here(drawer)))
     };
@@ -983,14 +981,10 @@ fn panel_rows(drawer: &Drawer, width: usize, height: usize, now: Instant, lk: &L
             let when = party_board::age(task.updated_ms, now_ms);
             let right = if when.is_empty() { String::new() } else { lk.faint(&when) };
             let right_w = if right.is_empty() { 0 } else { display_width(&right) + 1 };
-            let raw_title = if task.task == EVERYTHING_KEY {
-                format!("★ {}", party_board::title_of(task))
-            } else {
-                party_board::title_of(task)
-            };
-            let title = truncate_to_width(&raw_title, width.saturating_sub(5 + right_w));
+            let indent = if party_board::is_nested(task, &tasks) { "  " } else { "" };
+            let title = truncate_to_width(&party_board::display_title(task), width.saturating_sub(5 + indent.len() + right_w));
             let title = if active { lk.strong(&title) } else { lk.secondary(&title) };
-            let left = format!("{}{} {title}", look::marker(active), lk.paint(status_role(&task.status), mark));
+            let left = format!("{}{indent}{} {title}", look::marker(active), lk.paint(status_role(&task.status), mark));
             let row = crate::render::width::spread(&left, &right, width);
             let row = if active { lk.band(&row, width, lk.palette.raised) } else { row };
             list.push((row, Some(SidebarHit::Task { key: task.task.clone(), suggested: task.group == "suggested" })));
@@ -1336,6 +1330,7 @@ mod tests {
                 todos: Vec::new(),
                 workers: Vec::new(),
                 grill: None,
+                channel: None,
             }],
         });
         record_event(
@@ -1401,6 +1396,7 @@ mod tests {
                 status: "working".into(),
                 group: "important".into(),
                 updated_ms: 0,
+                channel: None,
                 prompt: None,
                 summary: None,
                 question: None,
@@ -1481,6 +1477,7 @@ mod tests {
                 todos: Vec::new(),
                 workers: Vec::new(),
                 grill: None,
+                channel: None,
             }],
         });
 
@@ -1544,6 +1541,7 @@ mod tests {
             status: "working".into(),
             group: "important".into(),
             updated_ms: 1_000,
+            channel: None,
             prompt: None,
             summary: None,
             question: None,
@@ -1643,6 +1641,7 @@ mod tests {
                     todos: Vec::new(),
                     workers: Vec::new(),
                     grill: None,
+                    channel: None,
                 },
                 BoardTask {
                     task: EVERYTHING_KEY.into(),
@@ -1657,6 +1656,7 @@ mod tests {
                     todos: Vec::new(),
                     workers: Vec::new(),
                     grill: None,
+                    channel: None,
                 },
             ],
         });
@@ -1723,6 +1723,7 @@ mod tests {
             todos: Vec::new(),
             workers: Vec::new(),
             grill: None,
+            channel: None,
         };
         drawer.draw(&PartyLine::Joined {
             task: "a1".into(),

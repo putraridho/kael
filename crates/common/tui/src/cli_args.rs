@@ -40,7 +40,7 @@ pub enum Action {
     Uninstall { yes: bool },
     /// `agents`: list every worker still open on this machine, of any project.
     Agents,
-    /// `party [--mode <mode>] [--web] [dir]`: a terminal onto the daemon's party task of the project.
+    /// `party [--mode <mode>] [--web] [dir]`: a terminal onto the daemon's chats, in the repo's channel first.
     Party { mode: Option<Mode>, web: bool },
     /// `key [status | remove [--yes]]`: add, show or remove the Jev key.
     Key(crate::app::key_setup::KeyAction),
@@ -375,8 +375,9 @@ USAGE:
   kael key status | remove       show whether a key is set, or remove it
   kael agents [--no-color]       list the workers still open on this machine, in any project:
                                      they keep running after their terminal closes
-  kael party [--mode <mode>] [--web] [--no-color] [dir]  join the project's party task: the background daemon runs
-                                     its turns, and every terminal that joins sees them live;
+  kael party [--mode <mode>] [--web] [--no-color] [dir]  open the repo's channel, or Everything outside a repo: a chat
+                                     that hands work out to tasks, which the background daemon
+                                     runs; every terminal that joins sees them live;
                                      closing a terminal stops nothing; --web prints a link and
                                      one-time code for the browser page (experimental)
 
