@@ -214,6 +214,7 @@ pub(super) fn command_from_typed(action: Typed, drawer: &mut Drawer, next_id: &m
     let start = |text: String, next_id: &mut u64, dir: String| CommandAction::Send(PartyCommand::NewTask { id: next_cmd_id(next_id), dir, text });
     let no_task = || CommandAction::LocalNote("no task open: name one by its number on the board".into());
     match action {
+        Typed::Mode(_) | Typed::Rename(_) if drawer.opening => CommandAction::LocalNote(OPENING.into()),
         Typed::Quit => CommandAction::Quit,
         Typed::Nothing => CommandAction::Nothing,
         Typed::Board => CommandAction::ShowBoard,
@@ -238,8 +239,8 @@ pub(super) fn command_from_typed(action: Typed, drawer: &mut Drawer, next_id: &m
         },
         Typed::Skipped(text) if drawer.current_task.is_some() => CommandAction::Send(PartyCommand::Send { id: next_cmd_id(next_id), text }),
         Typed::Skipped(_) => CommandAction::LocalNote("no task open".into()),
-        Typed::Send(text) if drawer.current_task.is_some() => CommandAction::Send(PartyCommand::Send { id: next_cmd_id(next_id), text }),
-        Typed::Send(text) | Typed::New(text) => start(text, next_id, drawer.home_dir.clone()),
+        Typed::Send(text) if drawer.current_task.is_some() || drawer.opening => CommandAction::Send(PartyCommand::Send { id: next_cmd_id(next_id), text }),
+        Typed::Send(text) | Typed::New(text) => start(text, next_id, drawer.new_task_dir().to_string()),
         Typed::Open(target) => {
             let task = drawer.find_task(&target).map(|t| t.task.clone()).unwrap_or(target);
             CommandAction::Send(PartyCommand::Open { id: next_cmd_id(next_id), task })
@@ -357,6 +358,22 @@ pub(super) fn handle_paste(text: &str, drawer: &mut Drawer) {
     }
 }
 
+const OPENING: &str = "Not yet: the chat is still opening.";
+
+/// A key while there is no daemon to talk to: what is written stays, to be sent later. `true` leaves.
+pub(super) fn key_while_away(key: &KeyEvent, drawer: &mut Drawer) -> bool {
+    if ctrl(key) && matches!(key.code, KeyCode::Char('c' | 'd')) {
+        return true;
+    }
+    match drawer.screen {
+        _ if drawer.writing_new => drop(edit(&mut drawer.new_task, key)),
+        Screen::Board if drawer.replying => drop(edit(&mut drawer.reply_input, key)),
+        Screen::Chat => drop(edit(&mut drawer.input, key)),
+        Screen::Board => return !drawer.filtering && key.code == KeyCode::Char('q'),
+    }
+    false
+}
+
 pub(super) fn handle_key(key: KeyEvent, drawer: &mut Drawer, next_id: &mut u64) -> KeyOutcome {
     drawer.notice = None;
     let confirming = drawer.confirming.take();
@@ -385,6 +402,10 @@ pub(super) fn handle_key(key: KeyEvent, drawer: &mut Drawer, next_id: &mut u64) 
     }
     if key.code == KeyCode::BackTab || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT)) {
         let here = drawer.screen == Screen::Chat && !drawer.writing_new;
+        if here && drawer.opening {
+            drawer.tell(Role::Secondary, OPENING);
+            return KeyOutcome::Continue;
+        }
         return KeyOutcome::Send(cycle_mode(drawer, here, next_id));
     }
     if drawer.writing_new {
@@ -431,11 +452,12 @@ fn new_task_key(key: KeyEvent, drawer: &mut Drawer, next_id: &mut u64) -> KeyOut
         KeyCode::Enter if !breaks_line(&key, &drawer.new_task) => {
             let text = drawer.new_task.text().trim().to_string();
             if !text.is_empty() {
+                let dir = drawer.new_task_dir().to_string();
                 drawer.new_task.take();
                 drawer.writing_new = false;
                 drawer.leave_for_chat();
                 drawer.sending.push(text.clone());
-                return KeyOutcome::Send(PartyCommand::NewTask { id: next_cmd_id(next_id), dir: drawer.home_dir.clone(), text });
+                return KeyOutcome::Send(PartyCommand::NewTask { id: next_cmd_id(next_id), dir, text });
             }
         }
         KeyCode::Up => {

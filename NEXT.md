@@ -35,6 +35,8 @@ pushes each piece. A terminal never asks "anything new?".
 | Task | What the person asked for. One card on the board. One chat. One saved conversation. |
 | Plan | How a task will be done. The planner writes it. A small task has none. |
 | Step | One piece of a plan, given to one worker. |
+| Channel | The lasting chat of one repo. It hands work out to tasks. Its tasks are those in its folder. |
+| Everything | The one chat above all channels and tasks. It hands work out too. |
 | Board | The list of tasks, in groups: Important, Suggested, Resolved. |
 | Question | Something only the person can decide. The task waits for the answer. |
 | Party | The agents working on one task: a planner, its workers, a reviewer. |
@@ -187,7 +189,8 @@ pub struct PartyHello {
 A browser sends no hello. It watches over WebSocket `/ws?task=<key>&after=<u64>&epoch=<epoch>` (watch mode, read-only) and gets the same lines as 6.2.
 
 `Hello::dir` is the project. `Hello::conversation` is the task's key. `None` means
-the open task of that folder (slice 1), or the board (slice 2 on).
+the open task of that folder (slice 1), or the board (slice 2 on). `here` means the channel of the repo that
+`Hello::dir` is in, or Everything outside a repo (slice 7).
 
 ### 6.2 Daemon to terminal
 
@@ -565,6 +568,20 @@ section 6 unchanged and shows the same events as a terminal on the same task (R8
 - A tab never keeps the daemon alive; the idle exit sends `bye` to open tabs.
 - Threat model: local programs of the same user are trusted; the browser and pages are not.
   Extensions with access to `127.0.0.1` can still read the page or token.
+
+### Slice 7: channels
+
+**Goal.** `kael party` has the shape of Claude Duet: Everything, a channel for each repo, tasks in channels.
+
+**Built as (2027-01-01).**
+
+- A channel is a `tasks` row like Everything's, with the key `channel-<hash of the repo's folder>`. The key
+  comes from the folder, so however many terminals start at once, there is one channel.
+- A task has no stored link to its channel. The daemon works it out from the folders and sends it as
+  `channel` in each task of `board`, so tasks from before channels are in them too.
+- `PARTY_EVERYTHING_NOTE` and `PARTY_CHANNEL_NOTE` say how messages are sorted. Nothing in code sorts them.
+- Only the person and Everything write to a channel, and only the person resolves one.
+- `task_reports.told` is the chat that hears how a task went. What Everything passed on is told in both.
 
 ## 8. Not now
 

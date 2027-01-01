@@ -10,6 +10,21 @@ pub const VERSION: u64 = 1;
 /// Stable key of the pinned Chief-of-Staff coordinator chat (`e` / `/everything`).
 pub const EVERYTHING_KEY: &str = "everything";
 
+/// What a terminal asks for when it starts: the channel of the repo that it is in, or `Everything`.
+pub const HERE: &str = "here";
+
+/// Starts the key of every channel: the lasting chat of one repo, whose tasks are those in its folder.
+pub const CHANNEL_PREFIX: &str = "channel-";
+
+pub fn is_channel(key: &str) -> bool {
+    key.starts_with(CHANNEL_PREFIX)
+}
+
+/// Whether chat `key` hands work out to others and hears how it goes: `Everything` and the channels.
+pub fn hands_out(key: &str) -> bool {
+    key == EVERYTHING_KEY || is_channel(key)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartyEvent {
     User { text: String },
@@ -139,6 +154,8 @@ pub struct BoardTask {
     pub status: String,
     pub group: String,
     pub updated_ms: u64,
+    /// Key of the channel whose repo it works in.
+    pub channel: Option<String>,
     /// A suggested task's first message, shown before the person accepts it.
     pub prompt: Option<String>,
     /// Live 1-line subtitle (open question, latest tool/thought, last answer/error, or suggestion prompt).

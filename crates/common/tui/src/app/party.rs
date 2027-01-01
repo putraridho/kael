@@ -12,7 +12,7 @@ use kael_approval::domain::mode::Mode;
 use kael_backend::Todo;
 use kael_orchestration::interface::mcp::daemon::PartyHello;
 use kael_orchestration::interface::mcp::proxy::connect_party;
-use kael_turn::domain::party_event::{BoardSchedule, BoardTask, BoardWorker, Numbered, PartyCommand, PartyEvent, PartyLine, EVERYTHING_KEY};
+use kael_turn::domain::party_event::{BoardSchedule, BoardTask, BoardWorker, Numbered, PartyCommand, PartyEvent, PartyLine, is_channel, HERE};
 use kael_turn::infrastructure::party_wire::{parse_line, write_command};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Interval, MissedTickBehavior};
@@ -21,7 +21,7 @@ use super::frontend_loop::tty_io;
 use super::party_board::{self, mode_words};
 use super::party_chat::{self, ChatEntry};
 use super::party_frame::{self, Frame, Painter};
-use super::party_keys::{can_paste, command_from_typed, handle_key, handle_paste, typed, CommandAction, KeyOutcome};
+use super::party_keys::{can_paste, command_from_typed, handle_key, handle_paste, key_while_away, typed, CommandAction, KeyOutcome};
 use super::screen_state::Moments;
 use crate::input::editor::Editor;
 use crate::render::look::{Look, Role};
@@ -280,7 +280,7 @@ impl Drawer {
             let from = out.len();
             out.extend(self.board.iter().filter(|t| t.group == group));
             if group == "important" {
-                out[from..].sort_by_key(|t| (t.task != EVERYTHING_KEY, party_board::urgency(&t.status)));
+                party_board::sort_by_channel(&mut out[from..]);
             }
         }
         out.extend(self.board.iter().filter(|t| !matches!(t.group.as_str(), "important" | "suggested" | "resolved")));
@@ -303,6 +303,7 @@ impl Drawer {
             .into_iter()
             .filter(|t| {
                 party_board::title_of(t).to_ascii_lowercase().contains(&needle)
+                    || t.channel.as_ref().and_then(|key| self.board.iter().find(|c| c.task == *key)).is_some_and(|c| c.title.to_ascii_lowercase().contains(&needle))
                     || t.summary.as_deref().is_some_and(|s| s.to_ascii_lowercase().contains(&needle))
                     || t.prompt.as_deref().is_some_and(|p| p.to_ascii_lowercase().contains(&needle))
             })
@@ -506,9 +507,19 @@ impl Drawer {
                 }
             }
         }
-        ordered
-            .into_iter()
-            .find(|t| t.task == key_or_index || (key_or_index.eq_ignore_ascii_case(EVERYTHING_KEY) && t.task == EVERYTHING_KEY))
+        let named = |t: &&BoardTask| t.title.eq_ignore_ascii_case(key_or_index.trim_start_matches(['#', ' ']));
+        ordered.iter().find(|t| t.task == key_or_index).or_else(|| ordered.iter().find(|t| named(t))).copied()
+    }
+
+    /// Where a task starts that is written here: in the repo of the channel that is open, or selected on
+    /// the board, and otherwise in the folder of this terminal.
+    pub(super) fn new_task_dir(&self) -> &str {
+        let at = match self.screen {
+            Screen::Board if self.cols > 0 => self.selected_task(),
+            _ => self.board.iter().find(|t| Some(&t.task) == self.current_task.as_ref()),
+        };
+        let channel = at.and_then(|t| if is_channel(&t.task) { Some(t) } else { self.board.iter().find(|c| Some(&c.task) == t.channel.as_ref()) });
+        channel.map_or(&self.home_dir, |c| &c.dir)
     }
 
     pub fn resolve_or_reopen_command(&self, id: String, target: Option<&str>) -> Option<PartyCommand> {
@@ -749,7 +760,9 @@ impl Drawer {
                     self.epoch = epoch.clone();
                 }
                 self.task_dir = dir.clone();
-                self.opening = false;
+                if std::mem::take(&mut self.opening) && task.is_empty() && self.cols > 0 {
+                    self.screen = Screen::Board;
+                }
                 if task.is_empty() {
                     self.board_mode = mode.clone();
                 }
@@ -789,7 +802,7 @@ impl Drawer {
                 let summary = if task.is_empty() {
                     format!("Kael Party · board in {} · {} mode. Type a message or /board; /mode changes the mode, /quit leaves.", clean(dir), clean(mode))
                 } else {
-                    format!("Kael Party · task {} in {} · {} mode{others}. Type a message; /stop stops the turn, /mode changes the mode, /quit leaves.", clean(task), clean(dir), clean(mode))
+                    format!("Kael Party · {} in {} · {} mode{others}. Type a message; /stop stops the turn, /mode changes the mode, /quit leaves.", if is_channel(task) { "channel".into() } else { format!("task {}", clean(task)) }, clean(dir), clean(mode))
                 };
                 let again = if restarted && !task_changed && !task.is_empty() { format!("{}\n", self.style.dim("Kael restarted: the task so far, then what is new.")) } else { String::new() };
                 format!("{close}{}\n{again}", self.style.dim(&summary))
@@ -1303,14 +1316,16 @@ pub async fn party_web_command(dir: &Path, explicit_mode: Option<&str>, default_
     }
 }
 
-/// A key that leaves while there is no daemon to talk to.
-async fn left(tty: &mut Option<EventStream>) {
+/// The person leaves while there is no daemon to talk to. What they write meanwhile stays.
+async fn left(tty: &mut Option<EventStream>, drawer: &mut Drawer, shown: &mut Shown) {
     loop {
         match next_tty_event(tty).await {
-            Some(Ok(TermEvent::Key(k))) if k.code == KeyCode::Char('q') || (k.modifiers.contains(KeyModifiers::CONTROL) && matches!(k.code, KeyCode::Char('c' | 'd'))) => return,
+            Some(Ok(TermEvent::Key(key))) if key.kind != KeyEventKind::Release && key_while_away(&key, drawer) => return,
+            Some(Ok(TermEvent::Paste(text))) if can_paste(drawer) => handle_paste(&terminal_environment::sanitize_paste(&text).text, drawer),
             None | Some(Err(_)) => return,
             _ => {}
         }
+        shown.draw(drawer);
     }
 }
 
@@ -1328,7 +1343,7 @@ fn farewell(drawer: &Drawer) -> String {
     if waiting > 0 {
         parts.push(format!("{} waiting for you", party_board::plural(waiting, "task")));
     }
-    format!("{}. kael party opens the board again.\n", parts.join(", "))
+    format!("{}. kael party opens it again.\n", parts.join(", "))
 }
 
 enum Ended {
@@ -1361,18 +1376,18 @@ pub async fn party_command(dir: &Path, explicit_mode: Option<&str>, default_mode
     drawer.home_dir = dir.display().to_string();
     drawer.state_dir = Some(state.clone());
     drawer.board_mode = default_mode.to_string();
+    drawer.opening = true;
     if shown.on {
         drawer.motion = Motion::for_style(style);
-        drawer.screen = Screen::Board;
         drawer.tell(Role::Secondary, "◌ Starting Kael…");
         shown.draw(&mut drawer);
     }
     let (mut next_id, mut tries) = (0u64, 0);
-    let mut first_connect = true;
     loop {
-        let task = drawer.current_task.clone();
+        let nowhere_yet = drawer.epoch.is_empty();
+        let task = drawer.current_task.clone().or_else(|| nowhere_yet.then(|| HERE.into()));
         let board_mode = drawer.board_mode.clone();
-        let send_explicit = first_connect && task.is_none() && explicit_mode == Some(board_mode.as_str());
+        let send_explicit = nowhere_yet && explicit_mode == Some(board_mode.as_str());
         let hello = PartyHello {
             after: drawer.last,
             mode: if send_explicit { explicit_mode.unwrap_or_default().to_string() } else { String::new() },
@@ -1381,7 +1396,7 @@ pub async fn party_command(dir: &Path, explicit_mode: Option<&str>, default_mode
         };
         let joined = tokio::select! {
             joined = connect_party(&state, &dir, task.clone(), hello, &bin) => joined,
-            () = left(&mut tty) => return 0,
+            () = left(&mut tty, &mut drawer, &mut shown) => return 0,
         };
         let Some((read, mut write)) = joined else {
             tries += 1;
@@ -1394,11 +1409,10 @@ pub async fn party_command(dir: &Path, explicit_mode: Option<&str>, default_mode
             shown.draw(&mut drawer);
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_millis(300 * u64::from(tries))) => {}
-                () = left(&mut tty) => return 0,
+                () = left(&mut tty, &mut drawer, &mut shown) => return 0,
             }
             continue;
         };
-        first_connect = false;
         tries = 0;
         drawer.notice = None;
         drawer.pending_modes.clear();
@@ -1415,10 +1429,17 @@ pub async fn party_command(dir: &Path, explicit_mode: Option<&str>, default_mode
                 drawer.tell(Role::Decide, "◌ Reconnecting to Kael");
                 shown.draw(&mut drawer);
             }
+            Ended::Lost if piped.is_none() || drawer.epoch.is_empty() => {
+                eprintln!("✗ kael party: Kael's background service stopped answering. Look in kael party whether the last message is there.");
+                return 1;
+            }
             Ended::Lost => say(&format!("\n{}\n", style.dim("  (the connection to the daemon was lost; joining again)"))),
         }
     }
 }
+
+/// How long the daemon may say nothing while piped input, or its end, waits for it.
+const ANSWER_WAIT: Duration = Duration::from_secs(20);
 
 /// How often an idle board refreshes task ages (`now`, `1m`, …).
 const SLOW_TICK: Duration = Duration::from_secs(15);
@@ -1452,9 +1473,13 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut lines = read.lines();
+    let (mut unanswered, mut board_seen, mut input_ended) = (0usize, false, false);
     let mut fast = timer(terminal_environment::detect(&|name| std::env::var(name).ok()).tick(motion::FRAME));
     let mut slow = timer(SLOW_TICK);
     loop {
+        if input_ended && unanswered == 0 {
+            return Ended::Left;
+        }
         shown.draw(drawer);
         let send = tokio::select! {
             _ = next_tick(&mut fast, &mut slow, drawer.animating(Instant::now())), if shown.on && drawer.needs_ticks() => None,
@@ -1466,6 +1491,10 @@ where
                         if let PartyLine::WebLink { url, .. } = &line {
                             open_browser(url);
                         }
+                        if matches!(&line, PartyLine::Ack { id, .. } | PartyLine::Refused { id, .. } | PartyLine::WebLink { id, .. } if !id.is_empty()) {
+                            unanswered = unanswered.saturating_sub(1);
+                        }
+                        board_seen |= matches!(line, PartyLine::Board { .. });
                         shown.take(drawer, &line);
                     }
                     match lines.next_line().now_or_never() {
@@ -1664,10 +1693,17 @@ where
                 Some(Ok(_)) => None,
                 Some(Err(_)) | None => return Ended::Left,
             },
-            line = next_piped_line(piped) => {
-                let Some(line) = line else { return Ended::Left };
+            () = tokio::time::sleep(ANSWER_WAIT), if !shown.on && (!board_seen || input_ended) => return Ended::Lost,
+            line = next_piped_line(piped), if board_seen && !drawer.opening => {
+                let Some(line) = line else {
+                    (input_ended, *piped) = (true, None);
+                    continue;
+                };
                 match command_from_typed(typed(&line), drawer, next_id) {
-                    CommandAction::Quit => return Ended::Left,
+                    CommandAction::Quit => {
+                        (input_ended, *piped) = (true, None);
+                        None
+                    }
                     CommandAction::Nothing => None,
                     CommandAction::CopyLast => {
                         copy_last_answer(drawer);
@@ -1715,6 +1751,7 @@ where
             }
         };
         if let Some(cmd) = send {
+            unanswered += 1;
             if write.write_all(format!("{}\n", write_command(&cmd)).as_bytes()).await.is_err() {
                 return Ended::Lost;
             }
@@ -1745,6 +1782,7 @@ mod tests {
 
     use super::super::party_keys::{Typed, NO_SUGGESTION};
     use super::*;
+    use kael_turn::domain::party_event::EVERYTHING_KEY;
 
     fn event(n: u64, event: PartyEvent) -> PartyLine {
         PartyLine::Event(Numbered { task: "t".into(), n, at_ms: 0, event })
@@ -1769,6 +1807,7 @@ mod tests {
             todos: Vec::new(),
             workers: Vec::new(),
             grill: None,
+            channel: None,
         }
     }
 
@@ -1818,6 +1857,64 @@ mod tests {
         drawer.screen = Screen::Board;
         drawer.move_selection(-1);
         assert!(matches!(board_key(&mut drawer, KeyCode::Char('a')), KeyOutcome::Continue), "a does nothing on a task that is no suggestion");
+    }
+
+    #[test]
+    fn the_board_lists_channels_under_everything_with_their_tasks_in_them() {
+        let mut drawer = Drawer::new(Style::off());
+        drawer.screen = Screen::Board;
+        drawer.home_dir = "/w".into();
+        let in_channel = |key: &str, title: &str, status: &str, channel: &str| BoardTask { channel: Some(channel.into()), ..board_task(key, title, status, "important") };
+        drawer.draw(&PartyLine::Board {
+            tasks: vec![
+                board_task("loose", "Loose end", "waiting for you", "important"),
+                in_channel("k1", "Kael docs", "working", "channel-k"),
+                in_channel("l1", "Folder fixes", "waiting for you", "channel-l"),
+                in_channel("gone", "Of a resolved channel", "stopped", "channel-r"),
+                BoardTask { group: "resolved".into(), ..in_channel("done", "Done there", "resolved", "channel-r") },
+                in_channel("k2", "Kael login", "failed", "channel-k"),
+                board_task("channel-k", "kael", "ready for review", "important"),
+                BoardTask { dir: "/w/luna".into(), ..board_task("channel-l", "lunagraph", "ready for review", "important") },
+                board_task("channel-a", "at work", "working", "important"),
+                board_task("channel-r", "old", "resolved", "resolved"),
+                board_task(EVERYTHING_KEY, "Everything", "ready for review", "important"),
+            ],
+        });
+        let order: Vec<&str> = drawer.visible_tasks().iter().map(|t| t.task.as_str()).collect();
+        assert_eq!(order, [EVERYTHING_KEY, "channel-l", "l1", "channel-k", "k2", "k1", "channel-a", "loose", "gone"], "a channel moves for its tasks, not for its own turns");
+        let board = drawer.frame(120, 40).text();
+        let row = |title: &str| board.lines().find(|line| line.contains(title)).unwrap_or_else(|| panic!("no {title} in:\n{board}")).to_string();
+        assert!(row("lunagraph").contains("✓ # lunagraph"), "{board}");
+        assert_eq!(row("Folder fixes").find('●'), row("# lunagraph").find('✓').map(|at| at + 2), "a task is set in under its channel:\n{board}");
+        let small = drawer.frame(40, 10).text();
+        assert!(small.contains("✓ # lunagraph") && small.contains("  ● Folder fixes"), "{small}");
+
+        assert_eq!(drawer.new_task_dir(), "/w");
+        drawer.selected = 2;
+        drawer.home_dir = "/w/luna/trees/x".into();
+        assert_eq!(drawer.new_task_dir(), "/w/luna/trees/x", "a plain terminal has no row to select");
+        drawer.cols = 120;
+        assert_eq!(drawer.new_task_dir(), "/w/luna", "n starts a task in the repo of the selected channel");
+        assert_eq!(drawer.find_task("lunagraph").map(|t| t.task.as_str()), Some("channel-l"));
+        drawer.board_filter = "luna".into();
+        assert_eq!(drawer.visible_tasks().len(), 2, "a channel is found with its tasks");
+        drawer.board_filter.clear();
+        drawer.set_board_tab(BoardTab::Resolved);
+        let resolved = drawer.frame(120, 40).text();
+        assert!(resolved.lines().any(|line| line.contains("  · repo: Done there") && !line.contains("    · repo")), "nothing is set in here:\n{resolved}");
+
+        drawer.opening = true;
+        drawer.screen = Screen::Chat;
+        assert!(matches!(command_from_typed(typed("fix it"), &mut drawer, &mut 0), CommandAction::Send(PartyCommand::Send { .. })), "typed before the channel is open, it goes there");
+        assert!(matches!(command_from_typed(typed("/mode plan"), &mut drawer, &mut 0), CommandAction::LocalNote(_)), "and a mode is for no other chat");
+        for c in "quick".chars() {
+            assert!(!key_while_away(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), &mut drawer));
+        }
+        assert_eq!(drawer.input.text(), "quick");
+        drawer.draw(&PartyLine::Joined { task: "channel-k".into(), dir: "/w/kael".into(), mode: "edit".into(), first: 0, last: 0, terminals: 1, epoch: "e1".into() });
+        assert_eq!(drawer.screen, Screen::Chat);
+        let chat = drawer.frame(120, 40).text();
+        assert!(chat.contains("# kael: say what this repo needs."), "{chat}");
     }
 
     #[test]

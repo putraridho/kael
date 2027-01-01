@@ -199,10 +199,13 @@ pub struct Report {
     pub said: String,
 }
 
-/// Chat `told` is told how task `key` goes, until [`unwatch`].
+/// Chat `told` is told how task `key` goes until [`unwatch`], and so is whoever is told of `told` itself:
+/// `Everything`, when it passed on what the task is for.
 pub fn watch(state_dir: &Path, key: &str, told: &str) -> std::io::Result<()> {
     let conn = session_db::open(state_dir)?;
-    conn.execute("INSERT OR REPLACE INTO task_reports (key, told) VALUES (?1, ?2)", params![key, told]).map(|_| ()).map_err(std::io::Error::other)
+    conn.execute("INSERT OR REPLACE INTO task_reports (key, told) SELECT ?1, ?2 UNION SELECT ?1, told FROM task_reports WHERE key = ?2", params![key, told])
+        .map(|_| ())
+        .map_err(std::io::Error::other)
 }
 
 pub fn unwatch(state_dir: &Path, key: &str) -> std::io::Result<()> {
@@ -214,6 +217,12 @@ pub fn unwatch(state_dir: &Path, key: &str) -> std::io::Result<()> {
 pub fn watched(state_dir: &Path, key: &str) -> std::io::Result<bool> {
     let conn = session_db::open(state_dir)?;
     conn.query_row("SELECT EXISTS (SELECT 1 FROM task_reports WHERE key = ?1)", params![key], |r| r.get(0)).map_err(std::io::Error::other)
+}
+
+/// Chat `told` has seen how task `key` goes.
+pub fn seen(state_dir: &Path, key: &str, told: &str) -> std::io::Result<()> {
+    let conn = session_db::open(state_dir)?;
+    conn.execute("UPDATE task_reports SET due = NULL WHERE key = ?1 AND told = ?2", params![key, told]).map(|_| ()).map_err(std::io::Error::other)
 }
 
 /// What is to be told of task `key` next; `None` takes it back.
@@ -262,6 +271,7 @@ fn delete_rest(tx: &rusqlite::Transaction<'_>, key: &str) -> std::io::Result<()>
     for table in ["task_modes", "task_messages", "task_reports"] {
         tx.execute(&format!("DELETE FROM {table} WHERE key = ?1"), params![key]).map_err(std::io::Error::other)?;
     }
+    tx.execute("DELETE FROM task_reports WHERE told = ?1", params![key]).map_err(std::io::Error::other)?;
     Ok(())
 }
 

@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use kael_session::infrastructure::task_db::{self, NewSuggestion};
+use kael_shared::infrastructure::project_folders;
 use serde::Deserialize;
 
 use crate::domain::party_event::BoardSchedule;
@@ -113,7 +114,7 @@ pub fn tick(state_dir: &Path, schedules: &[PartySchedule], now_ms: u64) -> bool 
         if s.dir.is_dir() {
             let suggestion = NewSuggestion {
                 key: key_of(&s.id, slot),
-                dir: s.dir.display().to_string(),
+                dir: project_folders::real(&s.dir).display().to_string(),
                 title: s.title.clone(),
                 dedup: format!("schedule:{}:{slot}", s.id),
                 source: format!("schedule:{}", s.id),

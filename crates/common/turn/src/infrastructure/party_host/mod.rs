@@ -22,9 +22,12 @@ use kael_orchestration::interface::mcp::daemon::{PartyDoor, PartyHello, PartyRea
 use kael_routing::domain::decide::Pin;
 use kael_session::domain::turn_record::STOPPED_NOTE;
 use kael_session::domain::turn_status::TurnStatus;
+use kael_session::infrastructure::session_file::{project_hash, project_sessions_dir};
 use kael_session::infrastructure::task_db::{self, TaskRow};
+use kael_session::infrastructure::session_db;
 use kael_shared::application::host::Host as _;
 use kael_shared::domain::audit::Surface;
+use kael_shared::infrastructure::project_folders;
 use kael_shared::infrastructure::system_host::SystemHost;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc, watch as latest};
@@ -36,7 +39,9 @@ use crate::application::party_ui::{AnswerError, BeginTurn, PartyQuestions, Party
 use crate::application::ports::Ui;
 use crate::application::remote_answers::RemoteAnswers;
 use crate::application::skips::Skips;
-use crate::domain::party_event::{BoardQuestion, BoardSchedule, BoardTask, BoardWorker, Numbered, PartyCommand, PartyEvent, PartyLine};
+use crate::domain::party_event::{
+    hands_out, is_channel, BoardQuestion, BoardSchedule, BoardTask, BoardWorker, Numbered, PartyCommand, PartyEvent, PartyLine, CHANNEL_PREFIX, HERE,
+};
 use crate::infrastructure::ask_files::AskFiles;
 use crate::infrastructure::party_schedules;
 use crate::infrastructure::party_wire::{command_refusal, parse_command, write_line};
@@ -398,7 +403,7 @@ pub(super) struct PartyTask {
     state_dir: Option<PathBuf>,
     /// Another Kael left messages of this task behind.
     look_again: AtomicBool,
-    /// Of `Everything`: tasks that it started may have something to tell.
+    /// Tasks that this chat started may have something to tell.
     reports_due: AtomicBool,
     /// Counts the times it began to wait for the person, so a late alert knows its own.
     waits: AtomicU64,
@@ -426,7 +431,7 @@ pub(super) struct PartyTask {
     given_up_noted: AtomicU64,
     /// Set when the task is evicted from RAM or deleted so `work()` exits cleanly.
     closed: AtomicBool,
-    /// Set once the task receives an explicit name (`Everything` or `/rename <title>`),
+    /// Set once the task receives an explicit name (`Everything`, a channel or `/rename <title>`),
     /// so background auto-naming never overwrites it.
     explicitly_named: AtomicBool,
     /// Incremented on every explicit rename so in-flight background naming results are discarded.
@@ -453,7 +458,7 @@ impl PartyTask {
         let feed = Arc::new(TaskFeed::new(key.clone(), host.inner.clock.clone()));
         let questions = Arc::new(PartyQuestions::default());
         let steering = Arc::new(PartySteering::default());
-        let is_everything = key == EVERYTHING_KEY;
+        let named = hands_out(&key);
         let task = Arc::new(Self {
             key,
             dir,
@@ -483,7 +488,7 @@ impl PartyTask {
             collect_wake: tokio::sync::Notify::new(),
             given_up_noted: AtomicU64::new(u64::MAX),
             closed: AtomicBool::new(false),
-            explicitly_named: AtomicBool::new(is_everything),
+            explicitly_named: AtomicBool::new(named),
             rename_gen: AtomicU64::new(0),
         });
         feed.watch({
@@ -1395,17 +1400,18 @@ pub(crate) fn bring_back(state_dir: &Path, key: &str, runner: &mut dyn TurnRunne
     messages
 }
 
-/// How the tasks that `Everything` started are going, a line for each. Kael writes it, and it is no part of
+/// How the tasks that chat `told` started are going, a line for each. Kael writes it, and it is no part of
 /// the saved conversation: what a task says starts nothing there.
-fn take_reports(host: &PartyHost) -> Vec<String> {
+fn take_reports(host: &PartyHost, told: &str) -> Vec<String> {
     let Some(state_dir) = host.inner.state_dir.as_deref() else { return Vec::new() };
-    let due = task_db::take_due(state_dir, EVERYTHING_KEY).unwrap_or_default();
+    let due = task_db::take_due(state_dir, told).unwrap_or_default();
     due.into_iter()
         .map(|report| {
             let how = match report.status.as_str() {
                 "waiting for you" => "needs you",
                 "failed" => "failed",
                 "stopped" => "was stopped with Kael",
+                _ if is_channel(&report.key) => "answered",
                 _ => "is ready",
             };
             let task = lock(&host.inner.tasks).get(&report.key).filter(|_| report.status == "waiting for you").cloned();
@@ -1431,7 +1437,7 @@ async fn work(
     let mut last_blocked: Option<(u64, &'static str)> = None;
     let mut naming: Option<(u64, tokio::task::JoinHandle<Box<dyn std::any::Any + Send>>)> = None;
     let mut asked_naming: Option<(u64, tokio::task::JoinHandle<AskedNameResult>)> = None;
-    let mut try_naming = task.key != EVERYTHING_KEY && initial_turns > 0 && runner.wants_session_name();
+    let mut try_naming = !hands_out(&task.key) && initial_turns > 0 && runner.wants_session_name();
     loop {
         if task.is_closed() {
             break;
@@ -1485,7 +1491,7 @@ async fn work(
             }
         }
         if task.reports_due.swap(false, Ordering::SeqCst) && task.feed.terminals() > 0 {
-            for text in take_reports(&host) {
+            for text in take_reports(&host, &task.key) {
                 task.feed.push(PartyEvent::Note { text });
             }
         }
@@ -1505,7 +1511,7 @@ async fn work(
                 }
                 if let Some(open) = try_auto_collect(&host, &task, &*runner, &mut last_blocked) {
                     if run_collecting_turn(&host, &task, &mut *runner, &answers, &mut turns, open, &mut last_blocked).await {
-                        try_naming = task.key != EVERYTHING_KEY && !task.explicitly_named.load(Ordering::SeqCst) && runner.wants_session_name();
+                        try_naming = !hands_out(&task.key) && !task.explicitly_named.load(Ordering::SeqCst) && runner.wants_session_name();
                     }
                     continue;
                 }
@@ -1598,7 +1604,7 @@ async fn work(
                 break;
             }
             if run_user_turn(&host, &task, &mut *runner, &answers, &mut turns, queued).await {
-                try_naming = task.key != EVERYTHING_KEY && !task.explicitly_named.load(Ordering::SeqCst) && runner.wants_session_name();
+                try_naming = !hands_out(&task.key) && !task.explicitly_named.load(Ordering::SeqCst) && runner.wants_session_name();
             }
         }
     }
@@ -1870,7 +1876,7 @@ impl PartyHost {
                 task.collect_wake.notify_one();
             }
         }
-        self.tell_everything();
+        self.tell_reports();
         if *lock(&self.inner.board_sent) != Some(self.board_line()) {
             self.broadcast_board();
         }
@@ -1918,10 +1924,10 @@ impl PartyHost {
             Ok(_) => {
                 return Err(match task_db::claim(&state_dir, key, (self.inner.clock)()) {
                     Ok(Err(why)) => not_open_text(&why).into(),
-                    _ => "could not read the board".into(),
+                    _ => UNREADABLE.into(),
                 });
             }
-            Err(_) => return Err("could not read the board".into()),
+            Err(_) => return Err(UNREADABLE.into()),
         };
         let dir = PathBuf::from(&row.dir);
         let (mode, cap_note) = self.cap_mode(&dir, mode);
@@ -1929,7 +1935,7 @@ impl PartyHost {
         let claimed = match task_db::claim(&state_dir, key, (self.inner.clock)()) {
             Ok(Ok(claimed)) => claimed,
             Ok(Err(why)) => return Err(not_open_text(&why).into()),
-            Err(_) => return Err("could not read the board".into()),
+            Err(_) => return Err(UNREADABLE.into()),
         };
         runner.adopt_conversation_key(Some(&state_dir), key);
         let meta = TaskMeta {
@@ -1963,7 +1969,7 @@ impl PartyHost {
                 Ok(())
             }
             Ok(Err(why)) => Err(not_open_text(&why).into()),
-            Err(_) => Err("could not read the board".into()),
+            Err(_) => Err(UNREADABLE.into()),
         }
     }
 
@@ -2061,6 +2067,7 @@ impl PartyHost {
         if tasks.is_empty() && self.inner.state_dir.is_none() {
             tasks = self.memory_board_tasks();
         }
+        put_in_channels(&mut tasks);
         PartyLine::Board { tasks }
     }
 
@@ -2156,8 +2163,8 @@ impl PartyHost {
         }
     }
 
-    /// Task `key` is at `status` now: when `Everything` started it, that is told there, unless the person
-    /// has the task open or ended it.
+    /// Task `key` is at `status` now: that is told in the chat that started it, unless the person has the
+    /// task open or ended it.
     fn report(&self, task: &PartyTask, status: &str) {
         let Some(state_dir) = self.inner.state_dir.as_deref().filter(|dir| task_db::watched(dir, &task.key).unwrap_or(false)) else { return };
         let (open, over) = (task.feed.terminals() > 0, matches!(status, "ready for review" | "failed"));
@@ -2170,7 +2177,7 @@ impl PartyHost {
                 let host = self.clone();
                 runtime.spawn(async move {
                     tokio::time::sleep(host.inner.report_after).await;
-                    host.tell_everything();
+                    host.tell_reports();
                 });
             }
         } else {
@@ -2178,16 +2185,16 @@ impl PartyHost {
         }
     }
 
-    /// The person goes on in task `key` by themselves: what comes of it is not told in `Everything`.
+    /// The person goes on in task `key` by themselves: what comes of it is not told elsewhere.
     fn theirs(&self, key: &str) {
         if let Some(state_dir) = self.inner.state_dir.as_deref() {
             let _ = task_db::unwatch(state_dir, key);
         }
     }
 
-    /// Has an open `Everything` show what is due there, after the turn that runs in it.
-    fn tell_everything(&self) {
-        if let Some(task) = lock(&self.inner.tasks).get(EVERYTHING_KEY).filter(|task| task.feed.terminals() > 0) {
+    /// Has the open chats that hand work out show what is due there, after the turn that runs in each.
+    fn tell_reports(&self) {
+        for task in lock(&self.inner.tasks).values().filter(|task| hands_out(&task.key) && task.feed.terminals() > 0) {
             task.reports_due.store(true, Ordering::SeqCst);
             task.collect_wake.notify_one();
         }
@@ -2327,7 +2334,7 @@ impl PartyHost {
             return Ok(existing);
         }
         let state_dir = self.inner.state_dir.as_ref().ok_or(TASK_NOT_FOUND)?;
-        let row = task_db::get(state_dir, key).ok().flatten().ok_or(TASK_NOT_FOUND)?;
+        let row = task_db::get(state_dir, key).map_err(|_| UNREADABLE)?.ok_or(TASK_NOT_FOUND)?;
         if row.group == task_db::SUGGESTED {
             return Err(SUGGESTION_FIRST);
         }
@@ -2337,8 +2344,8 @@ impl PartyHost {
         let mut runner = (self.inner.make)(dir.clone(), mode).await;
         runner.resume(state_dir, key);
         bring_back(state_dir, key, &mut *runner);
-        if key == EVERYTHING_KEY {
-            runner.set_explicit_name("Everything");
+        if hands_out(key) {
+            runner.set_explicit_name(&row.title);
         }
         let saved = runner.saved_turns();
         let was_stale = matches!(row.status.as_str(), "working" | "waiting for you");
@@ -2368,8 +2375,40 @@ impl PartyHost {
 
     /// Opens the pinned `Everything` coordinator chat, creating it idle in `dir` on first open.
     async fn open_or_create_everything(&self, dir: &Path, given: Option<Mode>, create_mode: Mode) -> Result<Arc<PartyTask>, &'static str> {
-        let _gate = self.gate(EVERYTHING_KEY).await;
-        match self.open_task_locked(EVERYTHING_KEY, given).await {
+        self.open_or_create(EVERYTHING_KEY, "Everything".into(), dir, given, create_mode).await
+    }
+
+    /// Opens the channel of the repo that `dir` is in, or `Everything` outside a repo. The folder names the
+    /// channel, so terminals that start at once open the same one. A deleted one leaves its conversation
+    /// behind, which the next one must not take up.
+    async fn open_here(&self, dir: &Path, given: Option<Mode>, create_mode: Mode) -> Result<Arc<PartyTask>, &'static str> {
+        let Some(root) = channel_folder(dir) else {
+            return self.open_or_create_everything(dir, given, create_mode).await;
+        };
+        let rows = self.inner.state_dir.as_deref().map_or(Ok(Vec::new()), task_db::list).map_err(|_| UNREADABLE)?;
+        let channels: Vec<&TaskRow> = rows.iter().filter(|row| is_channel(&row.key)).collect();
+        let first = format!("{CHANNEL_PREFIX}{}", project_hash(&root));
+        let numbered = (2..).map(|n| format!("{first}-{n}"));
+        let key = channels.iter().find(|row| row.key.starts_with(&first)).map_or_else(
+            || std::iter::once(first.clone()).chain(numbered).find(|key| !self.has_conversation(&root, key)).expect("an unbounded range"),
+            |row| row.key.clone(),
+        );
+        let name = |path: Option<&Path>| path.and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+        let (title, around) = (name(Some(&root)), name(root.parent()));
+        let title = if channels.iter().any(|row| row.title == title) { format!("{around}/{title}") } else { title };
+        self.open_or_create(&key, title, &root, given, create_mode).await
+    }
+
+    fn has_conversation(&self, dir: &Path, key: &str) -> bool {
+        let Some(state_dir) = self.inner.state_dir.as_deref() else { return false };
+        let path = project_sessions_dir(state_dir, dir).join(format!("{key}.json"));
+        session_db::open(state_dir).is_ok_and(|db| session_db::exists(&db, &path))
+    }
+
+    /// Opens the chat `key` that hands work out, creating it idle in `dir` on first open.
+    async fn open_or_create(&self, key: &str, title: String, dir: &Path, given: Option<Mode>, create_mode: Mode) -> Result<Arc<PartyTask>, &'static str> {
+        let _gate = self.gate(key).await;
+        match self.open_task_locked(key, given).await {
             Ok(existing) => {
                 self.update_meta(&existing, |meta| {
                     if meta.group == "resolved" {
@@ -2378,30 +2417,27 @@ impl PartyHost {
                 });
                 return Ok(existing);
             }
-            Err(SUGGESTION_FIRST) => return Err(SUGGESTION_FIRST),
-            Err(_) => {}
-        }
-        if self.suggested(EVERYTHING_KEY) {
-            return Err(SUGGESTION_FIRST);
+            Err(TASK_NOT_FOUND) => {}
+            Err(why) => return Err(why),
         }
         let dir_buf = dir.to_path_buf();
         let (mode, cap_note) = self.cap_mode(&dir_buf, given.unwrap_or(create_mode));
         let mut runner = (self.inner.make)(dir_buf.clone(), mode).await;
-        runner.adopt_conversation_key(self.inner.state_dir.as_deref(), EVERYTHING_KEY);
-        runner.set_explicit_name("Everything");
+        runner.adopt_conversation_key(self.inner.state_dir.as_deref(), key);
+        runner.set_explicit_name(&title);
         let meta = TaskMeta {
-            title: "Everything".into(),
+            title,
             status: "ready for review".into(),
             group: "important".into(),
             last_ended: "ready for review".into(),
             updated_ms: (self.inner.clock)(),
         };
-        let task = PartyTask::start(self.clone(), EVERYTHING_KEY.into(), dir_buf, mode, meta, runner, Vec::new());
+        let task = PartyTask::start(self.clone(), key.into(), dir_buf, mode, meta, runner, Vec::new());
         if let Some(text) = cap_note {
             task.feed.push(PartyEvent::Note { text });
         }
         let row = task.row();
-        self.insert_task(EVERYTHING_KEY.into(), task.clone());
+        self.insert_task(key.into(), task.clone());
         self.persist_row(&row);
         self.save_mode(&task);
         self.broadcast_board();
@@ -2502,6 +2538,22 @@ impl PartyHost {
     }
 }
 
+/// The repo whose channel `dir` opens; `None` outside a repo. A home folder kept in git is no project.
+fn channel_folder(dir: &Path) -> Option<PathBuf> {
+    let root = project_folders::checkout(&project_folders::real(dir))?.to_path_buf();
+    let home = std::env::var_os("HOME").map(|home| project_folders::real(Path::new(&home)));
+    (root.parent().is_some() && Some(&root) != home.as_ref()).then_some(root)
+}
+
+/// Every task is in the channel of the nearest folder around its own, if that has one.
+fn put_in_channels(tasks: &mut [BoardTask]) {
+    let channels: Vec<(PathBuf, String)> = tasks.iter().filter(|task| is_channel(&task.task)).map(|task| (PathBuf::from(&task.dir), task.task.clone())).collect();
+    for task in tasks.iter_mut().filter(|task| !hands_out(&task.task)) {
+        let around = channels.iter().filter(|(dir, _)| Path::new(&task.dir).starts_with(dir));
+        task.channel = around.max_by_key(|(dir, _)| dir.components().count()).map(|(_, key)| key.clone());
+    }
+}
+
 fn board_task_from_row(row: TaskRow) -> BoardTask {
     BoardTask {
         task: row.key,
@@ -2516,10 +2568,11 @@ fn board_task_from_row(row: TaskRow) -> BoardTask {
         todos: Vec::new(),
         workers: Vec::new(),
         grill: None,
+        channel: None,
     }
 }
 
-/// Most characters of a line that `Everything` shows of a task.
+/// Most characters of a line that a chat shows of a task that it started.
 const REPORT_CHARS: usize = 600;
 
 fn not_open_text(why: &task_db::NotOpen) -> &'static str {
@@ -2533,6 +2586,7 @@ fn not_open_text(why: &task_db::NotOpen) -> &'static str {
 
 const SUGGESTION_FIRST: &str = "accept or dismiss the suggestion first";
 const TASK_NOT_FOUND: &str = "task not found";
+const UNREADABLE: &str = "could not read the board";
 
 impl PartyDoor for PartyHost {
     fn start(&self) {
@@ -2683,9 +2737,10 @@ impl PartyHost {
             return Ok(false);
         }
         task.feed.push(PartyEvent::Terminals { count: task.feed.terminals() });
-        if task.key == EVERYTHING_KEY {
-            self.tell_everything();
-        } else if let Some(state_dir) = self.inner.state_dir.as_deref() {
+        if hands_out(&task.key) {
+            self.tell_reports();
+        }
+        if let Some(state_dir) = self.inner.state_dir.as_deref() {
             let _ = task_db::set_due(state_dir, &task.key, None, "");
         }
         *active = Some((task, joined.live));
@@ -2715,7 +2770,9 @@ impl PartyHost {
         let mut active: Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)> = None;
 
         let ok = if let Some(key) = asked {
-            let opened = if key == EVERYTHING_KEY {
+            let opened = if key == HERE {
+                self.open_here(&dir, explicit, new_task_mode).await
+            } else if key == EVERYTHING_KEY {
                 self.open_or_create_everything(&dir, explicit, new_task_mode).await
             } else {
                 self.open_task(&key, explicit).await
@@ -2737,7 +2794,7 @@ impl PartyHost {
                         epoch: self.inner.epoch.clone(),
                     };
                     let refused = PartyLine::Refused { id: String::new(), why: why.into() };
-                    send(&mut write, &empty).await.is_ok() && (why != SUGGESTION_FIRST || send(&mut write, &refused).await.is_ok())
+                    send(&mut write, &empty).await.is_ok() && (why == TASK_NOT_FOUND || send(&mut write, &refused).await.is_ok())
                 }
             }
         } else {
@@ -3164,7 +3221,7 @@ impl PartyHost {
                     return send(write, &PartyLine::Refused { id, why: "resolve the task first before deleting it".into() }).await.is_ok();
                 }
                 DeleteOutcome::DbError => {
-                    return send(write, &PartyLine::Refused { id, why: "could not read the board".into() }).await.is_ok();
+                    return send(write, &PartyLine::Refused { id, why: UNREADABLE.into() }).await.is_ok();
                 }
                 DeleteOutcome::Deleted => {}
             }
@@ -3182,7 +3239,7 @@ impl PartyHost {
         } else {
             if let Some(state_dir) = &self.inner.state_dir {
                 if task_db::delete(state_dir, key).is_err() {
-                    return send(write, &PartyLine::Refused { id, why: "could not read the board".into() }).await.is_ok();
+                    return send(write, &PartyLine::Refused { id, why: UNREADABLE.into() }).await.is_ok();
                 }
             }
             self.stop_workers(key);
@@ -4360,7 +4417,7 @@ mod tests {
         control.read(read, 5).await.unwrap();
         assert_eq!(told().len(), 4, "it waits for a terminal on `Everything`");
         let _terminal = everything.feed.join(0);
-        host.tell_everything();
+        host.tell_reports();
         wait().await;
         assert_eq!(told()[4..], ["Six is ready: first - **Six** failed"], "on one line, and without the task that `Everything` read by itself");
 
@@ -4376,7 +4433,7 @@ mod tests {
         task_db::watch(state.path(), "closed", EVERYTHING_KEY).unwrap();
         task_db::mark_stopped(state.path(), "closed", "working").unwrap();
         task_db::upsert(state.path(), &TaskRow { group: "resolved".into(), ..gone("closed", "resolved") }).unwrap();
-        host.tell_everything();
+        host.tell_reports();
         wait().await;
         assert_eq!(told().len(), 6, "a resolved task has nothing to tell");
     }
@@ -4485,6 +4542,126 @@ mod tests {
         }
         assert!(task_db::unfinished_messages(state.path(), "asks").unwrap().is_empty(), "now its message comes back");
         drop(asks);
+    }
+
+    /// A terminal that starts in `dir`: the chat it lands in.
+    async fn landed(host: &PartyHost, dir: &Path) -> (Terminal, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (host, dir) = (host.clone(), dir.to_path_buf());
+        tokio::spawn(async move {
+            let (read, write) = listener.accept().await.unwrap().0.into_split();
+            host.serve(dir, Some(HERE.into()), PartyHello { default_mode: "edit".into(), ..Default::default() }, BufReader::new(read), write).await;
+        });
+        let (read, write) = TcpStream::connect(("127.0.0.1", port)).await.unwrap().into_split();
+        let mut terminal = Terminal { write, lines: BufReader::new(read).lines(), seen: Vec::new() };
+        let key = terminal.wait_joined().await;
+        (terminal, key)
+    }
+
+    fn repo_named(around: &Path, name: &str) -> PathBuf {
+        let repo = around.join(name);
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir(repo.join(".git")).unwrap();
+        project_folders::real(&repo)
+    }
+
+    #[tokio::test]
+    async fn every_terminal_of_a_repo_lands_in_its_one_channel_and_outside_a_repo_in_everything() {
+        let (state, work) = (kael_testkit::temp_folder::Dir::new(), kael_testkit::temp_folder::Dir::new());
+        let repo = repo_named(&work.path().join("mine"), "app");
+        let host = hanging_host(state.path(), &Arc::default());
+
+        let inside = repo.join("src");
+        let ((mut a, one), (mut b, two), (_c, three)) = tokio::join!(landed(&host, &repo), landed(&host, &repo), landed(&host, &inside));
+        assert!(is_channel(&one) && one == two && two == three, "{one} {two} {three}");
+        let rows = task_db::list(state.path()).unwrap();
+        assert_eq!(rows.iter().map(|row| (row.title.as_str(), Path::new(&row.dir))).collect::<Vec<_>>(), [("app", repo.as_path())]);
+
+        a.send(&PartyCommand::Send { id: "s1".into(), text: "hello".into() }).await;
+        b.until_turn_ended(1).await;
+        a.send(&PartyCommand::NewTask { id: "n1".into(), dir: inside.display().to_string(), text: "hang".into() }).await;
+        a.wait_joined().await;
+        let board = b.until_board(|tasks| tasks.len() == 2).await;
+        let task = board.iter().find(|task| task.task != one).unwrap();
+        assert_eq!(task.channel.as_deref(), Some(one.as_str()), "a task in a folder of the repo is in its channel");
+
+        drop((a, b));
+        let (_d, other) = landed(&host, &repo_named(&work.path().join("theirs"), "app")).await;
+        assert_ne!(other, one, "another repo of the same name has a channel of its own");
+        assert_eq!(task_db::get(state.path(), &other).unwrap().unwrap().title, "theirs/app");
+
+        let (_e, outside) = landed(&host, work.path()).await;
+        assert_eq!(outside, EVERYTHING_KEY);
+
+        let again = hanging_host(state.path(), &Arc::default());
+        assert_eq!(landed(&again, &repo).await.1, one, "the channel is there after Kael starts again");
+    }
+
+    #[tokio::test]
+    async fn a_channel_made_after_its_repos_first_was_deleted_takes_up_no_old_conversation() {
+        let (state, work) = (kael_testkit::temp_folder::Dir::new(), kael_testkit::temp_folder::Dir::new());
+        let repo = repo_named(work.path(), "app");
+        let host = hanging_host(state.path(), &Arc::default());
+        let (mut a, first) = landed(&host, &repo).await;
+        let path = project_sessions_dir(state.path(), &repo).join(format!("{first}.json"));
+        let mut sessions = kael_session::domain::session::Sessions::default();
+        sessions.record_stopped("old");
+        let saved = kael_session::domain::saved_session::SavedSession { project: repo.display().to_string(), saved_ms: 1, sessions, current: None, mode: None };
+        kael_session::infrastructure::session_file::save(state.path(), &path, &saved, None).unwrap();
+
+        a.send(&PartyCommand::Resolve { id: "r1".into(), task: first.clone() }).await;
+        assert_eq!(landed(&host, &repo).await.1, first, "a resolved one is opened again");
+        assert_eq!(task_db::get(state.path(), &first).unwrap().unwrap().group, "important");
+        a.send(&PartyCommand::Resolve { id: "r2".into(), task: first.clone() }).await;
+        a.send(&PartyCommand::Delete { id: "d1".into(), task: first.clone() }).await;
+        assert_eq!(answer_to(&mut a, "d1").await, Ok(()));
+        let (_b, second) = landed(&host, &repo).await;
+        assert!(is_channel(&second) && second != first, "{second}");
+        assert_eq!(landed(&host, &repo).await.1, second);
+    }
+
+    #[tokio::test]
+    async fn what_everything_passes_on_to_a_channel_comes_back_to_both() {
+        use kael_orchestration::application::ports::PartyControl as _;
+        let (state, work) = (kael_testkit::temp_folder::Dir::new(), kael_testkit::temp_folder::Dir::new());
+        let repo = repo_named(work.path(), "app");
+        let host = hanging_host(state.path(), &Arc::default());
+        let everything = host.open_or_create_everything(work.path(), None, Mode::Edit).await.unwrap();
+        let channel = host.open_here(&repo, None, Mode::Edit).await.unwrap();
+        let control_of = |key: &str, dir: &Path| control::PartyTaskControl::new(host.clone(), key.into(), dir.to_path_buf());
+        let (top, mid) = (control_of(EVERYTHING_KEY, work.path()), control_of(&channel.key, &repo));
+        let (_at_top, _at_mid) = (everything.feed.join(0), channel.feed.join(0));
+        let told = |task: &PartyTask| {
+            let events = task.feed.snapshot().into_iter();
+            events.filter_map(|e| match e.event { PartyEvent::Note { text } => Some(text), _ => None }).collect::<Vec<_>>()
+        };
+
+        top.start("elsewhere".into(), None, Some("Loose".into())).await.unwrap();
+        assert!(top.list().await.unwrap().contains(&format!("[{}] channel \"app\"", channel.key)));
+        top.send(channel.key.clone(), "hang: fix the login".into()).await.unwrap();
+        let started = mid.start("login".into(), None, Some("Fix login".into())).await.unwrap();
+        assert!(started.contains("edit mode"), "{started}");
+        let task = started.split_once('[').unwrap().1.split_once(']').unwrap().0.to_string();
+        let listed = mid.list().await.unwrap();
+        assert!(listed.contains("Fix login") && !listed.contains("Loose"), "a channel sees its own tasks: {listed}");
+
+        let below = control_of(&task, &repo);
+        assert!(below.send(channel.key.clone(), "do more".into()).await.is_err(), "a task writes to no channel");
+        assert!(below.stop(channel.key.clone()).await.is_err());
+        assert!(top.resolve(channel.key.clone()).await.is_err(), "a channel stays until the person resolves it");
+
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(told(&channel).is_empty(), "a channel is told between its turns");
+        channel.stop();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(told(&channel), ["Fix login is ready: login"]);
+        assert!(told(&everything).iter().any(|text| text == "Fix login is ready: login"), "{:?}", told(&everything));
+
+        mid.start("later".into(), None, Some("Own".into())).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(told(&channel).len(), 2);
+        assert!(!told(&everything).iter().any(|text| text.contains("Own")), "the person asked the channel for it: {:?}", told(&everything));
     }
 
     #[tokio::test]
