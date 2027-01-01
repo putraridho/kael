@@ -1,3 +1,4 @@
+use kael_shared::domain::kbd::cap;
 use super::{in_a_row, cell, clean, fit, mark, tone, word, Action, McpPicker, Part};
 use crate::render::look::{dashed, key_rows, list_row, menu_top, section, Look, Role};
 use crate::render::{display_width, wrap_to_width, Style};
@@ -53,7 +54,7 @@ impl McpPicker {
             help.insert(0, dashed(width, &lk));
         }
         let gap = || vec![String::new()];
-        let end = key_rows(&[("↑↓", "choose"), ("⏎", "run"), ("esc", "back")], width, &lk);
+        let end = key_rows(&[(cap::UP_DOWN, "choose"), (cap::ENTER, "run"), (cap::ESC, "back")], width, &lk);
         fit(vec![Part(0, top), Part(1, target), Part(2, providers), Part(4, gap()), Part(0, actions), Part(3, help), Part(4, gap()), Part(0, end)], most)
     }
 

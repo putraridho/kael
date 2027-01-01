@@ -1,5 +1,6 @@
 //! One key press: routing to the open dialog or menu, and the box's own editing keys.
 
+use kael_shared::domain::kbd::{text, word};
 use super::*;
 
 impl App {
@@ -284,7 +285,7 @@ impl App {
     fn ctrl_c(&mut self, now: Instant) -> Vec<Action> {
         self.clear_plan_auto();
         if self.working.is_some() {
-            let mut out = self.drop_queue("Ctrl-C; Esc stops and keeps them");
+            let mut out = self.drop_queue(text!(word::CTRL_C, "; ", word::ESC, " stops and keeps them"));
             self.stopping = true;
             out.push(Action::Stop);
             if self.checking {
@@ -305,7 +306,7 @@ impl App {
             return self.quit();
         }
         self.last_ctrl_c = Some(now);
-        self.notice = Some(("Press Ctrl-C again to exit".into(), now));
+        self.notice = Some((text!("Press ", word::CTRL_C, " again to exit").into(), now));
         Vec::new()
     }
 

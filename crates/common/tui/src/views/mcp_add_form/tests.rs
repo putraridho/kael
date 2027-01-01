@@ -67,14 +67,14 @@ fn the_form_recognises_a_command_and_names_it() {
             "  ● all my projects   ○ this project",
             "",
             "saved to your own settings, not in this project",
-            "[⏎] Add   [tab] next field   [esc] cancel",
+            "[enter] Add   [tab] next field   [esc] cancel",
         ]
     );
     assert_eq!(d.cursor, Some((1, 27)), "after what was typed");
     for most in [8, 12, 16, 20] {
         let d = f.draw(60, most, &Look::with(Style::off(), crate::render::ColorDepth::TrueColor, crate::render::look::DARK));
         let text = d.rows.join("\n");
-        assert!(d.rows.len() <= most && ["› npx", "› linear", "✓ claude", "● all my projects", "[⏎] Add"].iter().all(|kept| text.contains(kept)), "{most}: {text}");
+        assert!(d.rows.len() <= most && ["› npx", "› linear", "✓ claude", "● all my projects", "[enter] Add"].iter().all(|kept| text.contains(kept)), "{most}: {text}");
         assert_eq!(d.cursor, Some((1, 27)));
     }
     type_in(&mut f, &" word".repeat(20));
@@ -470,5 +470,5 @@ fn a_paste_keeps_the_space_before_it_and_the_keys_fit_a_narrow_screen() {
     f.paste(" --deep\n");
     assert_eq!(f.target.text(), "npx srv --deep");
     let narrow = f.draw(40, 30, &Look::with(Style::off(), crate::render::ColorDepth::TrueColor, crate::render::look::DARK)).rows;
-    assert!(narrow.last().unwrap().contains("[esc] cancel") && narrow[narrow.len() - 2].contains("[⏎] Add"), "{narrow:#?}");
+    assert!(narrow.last().unwrap().contains("[esc] cancel") && narrow[narrow.len() - 2].contains("[enter] Add"), "{narrow:#?}");
 }

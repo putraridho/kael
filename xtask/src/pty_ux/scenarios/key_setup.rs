@@ -179,7 +179,7 @@ fn a_plain_narrow_terminal_gets_no_colour_and_no_cursor_moves(w: &World) -> R {
     if code != 0 || !escapes.is_empty() {
         fail!("exit {code}; a dumb terminal with NO_COLOR should get no colour or cursor moves, got {escapes:?}");
     }
-    if let Some(wide) = raw.split(['\r', '\n']).find(|line| line.chars().count() > 60) {
+    if let Some(wide) = strip_known_escapes(&raw).split(['\r', '\n']).find(|line| line.chars().count() > 60) {
         fail!("a line wider than the 60 columns: {wide:?}");
     }
     if read(&key_file(w))? != format!("JEV_API_KEY={KEY}\n") || raw.contains(KEY) {

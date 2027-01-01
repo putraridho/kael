@@ -1,6 +1,7 @@
 //! A line sent while the session works: a message, skill or prompt command waits in the queue;
 //! any other command never does (see [`crate::command::while_working`]).
 
+use kael_shared::domain::kbd::{text, word};
 use super::*;
 use crate::command::while_working::{leaves_conversation, while_working, WhileWorking};
 use crate::command::Command;
@@ -100,7 +101,7 @@ impl App {
             self.menu_closed_for = None;
         }
         self.queue.push_back(text);
-        self.notice = Some(("Already sent to the running turn, so it can't be taken back. Esc stops the turn without it".to_string(), Instant::now()));
+        self.notice = Some((text!("Already sent to the running turn, so it can't be taken back. ", word::ESC, " stops the turn without it").to_string(), Instant::now()));
     }
 
     /// What to say at once, rather than after the turn, of a `/word` that is no command, custom

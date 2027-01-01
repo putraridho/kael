@@ -17,7 +17,7 @@
 //! Greets people
 //! on: claude, grok · needs your yes: codex
 //!
-//! [↑↓] move   [⏎] open   [esc] close
+//! [↑↓] move   [enter] open   [esc] close
 //! ```
 //!
 //! A plugin is added on two pages of their own ([`adding`]), and there is one each to delete it

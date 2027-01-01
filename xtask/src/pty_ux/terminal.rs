@@ -19,8 +19,8 @@ pub(crate) fn bin() -> std::path::PathBuf {
 /// The status line's mode word, followed by the gap before what's happening.
 const MODE_WORDS: [&str; 5] = ["EDIT   ", "ASK   ", "PLAN   ", "AUTO   ", "SHELL   "];
 
-/// The status line's keys while a turn runs: `[⏎] queue` (` ⏎  queue` with colour).
-pub(crate) static QUEUE_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"⏎\]? +queue").unwrap());
+/// The status line's keys while a turn runs: `[enter] queue` (` enter  queue` with colour), return on a Mac.
+pub(crate) static QUEUE_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:enter|return)\]? +queue").unwrap());
 /// The working row's stop keycap: `[esc] stop` with colour off, ` esc  stop` with it.
 pub(crate) static STOP_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"esc\]? +stop").unwrap());
 /// The working row's dot meter and clock: `●●●○○  12s`.

@@ -81,7 +81,7 @@ fn the_resume_list_previews_a_claude_code_chat_and_reads_it(w: &World) -> R {
     p.send("/resume\r")?;
     on_screen(&mut p, "started in Claude Code", 10, "the preview, with the app")?;
     on_screen(&mut p, "It links twice.", 5, "the preview of the chat")?;
-    on_screen(&mut p, "⏎  read", 5, "what Enter does")?;
+    on_screen(&mut p, if cfg!(target_os = "macos") { "return  read" } else { "enter  read" }, 5, "what Enter does")?;
     p.send("\r")?;
     on_screen(&mut p, "reading a chat from Claude Code", 10, "the chat, open")?;
     still_only_read(w, &file)?;

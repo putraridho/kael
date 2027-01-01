@@ -29,6 +29,7 @@ mod worker_view;
 #[cfg(test)]
 mod tests;
 
+use kael_shared::domain::kbd::{cap, text};
 use std::time::Instant;
 
 use crate::app::screen_state::App;
@@ -110,7 +111,7 @@ fn keep_bottom(frame: &mut Frame, height: usize) {
 
 /// The last row while something else stands where a question would.
 fn question_waits(w: usize, style: Style) -> String {
-    truncate_to_width(&crate::render::notice(Notice::NeedsYou, "Kael waits for an answer from you: esc closes this and shows it", style), w)
+    truncate_to_width(&crate::render::notice(Notice::NeedsYou, text!("Kael waits for an answer from you: ", cap::ESC, " closes this and shows it"), style), w)
 }
 
 /// The footer while a question of Kael's own waits behind a message that is being written.

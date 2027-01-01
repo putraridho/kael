@@ -2,6 +2,7 @@
 //! or Ctrl-C, stops the running turn; without one, Esc closes the menu. Without the full
 //! screen there is no room for it, so Esc twice stops the workers when no turn runs.
 
+use kael_shared::domain::kbd::cap;
 use super::*;
 use crate::input::list_cursor::ListCursor;
 use crate::views::agent_orch::stop::{choices, Choice};
@@ -43,7 +44,7 @@ impl App {
         } else {
             let n = self.running_workers();
             self.stop_workers_asked = Some(now);
-            self.notice = Some((format!("esc again stops {}", if n == 1 { "the worker".into() } else { format!("all {n} workers") }), now));
+            self.notice = Some((format!("{esc} again stops {}", if n == 1 { "the worker".into() } else { format!("all {n} workers") }, esc = cap::ESC), now));
         }
         Vec::new()
     }

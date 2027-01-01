@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use kael_shared::domain::kbd::{text, word};
 use crate::app::extension_cli::ExtAction;
 use kael_checks::interface::Builtin;
 use crate::app::headless_output::OutputFormat;
@@ -354,7 +355,7 @@ fn prompt_source(value: String) -> Result<PromptSource, UsageError> {
 }
 
 /// `--help`.
-pub const HELP: &str = "Kael: a coding agent that routes each turn across the AI coding tools you have
+pub const HELP: &str = text!("Kael: a coding agent that routes each turn across the AI coding tools you have
 
 USAGE:
   kael [options] [project-dir]   start in project-dir (default: the current directory)
@@ -383,7 +384,7 @@ USAGE:
 OPTIONS:
   -p, --print <prompt>   run one turn, print only the answer on stdout (progress goes to
                          stderr); `-p -` reads the prompt from stdin. Exit code: 0 answered,
-                         1 failed, 130 stopped with Ctrl-C
+                         1 failed, 130 stopped with ", word::CTRL_C, "
   -c, --continue         resume the saved session of this directory
   -m, --model <target>   start pinned to a model or provider, as /model (codex, opus,
                          claude:claude-sonnet-5-5, auto)
@@ -391,7 +392,7 @@ OPTIONS:
       --output-format <f>  with -p: `text` (default) or `json`: one object with the status,
                          answer, model, usage and changed files
       --every <schedule> with -p: run the prompt again on a schedule: 10m, 2h, or a cron
-                         expression in quotes (UTC); stop with Ctrl-C or --times <n>
+                         expression in quotes (UTC); stop with ", word::CTRL_C, " or --times <n>
       --profile <name>   settings bundle: profiles/<name>.env in the config folder
                          (~/.config/jev-code); config.env and .jev/config.env also apply
       --no-color         no colours or styling (also: NO_COLOR=1)
@@ -400,10 +401,11 @@ OPTIONS:
   -h, --help             this text
   -v, -V, --version      version
 
-IN SESSION: type /help for the commands and keys. Tab completes commands, models and
-@paths; Esc or Ctrl-C stops the running turn (Ctrl-C twice at the prompt, or Ctrl-D, to
-exit); Alt-Enter or \\ then Enter adds a line; Enter while a turn runs queues the message;
-!command runs a shell command; drop a file or image into the terminal to attach it.
+IN SESSION: type /help for the commands and keys. ", word::TAB, " completes commands, models and
+@paths; ", word::ESC, " or ", word::CTRL_C, " stops the running turn (", word::CTRL_C, " twice at the prompt, or ", word::CTRL_D, ", to
+exit); ", word::ALT_ENTER, " or \\ then ", word::ENTER, " adds a line; ", word::ENTER, " while a turn runs queues the
+message; !command runs a shell command; drop a file or image into the terminal to
+attach it.
 
 A provider is used only if it is installed and logged in (or has its key), is not
 cooling down after a usage limit, and its billing is allowed. When a turn hits a limit
@@ -448,8 +450,8 @@ ENVIRONMENT (each may also be a KEY=VALUE line in ~/.kael.env):
 Every setting, with its default:
   https://github.com/putraridho/kael/blob/main/docs/configuration.md
 
-A first session asks before every edit and command; /mode or Shift-Tab changes that and is kept.
-Use Kael inside a git repo: /undo puts back what the last turn changed.";
+A first session asks before every edit and command; /mode or ", word::SHIFT_TAB, " changes that and is kept.
+Use Kael inside a git repo: /undo puts back what the last turn changed.");
 
 #[cfg(test)]
 mod tests {

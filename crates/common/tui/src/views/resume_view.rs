@@ -8,7 +8,7 @@
 //!                                                ┊
 //! TODAY                                          ┊ you    why does the watch test
 //! ▸ Fix flaky watch test       12 turns · 09:41  ┊        flake on macOS?
-//! [↑↓] move [⏎] continue [ctrl p] pin [ctrl t] tag [del] archive [esc] close
+//! [↑↓] move [enter] continue [ctrl p] pin [ctrl t] tag [del] archive [esc] close
 //! ```
 //!
 //! Typing searches; Ctrl-P pins or unpins, Ctrl-T asks for a tag (Enter saves it, Esc drops
@@ -16,6 +16,7 @@
 //! marks are applied by the command once the view closes, whatever was chosen. A chat that was
 //! started in a provider's own app takes none: it is not Kael's.
 
+use kael_shared::domain::kbd::cap;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -199,12 +200,12 @@ impl ResumeView {
 
     fn keys_row(&self, width: usize, lk: &Look) -> String {
         if self.tagging.is_some() {
-            return keys(&[("⏎", "save tag"), ("esc", "never mind")], width, lk);
+            return keys(&[(cap::ENTER, "save tag"), (cap::ESC, "never mind")], width, lk);
         }
         if self.selected().is_some_and(|e| e.app.is_some()) {
-            return keys(&[("↑↓", "move"), ("⏎", "read"), ("esc", "close")], width, lk);
+            return keys(&[(cap::UP_DOWN, "move"), (cap::ENTER, "read"), (cap::ESC, "close")], width, lk);
         }
-        keys(&[("↑↓", "move"), ("⏎", "continue"), ("ctrl p", "pin"), ("ctrl t", "tag"), ("del", "archive"), ("esc", "close")], width, lk)
+        keys(&[(cap::UP_DOWN, "move"), (cap::ENTER, "continue"), (cap::CTRL_P, "pin"), (cap::CTRL_T, "tag"), (cap::DEL, "archive"), (cap::ESC, "close")], width, lk)
     }
 }
 
@@ -347,7 +348,7 @@ mod tests {
         assert!(rows[1].ends_with("┊ 2 turns · codex 2"), "{rows:#?}");
         assert!(rows.iter().any(|r| r.ends_with("┊ you    why does the watch test flake?")), "{rows:#?}");
         assert!(rows.iter().any(|r| r.ends_with("┊ codex  waits with a timeout now")), "{rows:#?}");
-        assert!(rows[23].starts_with("[↑↓] move   [⏎] continue   [ctrl p] pin   [ctrl t] tag   [del] archive   [esc] close"), "{rows:#?}");
+        assert!(rows[23].starts_with("[↑↓] move   [enter] continue   [ctrl p] pin   [ctrl t] tag   [del] archive   [esc] close"), "{rows:#?}");
         assert!(rows.iter().all(|r| display_width(r) <= 110));
         let narrow = view().draw(70, 30, &lk()).rows;
         assert!(narrow.iter().any(|r| r.starts_with("┄┄┄")) && narrow.iter().all(|r| display_width(r) <= 70), "{narrow:#?}");
@@ -382,7 +383,7 @@ mod tests {
         v.key(&ctrl_key('p'));
         assert!(v.draw(110, 24, &lk()).rows.iter().any(|r| r.contains("pinned · 2 turns")));
         v.key(&ctrl_key('t'));
-        assert!(v.draw(110, 24, &lk()).rows[23].starts_with("[⏎] save tag"));
+        assert!(v.draw(110, 24, &lk()).rows[23].starts_with("[enter] save tag"));
         for c in "#Flaky".chars() {
             v.key(&plain(KeyCode::Char(c)));
         }
@@ -404,7 +405,7 @@ mod tests {
         let mut v = ResumeView::new(vec![theirs, entry("debounce", 7)], NOW, 10, (HashSet::new(), HashMap::new()), Box::new(|_: &Path| vec![turn("typed in codex", "done")]));
         let rows = v.draw(110, 24, &lk()).rows;
         assert!(rows[1].ends_with("┊ started in Codex"), "{rows:#?}");
-        assert!(rows[23].starts_with("[↑↓] move   [⏎] read   [esc] close"), "{rows:#?}");
+        assert!(rows[23].starts_with("[↑↓] move   [enter] read   [esc] close"), "{rows:#?}");
         v.key(&ctrl_key('p'));
         v.key(&ctrl_key('t'));
         v.key(&plain(KeyCode::Delete));

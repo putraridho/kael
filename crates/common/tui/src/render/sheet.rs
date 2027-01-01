@@ -7,11 +7,11 @@
 //! › /mo
 //! ────────────────────────────────────────────
 //! MODEL
-//! ▸ Pin a model or provider            /model
+//! ▸ Pin or toggle a model              /model
 //!   Set how hard the model thinks     /effort
 //! ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 //! /model [target]
-//! [↑↓] move   [tab] complete   [⏎] run   [esc] close
+//! [↑↓] move   [tab] complete   [enter] run   [esc] close
 //! ```
 //!
 //! Top to bottom: the title set into one bright rule, an optional `›` filter, a secondary
@@ -313,7 +313,7 @@ mod card_tests {
             right: "test".into(),
             about: Some("runs the project's own command".into()),
             body: vec!["cargo build".into(), String::new(), "cargo test".into()],
-            keys: vec![("⏎", "run"), ("esc", "cancel")],
+            keys: vec![("enter", "run"), ("esc", "cancel")],
             ..Sheet::default()
         };
         let rows = sheet(&card, 44, &plain());
@@ -325,7 +325,7 @@ mod card_tests {
                 "┊ cargo build",
                 "┊ ",
                 "┊ cargo test",
-                "[⏎] run   [esc] cancel",
+                "[enter] run   [esc] cancel",
             ]
         );
     }

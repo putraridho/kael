@@ -162,17 +162,17 @@ fn the_keys_are_the_ones_that_work_and_the_way_out_always_fits() {
     let team = team();
     let mut state = State::open(&team);
     let rows = state.listed(&team);
-    assert_eq!(keys_row(&state, &rows, true, Some(true), 200, &lk()), "[y] allow   [n] refuse   [⏎] open   [s] stop   [↑↓] move   [/] find   [esc] close");
-    assert_eq!(keys_row(&state, &rows, true, Some(false), 60, &lk()), "[⏎] read it all   [s] stop   [↑↓] move   [esc] close", "no answer before it was read");
-    for (width, last) in [(65, "[s] stop   [esc] close"), (52, "[⏎] open   [esc] close"), (12, "[esc] close")] {
+    assert_eq!(keys_row(&state, &rows, true, Some(true), 200, &lk()), "[y] allow   [n] refuse   [enter] open   [s] stop   [↑↓] move   [/] find   [esc] close");
+    assert_eq!(keys_row(&state, &rows, true, Some(false), 60, &lk()), "[enter] read it all   [s] stop   [↑↓] move   [esc] close", "no answer before it was read");
+    for (width, last) in [(65, "[s] stop   [esc] close"), (52, "[enter] open   [esc] close"), (12, "[esc] close")] {
         let narrow = keys_row(&state, &rows, true, Some(true), width, &lk());
         assert!(narrow.ends_with(last), "{width}: {narrow}");
     }
     state.step(&rows, isize::MAX);
-    assert_eq!(keys_row(&state, &rows, true, None, 200, &lk()), "[⏎] read   [↑↓] move   [/] find   [esc] close");
+    assert_eq!(keys_row(&state, &rows, true, None, 200, &lk()), "[enter] read   [↑↓] move   [/] find   [esc] close");
     state.at = At::Switch;
-    assert!(keys_row(&state, &rows, true, None, 200, &lk()).starts_with("[⏎] turn off"));
-    assert!(keys_row(&state, &rows, false, None, 200, &lk()).starts_with("[⏎] turn on"));
+    assert!(keys_row(&state, &rows, true, None, 200, &lk()).starts_with("[enter] turn off"));
+    assert!(keys_row(&state, &rows, false, None, 200, &lk()).starts_with("[enter] turn on"));
 }
 
 #[test]

@@ -2,8 +2,10 @@
 //! `/keys` (or `?` on an empty box) is the key cheat sheet, `/whatsnew` shows the changelog.
 //! Every screen is a pure function of the command table and the embedded changelog.
 
+use kael_shared::domain::kbd::{text, word};
 use crate::render::look::Look;
-use crate::render::{command_usage, display_width, truncate_to_width, wrap_to_width, Style, COMMANDS, KEYS, MIN_WIDTH};
+use crate::render::{command_usage, display_width, truncate_to_width, wrap_to_width, Style, COMMANDS, MIN_WIDTH};
+use kael_shared::domain::kbd::shortcuts::KEYS;
 
 /// The changelog, newest version first; each version starts with a `## <version>` line.
 const CHANGELOG: &str = include_str!("../../../../../docs/CHANGELOG.md");
@@ -121,10 +123,10 @@ pub fn help_search(query: &str, style: Style, width: usize) -> String {
 pub const TIPS: [&str; 9] = [
     "Type / to see every command; keep typing to narrow the list.",
     "Type @ then a few letters of a file name: the letters may be scattered (`@ctl` finds `controller.rs`).",
-    "Shift-Tab cycles the mode: ask, plan, auto (/mode edit picks the fourth). Plan mode reads and thinks but changes nothing.",
+    text!(word::SHIFT_TAB, " cycles the mode: ask, plan, auto (/mode edit picks the fourth). Plan mode reads and thinks but changes nothing."),
     "/why explains why the router picked the last turn's model; /model pins one.",
     "/undo puts back the files the last turn changed; /diff shows them first.",
-    "Esc stops a running turn and sends what you typed right after it.",
+    text!(word::ESC, " stops a running turn and sends what you typed right after it."),
     "Start a command with ! to run it in the shell; the output goes with your next message.",
     "/compact frees context when the CONTEXT meter says it is filling up.",
     "Set JEV_VIM=1 for vim keys in the input box, JEV_REDUCED_MOTION=1 for a still screen, JEV_THEME=light|dark|mono for the theme.",

@@ -14,6 +14,7 @@
 //! where the CLI itself denies what is not allowed.
 
 
+use kael_shared::domain::kbd::{text, word};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -46,10 +47,10 @@ mod tests;
 /// The note in full, with `$questions`: what the model is told about asking the user.
 macro_rules! session_note {
     ($questions:literal) => {
-        concat!(
+        text!(
             "You are running inside Kael, a terminal router for coding models, not in the Claude Code terminal UI. ",
             "When a tool call needs approval, Kael asks the user in the terminal by itself: just make the call, and if it is denied, say what you need and why. ",
-            "The user manages permission rules with Kael's /permissions command and the permission mode (ask, edit, plan, auto) with /mode or Shift+Tab. ",
+            "The user manages permission rules with Kael's /permissions command and the permission mode (ask, edit, plan, auto) with /mode or ", word::SHIFT_TAB, ". ",
             "Never tell the user to use Claude Code interface features such as /config or plugin commands: Kael does not have them. ",
             "Read and change files with Read and Edit, not sed or heredocs; search with Grep or Glob if you have them, else grep or find. Keep shell commands plain: scripts are asked about every time. ",
             $questions,

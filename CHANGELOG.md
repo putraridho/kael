@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Keys are named in words, as on your own keyboard.** Hints read `[enter]`, `[backspace]` and `[alt+enter]` instead of `⏎`, `⌫` and `alt ⏎` (arrows stay arrows), and on a Mac they read `return`, `delete` and `option`. Each key now has one name on every screen, in `--help`, and in `kael party`. The keybindings file also takes `option-` and `return`.
+
 - **Added per-model routing toggles (`/model <provider>:<model> on|off`, and `Tab` in the `/model` picker).** Individual models can now be disabled or re-enabled for auto-routing, failover, and workers (saved in `<state_dir>/models-off`), and the `/settings` `Model` row shows how many models are disabled.
 
 - **Added zero-token diff slop & test-tampering checks (`kael check diff-slop`, pre-merge/pre-grill gates, and slop-aware `grill`).** Worker diffs and `merge` calls are scanned in Rust before auto-merging or grilling for suppressed lints/types, skipped or weakened tests, oversized or out-of-scope diffs, single-use wrappers, and cross-worker duplicate helpers; concurrent non-messaging workers naming overlapping files fail fast, and `grill` reviewers now explicitly reject unrequested extras and duplicate helpers.

@@ -1,6 +1,7 @@
 //! `-p --output-format json`: the same one turn as [`Repl::one_shot`], with the result as a
 //! JSON object on stdout instead of the answer text. (Its test is in `repl.rs`, with the rig.)
 
+use kael_shared::domain::kbd::word;
 use crate::render::Notice;
 use std::future::Future;
 use std::pin::Pin;
@@ -41,7 +42,7 @@ impl Repl {
                 self.console.err(&format!("  {} the schedule never fires again", Notice::NeedsYou.paint(style)));
                 return code;
             };
-            self.console.err(&style.dim(&format!("  run {run} {}; next in {}s (Ctrl-C stops)", if code == 0 { "answered" } else { "failed" }, delay.as_secs())));
+            self.console.err(&style.dim(&format!("  run {run} {}; next in {}s ({ctrl_c} stops)", if code == 0 { "answered" } else { "failed" }, delay.as_secs(), ctrl_c = word::CTRL_C)));
             interrupt.drain();
             let stopped = tokio::select! {
                 () = (pause)(delay) => false,

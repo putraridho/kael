@@ -84,8 +84,21 @@ async fn a_settings_file_that_cannot_be_read_is_named_under_the_plugins() {
     assert!(text.contains(".claude/settings.json is not valid JSON, so Kael can't tell all of what is installed and on"), "{text}");
 }
 
+/// In a home folder of its own: the person's own plugins bring good ones.
+#[test]
+fn skill_as_text_names_a_broken_skill_when_there_is_no_good_one() {
+    let home = kael_testkit::scratch_dir::scratch_dir("repl", "skill-broken-home");
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "repl::session::tests::extension_tests::names_a_broken_skill_in_a_home", "--ignored", "--nocapture"])
+        .envs([("HOME", ""), ("CLAUDE_CONFIG_DIR", ".claude"), ("CODEX_HOME", ".codex"), ("GROK_HOME", ".grok"), ("KAEL_CONFIG_DIR", "kael"), ("XDG_STATE_HOME", "state")].map(|(name, path)| (name, home.join(path))))
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+}
+
 #[tokio::test]
-async fn skill_as_text_names_a_broken_skill_when_there_is_no_good_one() {
+#[ignore = "run by skill_as_text_names_a_broken_skill_when_there_is_no_good_one"]
+async fn names_a_broken_skill_in_a_home() {
     let mut r = rig("skill-broken", ECHO_PROMPT);
     write_ext(&r, ".kael/skills/empty/SKILL.md", "---\ndescription: x\n---\n");
     run(&mut r, "/skill").await;

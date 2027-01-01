@@ -22,9 +22,9 @@ fn the_idle_screen_is_the_header_the_prompt_on_its_underline_and_the_status_line
 fn a_shell_command_shows_after_an_amber_dollar_and_the_status_line_says_shell() {
     let mut a = app();
     typed(&mut a, "!npm run lint");
-    let f = render(&a, 70, Instant::now(), OFF);
+    let f = render(&a, 90, Instant::now(), OFF);
     assert_eq!(f.rows[1], "$ npm run lint");
-    assert!(f.rows[3].starts_with("SHELL   runs in /nonexistent") && f.rows[3].ends_with("[⏎] run   [⌫] on empty: back to chat"), "{}", f.rows[3]);
+    assert!(f.rows[3].starts_with("SHELL   runs in /nonexistent") && f.rows[3].ends_with("[enter] run   [backspace] on empty: back to chat"), "{}", f.rows[3]);
     assert_eq!(f.cursor, Some((1, 14)), "the cursor stays after the command, the `!` left off");
     let on = render(&a, 70, Instant::now(), ON);
     assert!(on.rows[1].starts_with(&format!("{DECIDE}${RESET}")) && on.rows[3].starts_with(&format!("{DECIDE}SHELL{RESET}")), "{:?}", on.rows);
@@ -64,7 +64,7 @@ fn typing_a_slash_opens_the_menu_above_the_box_with_names_and_descriptions() {
     assert_eq!(f.rows[2..dashed].iter().filter(|r| r.starts_with("▸ ") || r.starts_with("  ")).count(), MENU_ROWS);
     assert_eq!(f.rows[dashed + 1], "/model [target]", "the detail names the selected command with its arguments: {s}");
     assert_eq!(f.rows[dashed + 2..dashed + 4].join(" "), "Pin a model or provider, auto to let the router choose, or <provider>:<model> on|off to enable or disable a model in routing", "the whole sentence over two rows, without backticks");
-    assert!(f.rows[box_top - 1].starts_with("[↑↓] move   [⏎] run   [esc] close") && f.rows[box_top - 1].ends_with(&format!(" {} commands", crate::render::COMMANDS.len())), "keycaps and the count close the menu: {s}");
+    assert!(f.rows[box_top - 1].starts_with("[↑↓] move   [enter] run   [esc] close") && f.rows[box_top - 1].ends_with(&format!(" {} commands", crate::render::COMMANDS.len())), "keycaps and the count close the menu: {s}");
     assert!(f.rows[2..dashed].iter().all(|r| !r.contains('`') && display_width(r) <= 79), "short rows, no backticks: {s}");
     a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), Instant::now());
     assert!(screen(&a, 80).contains("\n/provider auto|off\n"), "the detail follows the selection");

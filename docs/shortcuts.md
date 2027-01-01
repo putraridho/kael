@@ -1,6 +1,10 @@
 # Shortcut reference
 
-`/help` shows the same table; it is generated from one list in `crates/common/tui/src/command_table.rs`.
+`/help` shows the same table; it is generated from one list in `crates/common/shared/src/domain/kbd/shortcuts.rs`.
+
+Kael names keys as the keyboard of your system does. This page uses the names on Windows and Linux; on a Mac
+Kael shows `Return` for Enter, `Option` for Alt, `Delete` for Backspace and `Fn-Delete` for Delete. Ctrl, Shift, Tab and
+Esc are the same everywhere (Kael never uses Command). Over SSH you see the names of the system that Kael runs on.
 
 | Key                            | What it does                                                                                                                                  |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |

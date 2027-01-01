@@ -1,8 +1,9 @@
 //! `/providers` to choose from on the full screen: the same marks and columns as the printed
-//! table ([`crate::render::provider_view`]), ⏎ uses a ready provider (`/model <provider>`)
+//! table ([`crate::render::provider_view`]), enter uses a ready provider (`/model <provider>`)
 //! or shows how to fix one that is not (`/doctor`), `t` turns the selected one off or back on
 //! (`/providers <name> off|on`), and `r` checks them all again (`/providers refresh`).
 
+use kael_shared::domain::kbd::{cap, text};
 use crate::render::look::{Look, Role};
 use crate::render::picker::{Binding, Choice, PickAction, PickKey, Picker};
 use crate::render::provider_view::{columns, readiness, row_mark, AvailRow};
@@ -39,11 +40,11 @@ pub fn providers_picker(rows: &[AvailRow], notes: Vec<String>, lk: &Look) -> Pic
                 _ => Tone::Plain,
             };
             let (run, does) = if r.off {
-                (switch_line(r), format!("⏎ turns {} back on", r.provider))
+                (switch_line(r), format!("{enter} turns {} back on", r.provider, enter = cap::ENTER))
             } else if ready {
-                (format!("/model {}", r.provider), format!("⏎ pins {}: every turn goes to one of its models", r.provider))
+                (format!("/model {}", r.provider), format!("{enter} pins {}: every turn goes to one of its models", r.provider, enter = cap::ENTER))
             } else {
-                ("/doctor".to_string(), "⏎ runs /doctor, which says how to fix it".to_string())
+                ("/doctor".to_string(), text!(cap::ENTER, " runs /doctor, which says how to fix it").to_string())
             };
             let toggle = if r.off { "t turns it back on" } else { "t turns it off: routing, the planner and workers leave it out" };
             let detail = vec![lk.ink(&format!("{} · {state}", r.provider)), lk.secondary(&does), lk.secondary(toggle)];
@@ -112,6 +113,6 @@ mod tests {
         assert_eq!(rows[3], "▸ ● claude  claude  yes    —     ready");
         assert!(rows[4].starts_with("  ◌ codex   codex   no     —     not logged in"), "{rows:#?}");
         assert!(rows.iter().any(|r| r == "override: x"));
-        assert_eq!(rows.last().unwrap(), "[↑↓] move   [⏎] use or fix   [t] on/off   [r] refresh   [esc] close");
+        assert_eq!(rows.last().unwrap(), "[enter] use or fix   [t] on/off   [r] refresh   [esc] close");
     }
 }

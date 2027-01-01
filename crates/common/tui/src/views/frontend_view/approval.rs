@@ -5,6 +5,7 @@
 //! (`▸ [y] Allow once   [a] Always for …   [n] No, and say why`): `▸` and ink on the selected
 //! one, the rest secondary. No raised band and no bar: amber means the person decides.
 
+use kael_shared::domain::kbd::cap;
 use kael_approval::domain::mode::Mode;
 use super::theme::Theme;
 use super::squeeze::{tightest, Tight};
@@ -98,7 +99,7 @@ fn approval_rows(a: &crate::app::screen_state::Approval, mode: Mode, w: usize, t
     }
     let below = body.len().saturating_sub(first + window);
     if first > 0 || below > 0 {
-        rows.push(truncate_to_width(&format!("{INDENT}  {}", lk.faint(&format!("… {} more lines · pgup/pgdn to scroll", first + below))), w));
+        rows.push(truncate_to_width(&format!("{INDENT}  {}", lk.faint(&format!("… {} more lines · {}/{} to scroll", first + below, cap::PAGE_UP, cap::PAGE_DOWN))), w));
     }
     for note in &a.notes {
         let lines = wrap_to_width(&crate::render::clean(note), inner).iter().map(|line| truncate_to_width(&format!("{INDENT}  {}", lk.secondary(line)), w)).collect();
@@ -126,7 +127,7 @@ fn approval_rows(a: &crate::app::screen_state::Approval, mode: Mode, w: usize, t
         rows.extend(t.aside(lines, w));
     }
     if t.keys {
-        rows.push(waiting_row(mode, &[("←→", "choose"), ("⏎", "confirm"), ("esc", "no")], w, lk));
+        rows.push(waiting_row(mode, &[(cap::LEFT_RIGHT, "choose"), (cap::ENTER, "confirm"), (cap::ESC, "no")], w, lk));
     }
     rows
 }
@@ -159,7 +160,7 @@ fn confirm_rows_in(question: &str, selected: usize, mode: Mode, width: usize, t:
     ];
     rows.extend(choice_rows(&choices, width, lk));
     if t.keys {
-        rows.push(waiting_row(mode, &[("←→", "choose"), ("⏎", "confirm"), ("esc", "no")], width, lk));
+        rows.push(waiting_row(mode, &[(cap::LEFT_RIGHT, "choose"), (cap::ENTER, "confirm"), (cap::ESC, "no")], width, lk));
     }
     rows
 }
@@ -202,10 +203,10 @@ mod tests {
         assert!(rows[0].starts_with("── CONFIRM ─"), "{rows:?}");
         assert_eq!(rows[2], "  Discard the draft?");
         assert_eq!(rows[4], "    [y] Yes    ▸ [n] No");
-        assert!(rows[5].ends_with("[←→] choose   [⏎] confirm   [esc] no"), "{rows:?}");
+        assert!(rows[5].ends_with("[←→] choose   [enter] confirm   [esc] no"), "{rows:?}");
         assert!(rows[5].starts_with("PLAN   waiting for your answer"), "the status line says the mode and what waits: {rows:?}");
         let narrow = confirm_rows_in("Discard?", 1, Mode::Plan, 40, Tight::LOOSE, &plain());
-        assert_eq!(narrow.last().unwrap(), "[←→] choose   [⏎] confirm   [esc] no", "keys first when narrow");
+        assert_eq!(narrow.last().unwrap(), "[←→] choose   [enter] confirm   [esc] no", "keys first when narrow");
         for w in [1, 10, 30] {
             assert!(confirm_rows_in("Discard the draft?", 0, Mode::Plan, w, Tight::LOOSE, &plain()).iter().all(|r| display_width(r) <= w.max(1) || r.is_empty()));
         }

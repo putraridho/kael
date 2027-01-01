@@ -29,7 +29,8 @@ impl UserAction {
     }
 }
 
-/// A key and its modifiers, as written in the file.
+/// A key and its modifiers, as written in the file. A Mac's names (`option-`, `return`) are read on
+/// every system, as `alt-` and `enter` are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Chord {
     code: KeyCode,
@@ -44,7 +45,7 @@ fn parse_chord(text: &str) -> Option<Chord> {
         if let Some(r) = rest.strip_prefix("ctrl-") {
             modifiers |= KeyModifiers::CONTROL;
             rest = r;
-        } else if let Some(r) = rest.strip_prefix("alt-") {
+        } else if let Some(r) = rest.strip_prefix("alt-").or_else(|| rest.strip_prefix("option-")) {
             modifiers |= KeyModifiers::ALT;
             rest = r;
         } else if let Some(r) = rest.strip_prefix("shift-").filter(|r| *r != "tab") {
@@ -60,7 +61,7 @@ fn parse_chord(text: &str) -> Option<Chord> {
             modifiers |= KeyModifiers::SHIFT;
             KeyCode::BackTab
         }
-        "enter" => KeyCode::Enter,
+        "enter" | "return" => KeyCode::Enter,
         "esc" => KeyCode::Esc,
         "space" => KeyCode::Char(' '),
         f if f.starts_with('f') && f.len() > 1 => KeyCode::F(f[1..].parse().ok().filter(|n| (1..=12).contains(n))?),
@@ -142,6 +143,13 @@ mod tests {
 
     fn press(code: KeyCode, m: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, m)
+    }
+
+    #[test]
+    fn a_macs_names_are_the_same_keys() {
+        for (mac, pc) in [("option-g", "alt-g"), ("ctrl-option-x", "ctrl-alt-x"), ("return", "enter"), ("Option-Return", "Alt-Enter")] {
+            assert!(parse_chord(mac).is_some() && parse_chord(mac) == parse_chord(pc), "{mac}");
+        }
     }
 
     #[test]

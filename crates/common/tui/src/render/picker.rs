@@ -1,7 +1,7 @@
 //! A picker: a setting sheet you choose from. `/model`, `/mode`, `/effort`,
 //! `/thinking`, `/permissions`, `/providers` and `/rewind` describe their choices once as a
 //! [`Picker`]; the full screen opens it over the dimmed screen and lets the person move with
-//! ↑↓ and choose with ⏎ (see `input::picker`), and everywhere else it is printed as the
+//! ↑↓ and choose with enter (see `input::picker`), and everywhere else it is printed as the
 //! setting sheet it always was ([`Picker::printed`]).
 //!
 //! ```text
@@ -16,12 +16,13 @@
 //! ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 //! Every turn goes to claude-opus-5-5 (claude), context up to 1M.
 //!
-//! [↑↓] move   [⏎] use   [esc] close
+//! [↑↓] move   [enter] use   [esc] close
 //! ```
 //!
 //! A choice says what it does as the line a person would type (`/model claude`), so choosing
 //! runs exactly what typing it runs.
 
+use kael_shared::domain::kbd::cap;
 use crate::render::look::{self, Look};
 use crate::render::sheet::{self, Group, Sheet, SheetRow, Tone};
 use crate::render::{display_width, strip_ansi, truncate_to_width};
@@ -36,12 +37,12 @@ pub enum PickKey {
 }
 
 impl PickKey {
-    /// How its keycap reads: `⏎`, `⌫`, `tab`, `r`.
+    /// How its keycap reads: `enter`, `backspace`, `tab`, `r`.
     pub fn cap(self) -> String {
         match self {
-            PickKey::Enter => "⏎".into(),
-            PickKey::Backspace => "⌫".into(),
-            PickKey::Tab => "tab".into(),
+            PickKey::Enter => cap::ENTER.into(),
+            PickKey::Backspace => cap::BACKSPACE.into(),
+            PickKey::Tab => cap::TAB.into(),
             PickKey::Char(c) => c.to_string(),
         }
     }
@@ -164,7 +165,7 @@ pub struct Picker {
     /// Below the dashed rule when the selected choice has no detail of its own.
     pub detail: Vec<String>,
     pub bindings: Vec<Binding>,
-    /// What ⏎ is called on the keys row (`use`, `rewind`).
+    /// What enter is called on the keys row (`use`, `rewind`).
     pub enter: String,
     /// What Esc is called (`close`, `keep`).
     pub esc: String,
@@ -250,23 +251,23 @@ fn hints(p: &Picker, v: &PickView) -> Vec<(String, String)> {
     let selected = v.visible.get(v.cursor).map(|&i| &p.choices[i]);
     let mut keys = Vec::new();
     if v.visible.len() > 1 {
-        keys.push(("↑↓".to_string(), "move".to_string()));
+        keys.push((cap::UP_DOWN.to_string(), "move".to_string()));
     }
     if p.tabs.len() > 1 {
-        keys.push(("←→".to_string(), "tab".to_string()));
+        keys.push((cap::LEFT_RIGHT.to_string(), "tab".to_string()));
     }
     if p.numbers && p.placeholder.is_none() && v.visible.len() > 1 {
         keys.push((format!("1-{}", v.visible.len().min(9)), "pick".to_string()));
     }
     if selected.is_some_and(|c| c.action(PickKey::Enter).is_some()) {
-        keys.push(("⏎".to_string(), p.enter.clone()));
+        keys.push((cap::ENTER.to_string(), p.enter.clone()));
     }
     for b in p.bindings.iter().filter(|b| b.tab.is_none_or(|t| t == v.tab)) {
         if b.action.is_some() || selected.is_some_and(|c| c.action(b.key).is_some()) {
             keys.push((b.key.cap(), b.label.clone()));
         }
     }
-    keys.push(("esc".to_string(), p.esc.clone()));
+    keys.push((cap::ESC.to_string(), p.esc.clone()));
     keys
 }
 
@@ -394,11 +395,11 @@ mod tests {
                 "  edit  edits apply                  now",
                 "  auto  runs everything",
                 "",
-                "[1-3] pick   [⏎] use   [esc] keep",
+                "[1-3] pick   [enter] use   [esc] keep",
             ]
         );
         let wide = interactive(&p, &PickView { filter: "", tab: 0, visible: &visible, cursor: 0 }, 60, 30, &plain());
-        assert_eq!(wide.last().unwrap(), "[↑↓] move   [1-3] pick   [⏎] use   [esc] keep", "the moving keys give way first");
+        assert_eq!(wide.last().unwrap(), "[↑↓] move   [1-3] pick   [enter] use   [esc] keep", "the moving keys give way first");
     }
 
     #[test]
@@ -407,7 +408,7 @@ mod tests {
         let rows = interactive(&p, &PickView { filter: "zzz", tab: 0, visible: &[], cursor: 0 }, 40, 30, &plain());
         assert_eq!(rows[2], "› zzz");
         assert!(rows.iter().any(|r| r.trim() == "nothing matches"), "{rows:#?}");
-        assert!(!rows.last().unwrap().contains("[⏎]"), "no choice, no enter: {rows:#?}");
+        assert!(!rows.last().unwrap().contains("[enter]"), "no choice, no enter: {rows:#?}");
         assert!(!rows.last().unwrap().contains("pick"), "a filtered picker has no number keys");
     }
 
@@ -441,7 +442,7 @@ mod tests {
         let rows = interactive(&p, &PickView { filter: "", tab: 0, visible: &visible, cursor: 0 }, 70, 30, &plain());
         assert_eq!(rows[2], "Allowed 2   Folders 1");
         assert_eq!(rows[3], "─────────");
-        assert_eq!(rows.last().unwrap(), "[↑↓] move   [←→] tab   [⌫] remove   [n] new rule   [esc] close");
+        assert_eq!(rows.last().unwrap(), "[↑↓] move   [←→] tab   [backspace] remove   [n] new rule   [esc] close");
         let rows = interactive(&p, &PickView { filter: "", tab: 0, visible: &visible, cursor: 1 }, 60, 30, &plain());
         assert!(!rows.last().unwrap().contains("remove"), "a read-only rule cannot be removed: {rows:#?}");
     }

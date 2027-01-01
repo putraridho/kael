@@ -1,3 +1,4 @@
+use kael_shared::domain::kbd::{cap, text};
 use super::{Field, McpAddForm, Was};
 use crate::render::look::{self, Look};
 use crate::render::{display_width, truncate_to_width, wrap_to_width};
@@ -66,7 +67,7 @@ impl McpAddForm {
         rows.extend(wrap_to_width(&self.where_to(), width).iter().enumerate().map(|(at, line)| Row(later(30, at), lk.faint(line), None)));
         let leave = if self.waiting.is_empty() { "cancel" } else { "skip this one" };
         let on_ticks = matches!(self.field, Field::UseIn(_) | Field::SaveFor);
-        let mut keys = vec![("⏎", if self.was.is_some() { "Save" } else { "Add" }), ("←→ space", "choose"), ("tab", "next field"), ("esc", leave)];
+        let mut keys = vec![(cap::ENTER, if self.was.is_some() { "Save" } else { "Add" }), (text!(cap::LEFT_RIGHT, " ", cap::SPACE), "choose"), (cap::TAB, "next field"), (cap::ESC, leave)];
         if !on_ticks {
             keys.remove(1);
         }

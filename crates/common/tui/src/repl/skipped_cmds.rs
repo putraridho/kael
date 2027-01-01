@@ -1,6 +1,7 @@
 //! `/skipped`: what auto mode left out because nobody was there to say yes, and the person's yes to
 //! one of those calls, which has the model make it now.
 
+use kael_shared::domain::kbd::{text, word};
 use kael_approval::domain::auto_skip::Skipped;
 use kael_approval::domain::mode::Mode;
 use kael_approval::domain::visible_text::visible;
@@ -92,7 +93,7 @@ fn skipped_sheet(rows: &[(usize, Skipped)], dropped: usize, width: usize, lk: &L
     out.join("\n")
 }
 
-/// The list to choose from on the full screen: ⏎ runs `/skipped <number>`.
+/// The list to choose from on the full screen: enter runs `/skipped <number>`.
 fn skipped_picker(rows: &[(usize, Skipped)], dropped: usize, width: usize, lk: &Look) -> Picker {
     let w = sheet_width(width.saturating_sub(2));
     let choices = rows
@@ -102,7 +103,7 @@ fn skipped_picker(rows: &[(usize, Skipped)], dropped: usize, width: usize, lk: &
             let more = detail.len().saturating_sub(PICKER_ROWS);
             detail.truncate(PICKER_ROWS);
             if more > 0 {
-                detail.push(lk.decide(&format!("   {more} more rows: Enter shows all of it and asks first")));
+                detail.push(lk.decide(&format!("   {more} more rows: {enter} shows all of it and asks first", enter = word::ENTER)));
             }
             detail.push(format!("   {}", lk.secondary(&why(skipped))));
             let choice = Choice::new(number.to_string(), skipped.shown().join(" "), false).right(wanted_by(skipped)).detail(detail);
@@ -161,7 +162,7 @@ impl Repl {
             return Flow::Continue;
         }
         if self.engine.mode() == Mode::Plan {
-            self.say_dim("Plan mode changes nothing. Leave it first (Shift-Tab or /mode), then run this again.");
+            self.say_dim(text!("Plan mode changes nothing. Leave it first (", word::SHIFT_TAB, " or /mode), then run this again."));
             return Flow::Continue;
         }
         let rows = call_rows(&skipped, sheet_width(self.console.width()), &Look::new(self.out_style()));

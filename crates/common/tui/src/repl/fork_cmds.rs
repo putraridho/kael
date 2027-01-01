@@ -94,7 +94,7 @@ fn leaves_out(number: usize, of: usize) -> String {
     }
 }
 
-/// `/fork` to choose from on the full screen: the person's messages, newest first; ⏎ runs
+/// `/fork` to choose from on the full screen: the person's messages, newest first; enter runs
 /// `/fork <message>`.
 fn fork_picker(asked: &[AskedMessage]) -> Picker {
     let of = asked.len();

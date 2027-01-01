@@ -1,6 +1,7 @@
 //! The screens of `kael key`, built from what is known (where the key comes from, what Jev
 //! said, where it was saved) as rows in Kael's look. Pure: tests read every screen as text.
 
+use kael_shared::domain::kbd::cap;
 use std::time::Duration;
 
 use super::card::{self, Mark, Tone};
@@ -105,7 +106,7 @@ impl Ctx<'_> {
         let ([input, under], _) = card::field(typed, "", false, width, lk);
         let mut rows = vec![input, under];
         rows.extend(card::checking(pulse, took, width, lk));
-        rows.push(card::keys(&[("esc", "stop")], width, lk));
+        rows.push(card::keys(&[(cap::ESC, "stop")], width, lk));
         rows
     }
 
@@ -269,11 +270,11 @@ mod tests {
         let lk = plain();
         let ctx = Ctx { lk: &lk, name: "kael", file: "~/.kael.env" };
         let note = (Mark::Failed, "Jev turned that key down.".to_string());
-        let (rows, cursor) = ctx.typing(5, Some(&note), &[("⏎", "check and save"), ("esc", "cancel")], true, 60);
-        assert_eq!(text(&rows), format!("✗ Jev turned that key down.\n› •••••  5 characters\n{}\n[⏎] check and save   [esc] cancel", "─".repeat(60)));
+        let (rows, cursor) = ctx.typing(5, Some(&note), &[("enter", "check and save"), ("esc", "cancel")], true, 60);
+        assert_eq!(text(&rows), format!("✗ Jev turned that key down.\n› •••••  5 characters\n{}\n[enter] check and save   [esc] cancel", "─".repeat(60)));
         assert_eq!(cursor, (1, 7));
-        let (dumb, cursor) = ctx.typing(0, None, &[("⏎", "skip")], false, 60);
-        assert_eq!(text(&dumb), "[⏎] skip\n› paste your Jev key");
+        let (dumb, cursor) = ctx.typing(0, None, &[("enter", "skip")], false, 60);
+        assert_eq!(text(&dumb), "[enter] skip\n› paste your Jev key");
         assert_eq!(cursor, (1, 2), "without cursor movement the input is the last row");
     }
 
@@ -324,7 +325,7 @@ mod tests {
                     ctx.set_head(&Now::NotSet, width),
                     ctx.set_head(&set_from_file(), width),
                     ctx.welcome_head(width),
-                    ctx.typing(40, Some(&(Mark::Failed, "Jev turned that key down. Check it at console.typesafe.ai and paste it again.".into())), &[("⏎", "check and save"), ("ctrl u", "clear"), ("esc", "cancel")], true, width).0,
+                    ctx.typing(40, Some(&(Mark::Failed, "Jev turned that key down. Check it at console.typesafe.ai and paste it again.".into())), &[("enter", "check and save"), ("ctrl u", "clear"), ("esc", "cancel")], true, width).0,
                     ctx.checking(40, Role::Faint, Duration::from_secs(3), width),
                     ctx.saved("…_key", Some("Jev did not answer within 10 seconds"), true, Some("JEV_API_KEY"), width),
                     ctx.status(&Now::NotSet, width),

@@ -766,8 +766,8 @@ fn agents_shows_all_a_worker_asks_or_says_that_it_does_not_fit() {
     for (detail, w, h) in [(&huge, 140, 36), (&huge, 80, 24), (&long, 80, 12), (&long, 40, 14)] {
         let (cut, rows) = ask(detail, w, h);
         let text = rows.join("\n");
-        assert!(cut && !text.contains("allow") && text.contains("[⏎] read it all"), "{w}x{h}: {text}");
-        assert!(h < 20 || text.contains("⏎ opens the worker"), "{w}x{h}: {text}");
+        assert!(cut && !text.contains("allow") && text.contains("[enter] read it all"), "{w}x{h}: {text}");
+        assert!(h < 20 || text.contains("enter opens the worker"), "{w}x{h}: {text}");
     }
     for h in 6..40 {
         let (cut, rows) = ask("rm -rf target", 80, h);
@@ -869,10 +869,10 @@ fn agents_explains_the_switch_and_says_for_a_moment_what_a_key_did() {
     let mut a = agents_app();
     a.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), Instant::now());
     let text = render_full(&a, 130, 30, Instant::now(), OFF).0.rows.join("\n");
-    assert!(text.contains("Workers are on") && text.contains("[⏎] turn off"), "{text}");
+    assert!(text.contains("Workers are on") && text.contains("[enter] turn off"), "{text}");
     a.notice = Some(("w1: refused".into(), Instant::now()));
     let text = render_full(&a, 130, 30, Instant::now(), OFF).0.rows.join("\n");
-    assert!(text.contains("w1: refused") && !text.contains("[⏎]"), "{text}");
+    assert!(text.contains("w1: refused") && !text.contains("[enter]"), "{text}");
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Owns `kael doctor` and `kael -p`. Must not run a session.
 
+use kael_shared::domain::kbd::word;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use crate::cli_args as cli;
@@ -63,7 +64,7 @@ pub(super) async fn print_mode(args: &Args, source: &PromptSource, dir: &Path, c
     let mut sigint = match SigInt::install() {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("kael: cannot listen for Ctrl-C: {e}");
+            eprintln!("kael: cannot listen for {ctrl_c}: {e}", ctrl_c = word::CTRL_C);
             return 1;
         }
     };

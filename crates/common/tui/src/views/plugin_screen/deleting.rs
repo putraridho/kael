@@ -1,5 +1,6 @@
 //! Deleting a plugin from the AIs that have it.
 
+use kael_shared::domain::kbd::{cap, text};
 use std::path::Path;
 
 use kael_approval::domain::visible_text::visible;
@@ -97,7 +98,7 @@ impl Deleting {
     pub fn draw(&self, (shelf, plugin): (&Shelf, &Listed), said: Told, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
         let head = vec![menu_top(&format!("delete {}", title(shelf, plugin)), "", width, lk)];
         let yes = self.ticks.yes("delete it", "from", width);
-        let hints = [self.can_go().then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", if self.can_be { "keep it" } else { "back" }))];
+        let hints = [self.can_go().then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some((text!(cap::LEFT_RIGHT, " ", cap::SPACE), "choose")), Some((cap::UP_DOWN, "scroll")), Some((cap::ESC, if self.can_be { "keep it" } else { "back" }))];
         let keys = Keys::new(hints, width, lk);
         let (room, said) = said.beside(height.saturating_sub(head.len() + 2 + keys.rows), &self.reader);
         let shown = self.reader.shown(|| self.page((shelf, plugin), width, lk), width, room, self.can_go().then_some("delete it"), lk);

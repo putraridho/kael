@@ -1,6 +1,6 @@
-//! An open picker and what each key does to it: ↑↓ (and j/k) move, ⏎ chooses, Esc (or q)
+//! An open picker and what each key does to it: ↑↓ (and j/k) move, enter chooses, Esc (or q)
 //! closes, ←→ switch tabs, digits choose by number, typing filters where the picker has a
-//! filter line, and the picker's own keys (`⌫` remove, `r` refresh) do what the selected
+//! filter line, and the picker's own keys (`backspace` remove, `r` refresh) do what the selected
 //! choice says; `/` closes it and starts a command in the box. Pure: the screen carries out the [`Picked`] it returns.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

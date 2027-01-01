@@ -2,6 +2,7 @@
 //! takes a word, a click opens a link or a worker. Works on the rows drawn last
 //! ([`App::screen_rows`]), so what is selected is exactly what is on screen.
 
+use kael_shared::domain::kbd::cap;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 use super::*;
@@ -321,7 +322,7 @@ impl App {
                 crate::command::Command::Prompt(_) => messages.push(PilotMessage::Say(text.to_string())),
                 crate::command::Command::Unknown { typed, .. } => {
                     self.editor.set(text);
-                    self.notice = Some((format!("unknown command {typed}: here /stop and /restart reach {short}, and esc goes back to the chat"), Instant::now()));
+                    self.notice = Some((format!("unknown command {typed}: here /stop and /restart reach {short}, and {esc} goes back to the chat", esc = cap::ESC), Instant::now()));
                     return Some(Vec::new());
                 }
                 _ => {
@@ -335,7 +336,7 @@ impl App {
             if messages.iter().any(|m| matches!(m, PilotMessage::Say(_))) {
                 self.editor.set(text);
             }
-            self.notice = Some((format!("{short} is not running, so nothing can reach it; esc goes back to the chat"), Instant::now()));
+            self.notice = Some((format!("{short} is not running, so nothing can reach it; {esc} goes back to the chat", esc = cap::ESC), Instant::now()));
             return Some(Vec::new());
         }
         if messages.last() == Some(&PilotMessage::Stop) {

@@ -13,6 +13,7 @@
 //! ↑↓ (or j k) scroll the diff, PgUp/PgDn a page, ←→ (or Tab, Shift-Tab) change file, Esc or
 //! `q` closes. Under [`TWO_COLUMNS`] columns the file list steps aside and the diff has the room.
 
+use kael_shared::domain::kbd::cap;
 use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -134,7 +135,7 @@ impl Interactive for DiffViewer {
             rows.extend(right);
         }
         rows.push(String::new());
-        let hints = keys(&[("↑↓", "scroll"), ("←→", "file"), ("esc", "close")], width, lk);
+        let hints = keys(&[(cap::UP_DOWN, "scroll"), (cap::LEFT_RIGHT, "file"), (cap::ESC, "close")], width, lk);
         rows.push(spread(&hints, &lk.faint(&position(self.file, self.files.len())), width));
         Drawn::rows(rows)
     }

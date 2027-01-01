@@ -73,7 +73,7 @@ fn a_long_plan_anchors_near_the_active_step_with_a_scroll_hint() {
     let rows = rows(&shown(plan), 60, 60);
     assert_eq!(rows.iter().filter(|r| r.contains("  step ")).count(), 8);
     assert!(rows.iter().any(|r| r.contains("step 14")) && rows.iter().any(|r| r.contains("step 15")));
-    assert!(rows.iter().any(|r| r.contains("… 13 more above, 9 below · Ctrl+O to scroll")), "{rows:#?}");
+    assert!(rows.iter().any(|r| r.contains("… 13 more above, 9 below · Ctrl-O to scroll")), "{rows:#?}");
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn an_out_of_order_active_step_does_not_hide_earlier_unfinished_steps() {
     for id in 2..=9 {
         assert!(todo_rows.iter().any(|r| r.contains(&format!(" {id}  step {id}"))), "step {id} missing: {todo_rows:#?}");
     }
-    assert!(todo_rows.iter().any(|r| r.contains("… 1 more above, 1 below · Ctrl+O to scroll")), "{todo_rows:#?}");
+    assert!(todo_rows.iter().any(|r| r.contains("… 1 more above, 1 below · Ctrl-O to scroll")), "{todo_rows:#?}");
 
     let texts20: Vec<String> = (1..=20).map(|n| format!("step {n}")).collect();
     let mut wide_gap = plan_of(&texts20.iter().map(String::as_str).collect::<Vec<_>>());
@@ -98,13 +98,13 @@ fn an_out_of_order_active_step_does_not_hide_earlier_unfinished_steps() {
     let wide_rows = rows(&shown(wide_gap), 72, 40);
     assert!(wide_rows.iter().any(|r| r.contains("  2  step 2")), "{wide_rows:#?}");
     assert!(wide_rows.iter().any(|r| r.contains("  3  step 3")), "earlier todo must not be hidden: {wide_rows:#?}");
-    assert!(wide_rows.iter().any(|r| r.contains("… 1 more above, 11 below · Ctrl+O to scroll")), "{wide_rows:#?}");
+    assert!(wide_rows.iter().any(|r| r.contains("… 1 more above, 11 below · Ctrl-O to scroll")), "{wide_rows:#?}");
 
     let mut zero_done = plan_of(&texts20.iter().map(String::as_str).collect::<Vec<_>>());
     set(&mut zero_done, 9, StepState::Doing);
     let zero_rows = rows(&shown(zero_done), 72, 40);
     assert!(zero_rows.iter().any(|r| r.contains("  1  step 1")), "step 1 todo must stay visible: {zero_rows:#?}");
-    assert!(zero_rows.iter().any(|r| r.contains("… 12 more · Ctrl+O to scroll")), "{zero_rows:#?}");
+    assert!(zero_rows.iter().any(|r| r.contains("… 12 more · Ctrl-O to scroll")), "{zero_rows:#?}");
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn a_plan_with_many_done_steps_keeps_unfinished_steps_visible_with_scroll_hint()
     for id in 12..=17 {
         assert!(rows17.iter().any(|r| r.contains(&format!(" {id}  step {id}"))), "step {id} missing: {rows17:#?}");
     }
-    assert!(rows17.iter().any(|r| r.contains("… 10 more above · Ctrl+O to scroll")), "{rows17:#?}");
+    assert!(rows17.iter().any(|r| r.contains("… 10 more above · Ctrl-O to scroll")), "{rows17:#?}");
     for w in [24, 40, 72] {
         assert!(rows(&shown(plan17.clone()), w, 40).iter().all(|r| display_width(r) <= w), "width {w}");
     }
@@ -137,10 +137,10 @@ fn a_plan_with_many_done_steps_keeps_unfinished_steps_visible_with_scroll_hint()
     assert!(!rows_near.iter().any(|r| r.contains(" 15  step 15")), "at most one done context row: {rows_near:#?}");
     assert!(rows_near.iter().any(|r| r.contains(" 16  step 16")), "{rows_near:#?}");
     assert!(rows_near.iter().any(|r| r.contains(" 17  step 17")), "{rows_near:#?}");
-    assert!(rows_near.iter().any(|r| r.contains("… 15 more above · Ctrl+O to scroll")), "{rows_near:#?}");
+    assert!(rows_near.iter().any(|r| r.contains("… 15 more above · Ctrl-O to scroll")), "{rows_near:#?}");
 
     let top = rows(&shown(plan_of(&texts17.iter().map(String::as_str).collect::<Vec<_>>())), 72, 40);
-    assert!(top.iter().any(|r| r.contains("… 9 more · Ctrl+O to scroll")), "{top:#?}");
+    assert!(top.iter().any(|r| r.contains("… 9 more · Ctrl-O to scroll")), "{top:#?}");
 }
 
 #[test]
@@ -173,8 +173,8 @@ fn inside_the_editor_scrolling_centers_the_selected_step_and_hints_arrows() {
     let rows = rows(&app, 72, 40);
     assert_eq!(rows.iter().filter(|r| r.contains("  step ")).count(), 13);
     assert!(rows.iter().any(|r| r.contains("▸ ○ 13  step 13")), "{rows:#?}");
-    assert!(rows.iter().any(|r| r.contains("… 6 more above, 6 below")) && !rows.iter().any(|r| r.contains("Ctrl+O to scroll")), "{rows:#?}");
-    assert!(rows.last().unwrap().contains("[↑/↓] scroll"), "{rows:#?}");
+    assert!(rows.iter().any(|r| r.contains("… 6 more above, 6 below")) && !rows.iter().any(|r| r.contains("Ctrl-O to scroll")), "{rows:#?}");
+    assert!(rows.last().unwrap().contains("[↑↓] scroll"), "{rows:#?}");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! What a key or a typed line does in `kael party`. Nothing here draws or talks to the daemon:
 //! a key changes the [`Drawer`], or comes back as a command to send.
 
+use kael_shared::domain::kbd::{text, word};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -775,7 +776,7 @@ fn chat_key(key: KeyEvent, drawer: &mut Drawer, next_id: &mut u64) -> KeyOutcome
             if matches!(party_chat::status_now(drawer), "working" | "waiting for you") {
                 return KeyOutcome::Send(PartyCommand::Stop { id: next_cmd_id(next_id) });
             }
-            drawer.tell(Role::Secondary, "Nothing is running. Ctrl-B goes to the board.");
+            drawer.tell(Role::Secondary, text!("Nothing is running. ", word::CTRL_B, " goes to the board."));
         }
         KeyCode::Up if alt(&key) => return step_task(drawer, -1, next_id),
         KeyCode::Down if alt(&key) => return step_task(drawer, 1, next_id),

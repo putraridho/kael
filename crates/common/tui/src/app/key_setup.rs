@@ -7,6 +7,7 @@ mod card;
 mod prompt;
 mod sheets;
 
+use kael_shared::domain::kbd::cap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -241,9 +242,9 @@ impl Ask<'_> {
     fn hints(&self, typed: usize) -> Vec<(&'static str, &'static str)> {
         let typed = if self.redraw { typed } else { 1 };
         match (typed, self.first_start) {
-            (0, true) => vec![("⏎", "skip"), ("ctrl c", "quit")],
-            (0, false) => vec![("⏎", if self.has_key { "keep the current key" } else { "leave it unset" }), ("esc", "cancel")],
-            (_, first) => vec![("⏎", "check and save"), ("ctrl u", "clear"), ("esc", if first { "skip" } else { "cancel" })],
+            (0, true) => vec![(cap::ENTER, "skip"), (cap::CTRL_C, "quit")],
+            (0, false) => vec![(cap::ENTER, if self.has_key { "keep the current key" } else { "leave it unset" }), (cap::ESC, "cancel")],
+            (_, first) => vec![(cap::ENTER, "check and save"), (cap::CTRL_U, "clear"), (cap::ESC, if first { "skip" } else { "cancel" })],
         }
     }
 

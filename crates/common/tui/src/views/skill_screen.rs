@@ -15,7 +15,7 @@
 //! ▸ release   Bump, changelog and release       this project
 //!   db        Query the database                all projects
 //!
-//! [↑↓] move   [⏎] open   [esc] close
+//! [↑↓] move   [enter] open   [esc] close
 //! ```
 //!
 //! The files and the network are behind [`SkillHost`], so the screen is unit-tested like every

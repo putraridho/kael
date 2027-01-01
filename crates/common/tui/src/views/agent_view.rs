@@ -3,6 +3,7 @@
 //! full screen draws it beside the selected worker's steps (`frontend_view::agent_screen`), and
 //! everywhere else [`agents_text`] prints it.
 
+use kael_shared::domain::kbd::cap;
 use std::time::Instant;
 
 use kael_orchestration::domain::{worker_part::WorkerState, worker_pilot::UNWATCHED_GRACE};
@@ -416,16 +417,16 @@ pub fn switch_rows(on: bool, rule: Option<&TeamRule>, width: usize, lk: &Look) -
 /// before it is answered.
 pub fn keys_row(state: &State, rows: &[Row], on: bool, question: Option<bool>, width: usize, lk: &Look) -> String {
     if state.finding {
-        return look::keys(&[("⏎", "keep"), ("esc", "clear")], width, lk);
+        return look::keys(&[(cap::ENTER, "keep"), (cap::ESC, "clear")], width, lk);
     }
     let mut keys: Vec<(u8, &str, &str)> = Vec::new();
     match (&state.at, state.current(rows)) {
-        (At::Switch, _) => keys.push((1, "⏎", if on { "turn off" } else { "turn on" })),
+        (At::Switch, _) => keys.push((1, cap::ENTER, if on { "turn off" } else { "turn on" })),
         (_, Some(r)) => {
             if question == Some(true) {
                 keys.extend([(1, "y", "allow"), (1, "n", "refuse")]);
             }
-            keys.push((2, "⏎", if question == Some(false) { "read it all" } else if r.running { "open" } else { "read" }));
+            keys.push((2, cap::ENTER, if question == Some(false) { "read it all" } else if r.running { "open" } else { "read" }));
             if r.running {
                 keys.push((3, "s", "stop"));
             }
@@ -433,9 +434,9 @@ pub fn keys_row(state: &State, rows: &[Row], on: bool, question: Option<bool>, w
         _ => {}
     }
     if !rows.is_empty() {
-        keys.extend([(4, "↑↓", "move"), (5, "/", "find")]);
+        keys.extend([(4, cap::UP_DOWN, "move"), (5, "/", "find")]);
     }
-    keys.push((0, "esc", if state.find.is_empty() { "close" } else { "show all" }));
+    keys.push((0, cap::ESC, if state.find.is_empty() { "close" } else { "show all" }));
     let wide = |keys: &[(u8, &str, &str)]| keys.iter().map(|(_, k, does)| display_width(k) + display_width(does) + 6).sum::<usize>() > width + 3;
     while keys.len() > 1 && wide(&keys) {
         let first = keys.iter().map(|k| k.0).max().unwrap_or(0);

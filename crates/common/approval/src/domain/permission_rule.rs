@@ -1,5 +1,6 @@
 //! Claude Code's allow-rule syntax: checking a rule and matching a call against rules.
 
+use kael_shared::domain::kbd::{text, word};
 use crate::domain::shell_words::split_chain;
 
 
@@ -16,7 +17,7 @@ pub fn validate_rule(rule: &str) -> Result<String, String> {
         None => (rule, None),
     };
     if matches!(rule.to_ascii_lowercase().as_str(), "all" | "any" | "everything" | "*" | "yes") {
-        return Err("not a permission rule: no rule allows everything. To be asked less, press Shift-Tab or use /mode auto; to allow one tool or command, name it, e.g. Bash(cargo test:*), Edit or WebFetch(domain:docs.rs)".to_string());
+        return Err(text!("not a permission rule: no rule allows everything. To be asked less, press ", word::SHIFT_TAB, " or use /mode auto; to allow one tool or command, name it, e.g. Bash(cargo test:*), Edit or WebFetch(domain:docs.rs)").to_string());
     }
     let first_ok = tool.starts_with("mcp__") || tool.chars().next().is_some_and(|c| c.is_ascii_uppercase());
     let name_ok = first_ok && tool.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '*' | '-' | '.'));

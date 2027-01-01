@@ -1,6 +1,7 @@
 //! What a tool call may do in Plan mode, whoever asks: nothing is changed, not even with the
 //! person's yes or a rule they saved. They leave the mode first.
 
+use kael_shared::domain::kbd::{text, word};
 use std::path::{Component, Path, PathBuf};
 
 use crate::domain::grantable::PathFacts;
@@ -102,9 +103,9 @@ fn is_plan_file(file: &Path, plans: &Path, facts: Option<&dyn PathFacts>) -> boo
 }
 
 /// What the model is told when Plan mode refuses its call.
-pub const REFUSED: &str = "Kael is in plan mode, where nothing may be changed, and the user cannot allow it from here. \
+pub const REFUSED: &str = text!("Kael is in plan mode, where nothing may be changed, and the user cannot allow it from here. \
 Only read: use Read, Grep and Glob, or plain read-only shell commands (ls, cat, grep, find, git log, git diff) without scripts, \
-substitutions or output files. Then answer with the plan. The user leaves plan mode with Shift+Tab or /mode to have it carried out.";
+substitutions or output files. Then answer with the plan. The user leaves plan mode with ", word::SHIFT_TAB, " or /mode to have it carried out.");
 
 /// What the model is told when it shows a plan for a yes in a turn that only reads and that nobody
 /// watches (a review, a summary, started in auto mode).

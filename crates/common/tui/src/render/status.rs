@@ -1,5 +1,6 @@
 //! The in-progress status line: the working mark, the loop meter and how long.
 
+use kael_shared::domain::kbd::{text, word};
 use std::time::Duration;
 
 use crate::render::look::{dots, Look, Role};
@@ -58,7 +59,7 @@ pub fn input_row(draft: &str, queued: usize, width: usize, style: Style) -> Stri
     let prefix = format!("{} ", lk.ink("›"));
     let count = if queued > 0 { format!("  {}", lk.faint(&format!("{queued} queued"))) } else { String::new() };
     let body = if draft.is_empty() {
-        let hint = if queued > 0 { "Enter queues another · Esc stops the turn" } else { "type to queue the next message · Esc stops the turn" };
+        let hint = if queued > 0 { text!(word::ENTER, " queues another · ", word::ESC, " stops the turn") } else { text!("type to queue the next message · ", word::ESC, " stops the turn") };
         format!("▏{}", lk.faint(hint))
     } else {
         let flat: String = draft.chars().map(|c| if c == '\n' { '⏎' } else { c }).collect();

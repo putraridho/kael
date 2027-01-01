@@ -1,6 +1,8 @@
 //! The slash-command table: the single source that help, completion, hints and the
 //! REPL's parsing all read.
 
+use kael_shared::domain::kbd::{text, word};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Model,
@@ -50,7 +52,7 @@ pub const COMMANDS: [Cmd; 62] = [
     Cmd { name: "/why", args: "", group: Group::Model, about: "Explain why the router picked the last turn's model", short: "Why the router picked the model", example: "", hint: "" },
     Cmd { name: "/new", args: "", group: Group::Session, about: "Start a fresh session on every provider", short: "New session", example: "", hint: "" },
     Cmd { name: "/clear", args: "", group: Group::Session, about: "Clear the screen and start a fresh session", short: "Clear the screen, new session", example: "", hint: "" },
-    Cmd { name: "/rename", args: "[name]", group: Group::Session, about: "Name this session from the whole chat, or give it your own name; /resume lists it by that name", short: "Name it from the chat, or yourself", example: "/rename parser fix", hint: "[your own name, or Enter to name it from the chat]" },
+    Cmd { name: "/rename", args: "[name]", group: Group::Session, about: "Name this session from the whole chat, or give it your own name; /resume lists it by that name", short: "Name it from the chat, or yourself", example: "/rename parser fix", hint: text!("[your own name, or ", word::ENTER, " to name it from the chat]") },
     Cmd { name: "/resume", args: "[search]", group: Group::Session, about: "Pick a chat of this folder to go on with: one of Kael's, or one you started in Claude Code, Codex, Antigravity or Grok", short: "Resume a session", example: "/resume parser", hint: "[search]" },
     Cmd { name: "/fork", args: "[message]", group: Group::Session, about: "Go on in a copy of this chat, whole or up to an earlier message; this chat and your files stay as they are (no number: pick the message)", short: "Go on in a copy of this chat", example: "/fork 2", hint: "[message]" },
     Cmd { name: "/sessions", args: "[search|pin|tag|export|import]", group: Group::Session, about: "Search, tag, pin, archive, export and import saved sessions of every project", short: "Saved sessions of every project", example: "/sessions parser provider:codex since:7d", hint: "[search]" },
@@ -59,13 +61,13 @@ pub const COMMANDS: [Cmd; 62] = [
     Cmd { name: "/diff", args: "[--all|--turn N|--review|--split|--export F] [file]", group: Group::Session, about: "Show what the agent changed (last turn, one turn, or all), review it hunk by hunk, or export a patch", short: "Review what the agent changed", example: "/diff --all", hint: "[--all|--turn N|--review] [file]" },
     Cmd { name: "/undo", args: "", group: Group::Session, about: "Undo the file changes of the last turn", short: "Undo the last turn's file changes", example: "", hint: "" },
     Cmd { name: "/rewind", args: "[turn]", group: Group::Session, about: "Put the files back to before an earlier turn (no number: list the turns)", short: "Go back to before an earlier turn", example: "/rewind 2", hint: "[turn]" },
-    Cmd { name: "/mode", args: "[ask|edit|plan|auto]", group: Group::Session, about: "Set how much the agent may do without asking (Shift-Tab goes round ask, plan and auto)", short: "How much the agent may do unasked", example: "/mode auto", hint: "ask|edit|plan|auto" },
+    Cmd { name: "/mode", args: "[ask|edit|plan|auto]", group: Group::Session, about: text!("Set how much the agent may do without asking (", word::SHIFT_TAB, " goes round ask, plan and auto)"), short: "How much the agent may do unasked", example: "/mode auto", hint: "ask|edit|plan|auto" },
     Cmd { name: "/skipped", args: "[<number>|clear]", group: Group::Session, about: "What auto mode left out because it is too risky with nobody there; `/skipped 2` allows that one once and has the model do it now", short: "What auto mode skipped, to run it now", example: "/skipped 2", hint: "[number|clear]" },
     Cmd { name: "/guard", args: "[on|off]", group: Group::Session, about: "Turn auto mode's guardrail on or off (off by default, so auto mode runs calls and sandbox retries without skipping); kept for the next session", short: "Auto mode's guardrail (default off)", example: "/guard on", hint: "on|off" },
-    Cmd { name: "/plan", args: "[build|auto|stop|add|edit|remove|done|skip|todo|clear]", group: Group::Session, about: "Go to the plan beside the chat, change it by hand, start building it, or auto-build across turns (Ctrl-O, Ctrl-G, Alt-G)", short: "The plan beside the chat", example: "/plan add write the docs", hint: "build|auto|stop|add|edit|remove|clear" },
+    Cmd { name: "/plan", args: "[build|auto|stop|add|edit|remove|done|skip|todo|clear]", group: Group::Session, about: text!("Go to the plan beside the chat, change it by hand, start building it, or auto-build across turns (", word::CTRL_O, ", ", word::CTRL_G, ", ", word::ALT_G, ")"), short: "The plan beside the chat", example: "/plan add write the docs", hint: "build|auto|stop|add|edit|remove|clear" },
     Cmd { name: "/panel", args: "[name|default]", group: Group::Session, about: "List your side panels, or pick one (`default` is the built-in); kept for the next session", short: "Pick the side panel", example: "/panel team", hint: "[name|default]" },
     Cmd { name: "/permissions", args: "[allow|remove|dir <x>]", group: Group::Session, about: "Show or change which tool calls are allowed without asking", short: "Tool calls allowed without asking", example: "/permissions allow Bash(cargo test:*)", hint: "allow|remove|dir" },
-    Cmd { name: "/quit", args: "", group: Group::Session, about: "Exit (also /exit, or Ctrl-D)", short: "Quit", example: "", hint: "" },
+    Cmd { name: "/quit", args: "", group: Group::Session, about: text!("Exit (also /exit, or ", word::CTRL_D, ")"), short: "Quit", example: "", hint: "" },
     Cmd { name: "/compact", args: "[focus]", group: Group::Context, about: "Summarise the conversation and go on from the summary (frees context)", short: "Compact the conversation", example: "/compact keep the API decisions", hint: "[what to keep]" },
     Cmd { name: "/context", args: "", group: Group::Context, about: "Show how full the model's context window is", short: "How full the context window is", example: "", hint: "" },
     Cmd { name: "/copy", args: "", group: Group::Context, about: "Copy the last answer to the clipboard", short: "Copy the last answer", example: "", hint: "" },
@@ -100,37 +102,7 @@ pub const COMMANDS: [Cmd; 62] = [
     Cmd { name: "/doctor", args: "", group: Group::Info, about: "Check the setup and show how to fix problems", short: "Check the setup", example: "", hint: "" },
     Cmd { name: "/update", args: "", group: Group::Info, about: "Update Kael to the newest version on main and reinstall it", short: "Update Kael", example: "", hint: "" },
     Cmd { name: "/uninstall", args: "", group: Group::Info, about: "Remove the installed Kael programs; your settings, API key, sessions and audit log stay", short: "Uninstall Kael", example: "", hint: "" },
-    Cmd { name: "/terminal-setup", args: "[install]", group: Group::Info, about: "Make Shift-Enter insert a new line in your terminal", short: "Make Shift-Enter add a new line", example: "/terminal-setup install", hint: "[install]" },
-];
-
-pub const KEYS: [(&str, &str); 27] = [
-    ("Enter", "send; while a turn runs, a message waits for it and a command runs at once"),
-    ("Shift-Enter", "new line inside your message (also Alt-Enter, Ctrl-J, or \\ then Enter)"),
-    ("/", "open the command menu, with your custom commands after Kael's: ↑↓ choose, Tab complete, Enter run, Esc close"),
-    ("Ctrl-P", "open the command menu (on an empty box, as / does)"),
-    ("Ctrl-N", "start a new session (as /new does)"),
-    ("←", "full screen, on an empty box: go to your workers (`/agents` lists them all); ↑↓ choose, Enter open, Esc back"),
-    ("Ctrl-T", "full screen: watch the worker that needs you, else the newest; again for the next that needs you, or back"),
-    ("Ctrl-.", "full screen (Alt-. where the terminal can't send Ctrl-.): jump to what needs you: a hidden question, a worker that needs you, then `/skipped`"),
-    ("Alt-E", "full screen: fold or unfold the newest collapsible block (a click on its ▸ or ▾ row does it too)"),
-    ("Ctrl-O", "go to the plan beside the chat: ↑↓ choose, e edit, a add, d remove, Space done, s skip, J/K move, Esc back"),
-    ("Ctrl-G", "start building the plan: leaves Plan mode for the mode you were in before"),
-    ("Alt-G", "auto-build the plan across turns until done (again to stop)"),
-    ("Alt-O", "open the first link from the last answer in your browser"),
-    ("@", "pick a file or folder to point the agent at"),
-    ("Esc", "stop the running turn; what you typed is sent right after (queue kept); on an empty box, stop your workers"),
-    ("Ctrl-C", "stop the running turn and drop the queue; on the box, clear it; twice on an empty box to exit"),
-    ("Ctrl-D", "exit (on an empty box)"),
-    ("Ctrl-V", "paste a copied image, file selection or text (Linux: wl-clipboard or xclip)"),
-    ("↑ / ↓", "earlier and later messages"),
-    ("Ctrl-R", "search earlier messages for what is typed"),
-    ("→", "take the dim suggestion: the step the last answer offered, or the rest of an earlier message"),
-    ("Ctrl-L", "clear the screen"),
-    ("Shift-Tab", "cycle the mode: ask, plan, auto"),
-    ("!command", "run it in the shell; the output goes with your next message"),
-    ("?", "on an empty box: the key cheat sheet (also /keys)"),
-    ("Esc, then h j k l", "vim input mode (start with JEV_VIM=1): normal-mode keys, i/a/o to type again"),
-    ("drop a file", "drag a file or image into the terminal to attach it"),
+    Cmd { name: "/terminal-setup", args: "[install]", group: Group::Info, about: text!("Make ", word::SHIFT_ENTER, " insert a new line in your terminal"), short: text!("Make ", word::SHIFT_ENTER, " add a new line"), example: "/terminal-setup install", hint: "[install]" },
 ];
 
 pub(super) fn usage(c: &Cmd) -> String {

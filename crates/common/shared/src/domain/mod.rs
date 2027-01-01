@@ -3,6 +3,7 @@ pub mod audit;
 pub mod background;
 pub mod base64;
 pub mod duration_text;
+pub mod kbd;
 pub mod limit_notice;
 pub mod path_text;
 pub mod platform;

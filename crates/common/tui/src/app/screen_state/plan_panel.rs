@@ -2,6 +2,7 @@
 //! be rewritten, added, taken out, ticked and moved; Ctrl-G starts the build. The agent changes
 //! the same plan meanwhile, so the person's place in it is a step and never a row number.
 
+use kael_shared::domain::kbd::{cap, text};
 use std::sync::Arc;
 
 use kael_session::application::ports::PlanStore;
@@ -353,7 +354,7 @@ impl App {
         let now = Instant::now();
         let cmd = match plan_command::parse_args(rest) {
             Ok(PlanCmd::Show) if self.plan_panel.plan.is_empty() => {
-                self.plan_notice("no plan yet: ask for one, or write its first step with ctrl o");
+                self.plan_notice(text!("no plan yet: ask for one, or write its first step with ", cap::CTRL_O));
                 return Some(Vec::new());
             }
             Ok(PlanCmd::Show) => {

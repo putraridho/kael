@@ -256,7 +256,7 @@ mod running {
     #[test]
     fn it_runs_only_when_the_snapshot_changes_not_its_clock() {
         let dir = scratch("feed");
-        let d = script(&dir, "p.sh", "echo run >> runs.log; echo '\\033[1mTEAM\\033[0m'");
+        let d = script(&dir, "p.sh", "echo run >> runs.log; printf '\\033[1mTEAM\\033[0m\\n'");
         let mut m = PanelMod::start(d);
         let a = app();
         let now = Instant::now();

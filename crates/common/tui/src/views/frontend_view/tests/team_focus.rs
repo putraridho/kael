@@ -30,7 +30,7 @@ fn left_on_an_empty_box_selects_a_worker_arrows_move_enter_opens_and_esc_comes_b
     assert_eq!(a.team_selected(), Some("w2"), "the newest running worker is selected first");
     let (f, _) = render_full(&a, 140, 30, Instant::now(), OFF);
     assert!(panel_of(&f).iter().any(|r| r.starts_with("› w2 agy")), "{:#?}", panel_of(&f));
-    assert!(f.rows.last().is_some_and(|r| r.contains("[↑↓] move") && r.contains("[⏎] open") && r.contains("[esc] back")), "{:?}", f.rows.last());
+    assert!(f.rows.last().is_some_and(|r| r.contains("[↑↓] move") && r.contains("[enter] open") && r.contains("[esc] back")), "{:?}", f.rows.last());
 
     press(&mut a, KeyCode::Up);
     assert_eq!(a.team_selected(), Some("w1"));

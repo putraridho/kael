@@ -1,5 +1,6 @@
 //! The plan checklist and the approve-plan card.
 
+use kael_shared::domain::kbd::cap;
 use crate::render::look::{caps, keys, titled, Line, Look};
 use crate::render::{display_width, Style};
 use crate::views::agent_render::{body_width, clamp_width, fit, plural, under_gutter};
@@ -107,6 +108,6 @@ pub fn approve_plan_card(steps: &[PlanStep], width: usize, style: Style) -> Stri
     out.extend(step_rows(steps, room, &lk));
     out.push(String::new());
     out.push(format!("{} {}", lk.decide("◆ waiting for you"), lk.faint("· approve this plan before workers start")));
-    out.push(keys(&[("⏎", "start team"), ("e", "edit plan"), ("x", "skip a step"), ("esc", "cancel")], room, &lk));
+    out.push(keys(&[(cap::ENTER, "start team"), ("e", "edit plan"), ("x", "skip a step"), (cap::ESC, "cancel")], room, &lk));
     under_gutter(&out, width, &lk)
 }

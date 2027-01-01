@@ -636,7 +636,7 @@ fn an_ai_that_cannot_have_it_says_why_and_a_failure_stays_on_the_page() {
     let shop = shop();
     let (mut screen, _) = in_shop(&shop, vec![], false);
     let empty = shown(&screen, 80, 28);
-    assert!(empty.contains("▸ + Add a plugin") && empty.contains("You have no plugins yet") && empty.contains("[⏎] add"), "{empty}");
+    assert!(empty.contains("▸ + Add a plugin") && empty.contains("You have no plugins yet") && empty.contains("[enter] add"), "{empty}");
     type_in(&mut screen, "timer");
     assert!(shown(&screen, 80, 28).contains("▸ + Look for “timer” to add"));
     press(&mut screen, &[KeyCode::Enter]);
@@ -870,7 +870,7 @@ fn only_a_key_that_does_something_is_named_while_an_ai_is_at_work() {
     shown(&screen, 40, 28);
     press(&mut screen, &[KeyCode::Char('y'), KeyCode::Esc]);
     let text = shown(&screen, 40, 28);
-    assert!(text.contains("One moment, the AI's own command is at\nwork…") && text.contains("[ctrl-c] stop") && text.matches('[').count() == 1, "{text}");
+    assert!(text.contains("One moment, the AI's own command is at\nwork…") && text.contains("[ctrl c] stop") && text.matches('[').count() == 1, "{text}");
     assert_eq!(press_all(&mut screen, &[ctrl_c()]), None);
     let text = shown(&screen, 40, 28);
     assert!(text.contains("Stopping…") && !text.contains("One moment"), "{text}");

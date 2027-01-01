@@ -114,7 +114,10 @@ Use these, don't re-implement them:
 - `gutter(speaker, lines, width, lk)`, `GUTTER`.
 - `menu_top(title, right, width, lk)`, `dashed(width, lk)`.
 - `marker(selected)`, `list_row(selected, text, width, lk)`.
-- `keys(pairs, width, lk)`.
+- `keys(pairs, width, lk)`. Key names come from `kael_shared::domain::kbd`, never from a string of your own:
+  `kbd::cap::ESC` on a keycap (`esc`), `kbd::word::ESC` in a sentence (`Esc`), `kbd::text!(…)` for fixed text with
+  a key in it. Names are words, not signs (`enter`, not `⏎`), but for the arrows, and follow the system (`return` on
+  a Mac). `tests/key_names.rs` fails on a key that is spelled anywhere else.
 - `dots(filled, total, role, lk)`, `meter(pct, lk)`.
 - `mode_word(name, lk)`.
 - `input_line(prompt, text, placeholder, width, focused, lk)`.

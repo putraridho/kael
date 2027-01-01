@@ -1,5 +1,6 @@
 //! The page that brings a plugin to its newest version: what changes, and then all of the new one.
 
+use kael_shared::domain::kbd::{cap, text};
 use std::path::Path;
 
 use kael_approval::domain::visible_text::visible;
@@ -90,13 +91,13 @@ impl Updating {
             if self.newest.is_some() {
                 body.extend(unread(shelf, width, lk));
             }
-            return Parts { head, body, keys: vec![keys(&[("esc", "back")], width, lk)], ..Parts::default() };
+            return Parts { head, body, keys: vec![keys(&[(cap::ESC, "back")], width, lk)], ..Parts::default() };
         };
         head.push(section("update it in", "", width, lk));
         head.extend(self.ticks.rows(width, lk));
         head.push(String::new());
         let yes = self.ticks.yes("update it", "in", width);
-        let hints = [self.can_go().then_some(("y", yes.as_str())), (!self.is_old && self.ticks.has_a_choice()).then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
+        let hints = [self.can_go().then_some(("y", yes.as_str())), (!self.is_old && self.ticks.has_a_choice()).then_some((text!(cap::LEFT_RIGHT, " ", cap::SPACE), "choose")), Some((cap::UP_DOWN, "scroll")), Some((cap::ESC, "back"))];
         let keys = Keys::new(hints, width, lk);
         let (room, said) = said.beside(height.saturating_sub(head.len() + 2 + keys.rows), &self.reader);
         let shown = self.reader.shown(|| [unread(shelf, width, lk), text(newest, width, lk)].concat(), width, room, self.can_go().then_some("update it"), lk);

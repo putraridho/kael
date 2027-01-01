@@ -194,7 +194,7 @@ fn undoes(history: &[ChangeSummary], number: usize) -> String {
 }
 
 /// `/rewind` to choose from on the full screen: the turns, newest first, what rewinding to
-/// each undoes in amber below; ⏎ runs `/rewind <turn>`, which still asks before it rewinds.
+/// each undoes in amber below; enter runs `/rewind <turn>`, which still asks before it rewinds.
 fn rewind_picker(history: &[ChangeSummary], lk: &Look) -> crate::render::picker::Picker {
     use crate::render::picker::{Choice, Picker};
     let choices = diff_args::turn_rows(history)

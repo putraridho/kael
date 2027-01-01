@@ -9,6 +9,7 @@
 //!   mintlify      Build documentation sites
 //! ```
 
+use kael_shared::domain::kbd::{cap, text};
 use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -233,7 +234,7 @@ impl Finding {
                 (body, Some("read it"))
             }
         };
-        let hints: Vec<(&str, &str)> = [(!shown.is_empty() && enter != Some("look")).then_some(("↑↓", "move")), enter.map(|enter| ("⏎", enter)), Some(("esc", esc))].into_iter().flatten().collect();
+        let hints: Vec<(&str, &str)> = [(!shown.is_empty() && enter != Some("look")).then_some((cap::UP_DOWN, "move")), enter.map(|enter| (cap::ENTER, enter)), Some((cap::ESC, esc))].into_iter().flatten().collect();
         Parts { head, body, foot, keys: vec![keys(&hints, width, lk)], in_head, ..Parts::default() }
     }
 
@@ -341,7 +342,7 @@ impl Offering {
                 Some(why) => wrapped(&visible(&format!("✗ {}", caps_first(why))), width, |l| lk.alert(l)),
                 None => wrapped("Getting it, to show you what it runs. Nothing is added yet…", width, |l| lk.faint(l)),
             };
-            return Parts { head, body, keys: vec![keys(&[("esc", "back")], width, lk)], ..Parts::default() };
+            return Parts { head, body, keys: vec![keys(&[(cap::ESC, "back")], width, lk)], ..Parts::default() };
         };
         let is_low = height < ROOMY;
         if self.is_low.replace(is_low) != is_low {
@@ -370,7 +371,7 @@ impl Offering {
             head.push(String::new());
         }
         let yes = self.ticks.yes("add it", "to", width);
-        let hints = [self.can_be_added().then_some(("y", yes.as_str())), (!self.is_old && self.ticks.has_a_choice()).then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
+        let hints = [self.can_be_added().then_some(("y", yes.as_str())), (!self.is_old && self.ticks.has_a_choice()).then_some((text!(cap::LEFT_RIGHT, " ", cap::SPACE), "choose")), Some((cap::UP_DOWN, "scroll")), Some((cap::ESC, "back"))];
         let keys = Keys::new(hints, width, lk);
         let (room, said) = said.beside(height.saturating_sub(head.len() + 2 + keys.rows), &self.reader);
         let text = || [unread(shelf, width, lk), page(plugin, &shelf.providers, "Once added", width, lk)].concat();

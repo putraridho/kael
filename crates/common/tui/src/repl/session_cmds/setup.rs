@@ -1,5 +1,6 @@
 //! The project and setup commands: `/config`, `/update`, `/terminal-setup`.
 
+use kael_shared::domain::kbd::{text, word};
 use crate::render::Notice;
 use super::{clip, tilde};
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ impl Repl {
         let row = |name: &str, value: String, change: &str| ConfigRow { name: name.into(), value, change: change.into() };
         let on_off = |on: bool| if on { "on" } else { "off" }.to_string();
         let session = vec![
-            row("mode", self.engine.mode().to_string(), "/mode, Shift-Tab"),
+            row("mode", self.engine.mode().to_string(), text!("/mode, ", word::SHIFT_TAB)),
             row("model", self.engine.pin().to_string(), "/model"),
             row("routing", on_off(self.engine.enabled()), "/provider auto|off"),
             row("workers", on_off(self.engine.orchestrate()), "/agents"),
@@ -193,7 +194,7 @@ impl Repl {
             self.console.out(&format!("{} Not changed: asking needs a terminal.", Notice::NeedsYou.paint(style)));
             return;
         };
-        if !confirm.confirm(&format!("Add Shift-Enter to {}? [y/N] ", facts.file)) {
+        if !confirm.confirm(&format!("Add {shift_enter} to {}? [y/N] ", facts.file, shift_enter = word::SHIFT_ENTER)) {
             self.console.out(&format!("  {}", style.dim("Left as it is.")));
             return;
         }

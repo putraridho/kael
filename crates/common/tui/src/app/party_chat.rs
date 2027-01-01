@@ -1,5 +1,6 @@
 //! One task's chat in `kael party`: what was said, what it asks, and the box to write in.
 
+use kael_shared::domain::kbd::{cap, text, word};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -402,7 +403,7 @@ fn header(drawer: &Drawer, width: usize, _now: Instant, lk: &Look) -> String {
     let mut right = Vec::new();
     let elsewhere = drawer.board.iter().filter(|t| t.status == "waiting for you" && Some(&t.task) != drawer.current_task.as_ref()).count();
     if elsewhere > 0 && width >= 72 {
-        right.push(lk.decide(&format!("Tab: {elsewhere} other waiting")));
+        right.push(lk.decide(&format!("{tab}: {elsewhere} other waiting", tab = word::TAB)));
     }
     let status = status_now(drawer);
     if !status.is_empty() && status != "working" {
@@ -733,7 +734,7 @@ fn transcript(drawer: &Drawer, width: usize, most: usize, now: Instant, lk: &Loo
     }
     let mut out = Vec::with_capacity(most);
     if show_above {
-        out.push(lk.faint("  ↑ PgUp or scroll for more"));
+        out.push(lk.faint(text!("  ", word::UP, " ", word::PAGE_UP, " or scroll for more")));
     }
     let pad_top = content_room.saturating_sub(rows.len());
     out.extend(std::iter::repeat_n(String::new(), pad_top));
@@ -761,16 +762,16 @@ fn chat_footer(drawer: &Drawer, width: usize, now: Instant, lk: &Look) -> String
     if drawer.open_questions.first().is_some_and(|q| !q.choices.is_empty()) {
         keys.push((&answer_key, "answer"));
     }
-    keys.push(("Ctrl-B", "board"));
+    keys.push((word::CTRL_B, "board"));
     if drawer.has_agents() {
-        keys.push(("Alt-A", "agents"));
+        keys.push((word::ALT_A, "agents"));
     }
     if matches!(status, "working" | "waiting for you") {
-        keys.push(("Esc", "stop"));
+        keys.push((word::ESC, "stop"));
     }
-    keys.extend([("?", "keys"), ("Shift-Tab", "mode")]);
+    keys.extend([("?", "keys"), (word::SHIFT_TAB, "mode")]);
     let left_w = display_width(&word);
-    let right = party_board::fit_keys(&keys, ("Ctrl-C", "leave"), width.saturating_sub(left_w + 3), lk);
+    let right = party_board::fit_keys(&keys, (word::CTRL_C, "leave"), width.saturating_sub(left_w + 3), lk);
     crate::render::width::spread(&word, &right, width)
 }
 
@@ -802,7 +803,7 @@ fn slash_menu_rows(drawer: &Drawer, width: usize, max_rows: usize, lk: &Look) ->
     let show = matches.len().min(max_rows.saturating_sub(1).min(7));
     let sel = drawer.slash_selected.min(matches.len() - 1);
     let start = sel.saturating_sub(show / 2).min(matches.len().saturating_sub(show));
-    let mut rows = vec![look::section("Commands", "↑↓ pick · Tab/Enter · Esc", width, lk)];
+    let mut rows = vec![look::section("Commands", text!(cap::UP_DOWN, " pick · ", word::TAB, "/", word::ENTER, " · ", word::ESC), width, lk)];
     for (offset, (cmd, desc)) in matches.iter().skip(start).take(show).enumerate() {
         let active = start + offset == sel;
         let lead = if active { lk.decide("▸") } else { " ".into() };
@@ -926,9 +927,9 @@ fn panel_rows(drawer: &Drawer, width: usize, height: usize, now: Instant, lk: &L
         let hidden_live = live.saturating_sub(show);
         if hidden_live > 0 || done > 0 {
             let more_text = match (hidden_live, done) {
-                (l, 0) => format!("  … +{l} live · Alt-A /agents"),
-                (0, d) => format!("  … +{d} done · Alt-A /agents"),
-                (l, d) => format!("  … +{l} live, {d} done · Alt-A /agents"),
+                (l, 0) => format!("  … +{l} live · {alt_a} /agents", alt_a = word::ALT_A),
+                (0, d) => format!("  … +{d} done · {alt_a} /agents", alt_a = word::ALT_A),
+                (l, d) => format!("  … +{l} live, {d} done · {alt_a} /agents", alt_a = word::ALT_A),
             };
             top.push((lk.decide(&truncate_to_width(&more_text, width)), Some(SidebarHit::AllAgents)));
         }
@@ -1121,7 +1122,7 @@ pub(super) fn chat_frame(drawer: &Drawer, width: usize, height: usize, now: Inst
     let first = composer.len();
     if drawer.input.is_empty() {
         let ask = if drawer.open_questions.is_empty() {
-            "ask anything · Ctrl-V paste · /copy"
+            text!("ask anything · ", word::CTRL_V, " paste · /copy")
         } else {
             "press a number to answer, or type a message for after"
         };
