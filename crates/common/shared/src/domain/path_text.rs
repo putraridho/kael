@@ -129,6 +129,11 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
     path_segments.iter().any(|s| segment_matches(&pattern, s))
 }
 
+/// A path in or beside `root` as one from the top of the disk, without its first `/`.
+pub fn from_the_top(root: &Path, path: &str) -> String {
+    relative(Path::new(""), &format!("{}/{path}", root.to_string_lossy()), None)
+}
+
 /// A rule's glob as [`relative`] writes the paths that it is matched with, where it begins with
 /// `~`, `/`, `./` or `..`.
 pub fn relative_glob<'a>(root: &Path, glob: &'a str, home: Option<&str>) -> Cow<'a, str> {
@@ -136,6 +141,7 @@ pub fn relative_glob<'a>(root: &Path, glob: &'a str, home: Option<&str>) -> Cow<
         return Cow::Borrowed(glob);
     }
     let whole = relative(root, glob, home);
+    let whole = if whole.starts_with("..") { from_the_top(root, &whole) } else { whole };
     Cow::Owned(if glob.ends_with('/') || !whole.contains('/') { format!("{whole}/") } else { whole })
 }
 
@@ -164,10 +170,11 @@ impl Letter {
 
     /// `e\u{301}` is the same as `\u{e9}`, and as every other letter that is no plain one.
     fn is_same(self, other: Self) -> bool {
+        let is_one_letter = || self.c.eq_ignore_ascii_case(&other.c) || (!self.c.is_ascii() && self.c.to_lowercase().eq(other.c.to_lowercase()));
         match (self.has_an_accent, other.has_an_accent) {
             (false, true) => !self.c.is_ascii() && self.c.is_alphabetic(),
             (true, false) => !other.c.is_ascii() && other.c.is_alphabetic(),
-            _ => self.c.eq_ignore_ascii_case(&other.c),
+            _ => is_one_letter(),
         }
     }
 }
@@ -224,7 +231,7 @@ mod tests {
 
     #[test]
     fn an_accent_is_part_of_its_letter_however_it_is_written() {
-        for (glob, path) in [("caf\u{e9}/**", "cafe\u{301}/k.txt"), ("cafe\u{301}/**", "caf\u{e9}/k.txt"), ("cafe\u{301}.md", "a/cafe\u{301}.md")] {
+        for (glob, path) in [("caf\u{e9}/**", "cafe\u{301}/k.txt"), ("cafe\u{301}/**", "caf\u{e9}/k.txt"), ("cafe\u{301}.md", "a/cafe\u{301}.md"), ("CAF\u{c9}/**", "caf\u{e9}/k.txt")] {
             assert!(glob_matches(glob, path), "{glob} {path}");
         }
         assert!(!glob_matches("secrets/**", "**U\u{308}berblick**") && !glob_matches("*.pem", "**U\u{308}berblick**"), "a star in a text is no pattern");
@@ -236,6 +243,7 @@ mod tests {
         assert_eq!(relative(Path::new(ROOT), "../app/secrets/a", None), "secrets/a");
         assert_eq!(relative(Path::new(ROOT), "../../work/app/secrets/a", None), "secrets/a");
         assert_eq!(relative(Path::new(ROOT), "../other/secrets/a", None), "../other/secrets/a");
+        assert_eq!(from_the_top(Path::new(ROOT), "../other/secrets/a"), "work/other/secrets/a");
     }
 
     #[test]
@@ -243,6 +251,7 @@ mod tests {
         let matches = |glob: &str, path: &str| glob_matches(&relative_glob(Path::new(ROOT), glob, Some("/home/u")), &relative(Path::new(ROOT), path, Some("/home/u")));
         assert!(matches("~/private/**", "~/private/k") && matches("~/private/", "/home/u/private/a/k"));
         assert!(matches("/work/app/secrets/**", "secrets/k") && matches("./secrets/", "secrets/k"));
+        assert!(matches("../shared/**", "/work/shared/k"));
         assert!(matches("~/key", "/home/u/key") && !matches("~/private/**", "private/k"));
     }
 

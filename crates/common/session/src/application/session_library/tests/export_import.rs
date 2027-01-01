@@ -92,6 +92,38 @@ fn an_export_of_another_apps_chat_shows_no_secret_of_its_commands() {
 }
 
 #[test]
+fn a_chat_that_goes_to_another_project_still_names_its_files_in_full() {
+    let state = temp("import-whole");
+    let (project, other) = (state.join("project"), state.join("other"));
+    [&project, &other].iter().for_each(|dir| std::fs::create_dir_all(dir).unwrap());
+    session_of_a_chat(&state, &project, "cat secrets/a.yml ops/$X");
+    let entry = scan_all(&DbSessions, &state).into_iter().next().unwrap();
+    let file = state.join("out.json");
+    export_to(&DbSessions, &SystemHost, &entry, &file).unwrap();
+    import_file(&DbSessions, &SystemHost, &state, &other, &file, NOW).unwrap();
+    let whole = project.join("secrets/a.yml").to_string_lossy().into_owned();
+    let all = scan_all(&DbSessions, &state);
+    let has_it = all.iter().filter(|entry| entry.saved.sessions.files().values().any(|files| files.named().any(|path| path == whole) && files.untold().any(|(path, _)| path.ends_with("project/ops/**"))));
+    assert_eq!(has_it.count(), 1, "{whole}");
+}
+
+#[test]
+fn a_summary_of_an_old_chat_is_exported_without_its_secrets_too() {
+    let state = temp("export-summed-up");
+    let secret = concat!("made", "UpTokenValue12345");
+    session_of_a_chat(&state, &state, "cat secrets/a.yml");
+    let mut entry = scan_all(&DbSessions, &state).into_iter().next().unwrap();
+    entry.saved.sessions = entry.saved.sessions.compacted(None);
+    let old = DbSessions.render_session(&entry.saved).replace("\"blanked\":true,", "").replace("\"named\":[", &format!("\"named\":[\"{secret}\","));
+    entry.saved = DbSessions.parse_session(&old).unwrap();
+    entry.saved.sessions = entry.saved.sessions.compacted(None);
+    assert!(DbSessions.render_session(&entry.saved).contains(secret));
+    let file = state.join("out.json");
+    export_to(&DbSessions, &SystemHost, &entry, &file).unwrap();
+    assert!(!std::fs::read_to_string(&file).unwrap().contains(secret));
+}
+
+#[test]
 fn an_imported_chat_still_counts_as_uncensored_after_a_compaction() {
     let mut before = Sessions::new();
     before.record(turn(ProviderId::NanoGpt, "one", "r1", &[]));

@@ -492,6 +492,21 @@ impl Sessions {
         before.chain(self.log.iter().map(|turn| (turn.provider, &turn.shown.files))).filter(|(_, files)| !files.is_empty())
     }
 
+    /// `provider` has what `files` names too, beside what the turns say.
+    pub fn also_had(&mut self, provider: ProviderId, files: &FilesSeen) {
+        let mut more = files.clone();
+        more.without(&self.files().remove(&provider).unwrap_or_default());
+        if !more.is_empty() {
+            self.files_before.entry(provider).or_default().extend(&more);
+        }
+    }
+
+    /// The session goes to another project: a rule on a whole path still covers the files of the
+    /// one that it was in.
+    pub fn keep_where_its_files_were(&mut self, project: &str) {
+        self.files_before.values_mut().chain(self.log.iter_mut().map(|turn| &mut turn.shown.files)).for_each(|files| files.also_from(project));
+    }
+
     /// For a copy that someone else can get.
     pub fn without_what_may_be_secret(mut self) -> Self {
         self.files_before.values_mut().chain(self.log.iter_mut().map(|turn| &mut turn.shown.files)).for_each(FilesSeen::leave_out_what_may_be_secret);

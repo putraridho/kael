@@ -63,7 +63,11 @@ pub fn adopt(store: &dyn SessionStore, _host: &dyn Host, state_dir: &Path, proje
     if saved.sessions.turns() == 0 {
         return Err(ImportError::Empty);
     }
-    saved.project = store.project_key(project_dir);
+    let project = store.project_key(project_dir);
+    if project != saved.project {
+        saved.sessions.keep_where_its_files_were(&saved.project);
+    }
+    saved.project = project;
     saved.sessions = strip_cli_ids(saved.sessions);
     let path = store.new_session_file(state_dir, project_dir, now_ms);
     let at = store.save_session(state_dir, &path, &saved, None).map_err(|e| ImportError::Unreadable(e.to_string()))?;

@@ -77,11 +77,38 @@ fn a_path_under_a_secret_name_is_still_a_path() {
 fn a_list_from_before_secrets_were_blanked_is_exported_without_what_may_be_one() {
     let old = || seen(|files| ["secrets/prod.yml", "a.rs", "madeUpTokenValue12345", "swordfish", "x=ab/c1"].iter().for_each(|name| files.name(name)));
     let mut files = old().as_kept(Kept::WithSecrets);
-    files.cannot_tell("ops/*", "curl --password swordfish");
+    files.cannot_tell("ops/*", &["curl", "swordfish"].join(" --password "));
     files.leave_out_what_may_be_secret();
     assert_eq!(files.named().collect::<Vec<_>>(), ["a.rs", "secrets/prod.yml"]);
     assert!(files.untold().any(|(path, _)| path == ANY_PATH) && !kept(&files).contains("swordfish"));
     let mut files = old().as_kept(Kept::Whole);
+    files.name("Makefile");
     files.leave_out_what_may_be_secret();
-    assert_eq!(files, old().as_kept(Kept::Whole));
+    assert_eq!(files.named().collect::<Vec<_>>(), ["Makefile", "a.rs", "secrets/prod.yml", "x=ab/c1"]);
+}
+
+#[test]
+fn a_password_in_the_way_each_program_takes_it_is_in_no_exported_list() {
+    let word = concat!("made", "Up", "Word9");
+    for command in [
+        format!("docker login -u me -p {word}"),
+        format!("sshpass -p {word} ssh web ls"),
+        format!("redis-cli -a {word} ping"),
+        format!("http -a admin:{word} example.com"),
+        format!("curl --user=me:{word} https://example.com"),
+        format!("curl -ume:{word} https://example.com"),
+        format!("zip -P {word} a.zip a.txt"),
+        format!("mysql -p{word} -h $H"),
+        format!("mysql --password={word}$X db"),
+        format!("PGPASSWORD={word}$S psql < $F"),
+        format!("psql postgres://u:{word}@db/$DB"),
+        format!("mycli {word} $F"),
+    ] {
+        let mut files = seen(|files| _ = files.command(&format!("cd /tmp\n{command}"), &[]));
+        files.leave_out_what_may_be_secret();
+        assert!(!kept(&files).contains(word), "{command}: {files:?}");
+    }
+    let mut old = seen(|files| files.cannot_tell(&format!("postgres://u:{word}@db/**"), "psql")).as_kept(Kept::WithSecrets);
+    old.leave_out_what_may_be_secret();
+    assert!(!kept(&old).contains(word) && old.untold().any(|(path, _)| path == ANY_PATH), "{old:?}");
 }

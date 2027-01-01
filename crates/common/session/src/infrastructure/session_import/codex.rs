@@ -378,7 +378,7 @@ fn turns_of(path: &Path, project: &Path, part: Part, rollouts: &OnceCell<Rollout
             files.push((original, Part::Start(from.end_byte_offset)));
         }
     }
-    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Codex, project), folder: None, model: String::new(), works: false, asked: false };
+    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Codex, project), folder: None, model: String::new(), works: false, asked: false, reviews: false };
     for (file, part) in files.into_iter().rev() {
         each_line(&file, part, |line| {
             match CodexPayload::read(line) {
@@ -401,6 +401,8 @@ struct Chat {
     works: bool,
     /// It has a message of the person's already: the next one was typed while it worked.
     asked: bool,
+    /// A review began, and the chat has nothing of what it read yet.
+    reviews: bool,
 }
 
 impl Chat {
@@ -424,7 +426,14 @@ impl Chat {
             }
             return turns.prompt(&typed);
         }
+        if matches!(payload.kind.as_deref(), Some("function_call" | "custom_tool_call" | "local_shell_call")) || payload.item.as_ref().is_some_and(|item| item.command.is_some()) {
+            self.reviews = false;
+        }
+        if payload.kind.as_deref() == Some("exited_review_mode") && std::mem::take(&mut self.reviews) {
+            turns.can_be_any("(a review of Codex's)");
+        }
         if let Some(what) = payload.reviews() {
+            self.reviews = true;
             return turns.command(&format!("/review {what}"));
         }
         if let Some(Item { command: Some(command), cwd, aggregated_output, .. }) = payload.item.as_ref().filter(|item| item.kind.as_deref() == Some("CommandExecution")) {

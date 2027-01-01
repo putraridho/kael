@@ -33,6 +33,11 @@ pub(super) fn add(files: &mut FilesSeen, input: &Value, folders: &[String]) -> R
     ran
 }
 
+/// Whether the call asks a command that still runs for more.
+pub(super) fn goes_on_with_one(input: &Value) -> bool {
+    input.get("arguments").unwrap_or(input).get("session_id").is_some()
+}
+
 fn went_on(ran: &mut Ran, command: Ran) {
     ran.folders.extend(command.folders);
     ran.open.extend(command.open);

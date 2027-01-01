@@ -33,6 +33,7 @@ struct Found {
 impl Found {
     fn add(&mut self, path: &str) {
         let path = path.trim().trim_matches(QUOTES);
+        let path = &*without_octal(path);
         if !path.is_empty() && path != "/dev/null" && self.paths.last().is_none_or(|last| last != path) {
             self.paths.push(path.to_string());
         }
@@ -43,6 +44,9 @@ impl Found {
             if let Ok(all) = serde_json::from_str::<Value>(text) {
                 return self.add_record(&all, depth);
             }
+        }
+        if let Some(text) = without_numbers(text).filter(|_| depth <= DEEPEST) {
+            self.add_text(&text, depth + 1);
         }
         let mut above = "";
         let mut listed: Option<&str> = None;
@@ -99,7 +103,7 @@ impl Found {
         let ends = || line.match_indices([':', '\0']).take(4).map(|(at, sign)| (&line[..at], &line[at + sign.len()..]));
         let names_one = |path: &str, rest: &str| path.contains(['/', '.']) && !path.contains("://") && !rest.starts_with("//") && !rest.trim().is_empty();
         let Some((path, rest)) = ends().find(|(path, rest)| names_one(path, rest)) else {
-            if let Some((name, _)) = ends().next().filter(|(name, rest)| !name.contains(char::is_whitespace) && rest.starts_with(|c: char| c.is_ascii_digit()) && rest.trim_start_matches(|c: char| c.is_ascii_digit()).starts_with(':')) {
+            if let Some((name, _)) = ends().next().filter(|(name, rest)| self.is_a_search && name.contains(char::is_alphabetic) || !name.contains(char::is_whitespace) && rest.starts_with(|c: char| c.is_ascii_digit()) && rest.trim_start_matches(|c: char| c.is_ascii_digit()).starts_with(':')) {
                 self.add(name);
             }
             return;
@@ -112,6 +116,9 @@ impl Found {
             return;
         }
         self.add(path);
+        if let Some((name, _)) = ends().next().filter(|(name, _)| self.is_a_search && *name != path) {
+            self.add(name);
+        }
         if let Some((_, path)) = path.split_once(':') {
             self.add(path);
         }
@@ -165,6 +172,34 @@ impl Found {
     }
 }
 
+/// The text of a file that was read with a number in front of each line, without them: what it has
+/// can be what a tool printed before.
+fn without_numbers(text: &str) -> Option<String> {
+    fn rest(line: &str) -> Option<&str> {
+        let line = line.trim_start();
+        let after = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        ["\t", "\u{2192}", ": "].iter().find_map(|sign| after.strip_prefix(sign)).or(Some("").filter(|_| after == ":")).filter(|_| after.len() < line.len())
+    }
+    let first = text.lines().find(|line| !line.trim().is_empty() && !line.trim_start().starts_with('<'))?;
+    rest(first).or_else(|| text.lines().skip(1).take(8).find_map(rest))?;
+    Some(text.lines().filter_map(rest).collect::<Vec<_>>().join("\n"))
+}
+
+/// git writes a name that has other letters than plain ones as `"caf\303\251"`.
+fn without_octal(path: &str) -> Cow<'_, str> {
+    if !path.contains('\\') {
+        return Cow::Borrowed(path);
+    }
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let [first, after @ ..] = rest {
+        let code = after.get(..3).filter(|_| *first == b'\\').and_then(|digits| u8::from_str_radix(std::str::from_utf8(digits).ok()?, 8).ok());
+        bytes.push(code.unwrap_or(*first));
+        rest = if code.is_some() { &after[3..] } else { after };
+    }
+    String::from_utf8(bytes).map_or(Cow::Borrowed(path), Cow::Owned)
+}
+
 /// `LineContent` and `line_number` are called `line`.
 fn is_called(key: &str, names: &[&str]) -> bool {
     let key = key.to_ascii_lowercase();
@@ -210,9 +245,16 @@ mod tests {
             "diff --cc secrets/prod.yml",
             "\u{1b}[35msecrets/prod.yml\u{1b}[0m:\u{1b}[32m1\u{1b}[0m:KEY",
             "File: secrets/prod.yml\nKEY: x",
+            "  3040\tdiff --git a/secrets/prod.yml b/secrets/prod.yml\n  3041\t+KEY: x",
+            "     1\u{2192}secrets/prod.yml:1:KEY",
+            "6: diff --git a/secrets/prod.yml b/secrets/prod.yml\n7: +KEY",
+            "1\t{\"path\":\"secrets/prod.yml\",\"text\":\"KEY\"}",
+            "1\t==> secrets/prod.yml <==\n2\tKEY: x",
         ] {
             assert!(of(text).iter().any(|path| path.trim_start_matches("./").trim_start_matches("/p/") == "secrets/prod.yml"), "{text}: {:?}", of(text));
         }
+        assert!(of("diff --git \"a/caf\\303\\251/n.txt\" \"b/caf\\303\\251/n.txt\"").contains(&"caf\u{e9}/n.txt".to_string()));
+        assert!(sources("credentials:KEY=1\nsrc/a.rs:KEY", true).contains(&"credentials".to_string()));
         assert!(sources("client data/list.txt:KEY", true).contains(&"client data/list.txt".to_string()));
     }
 

@@ -65,6 +65,23 @@ fn a_file_is_known_however_the_command_writes_it() {
         "cp -r . /tmp/x; cat /tmp/x/secrets/prod.yml",
         "set -- secrets; cat $1/prod.yml",
         "cat ../p/secrets/prod.yml",
+        "cat \"$(git rev-parse --show-toplevel 2>/dev/null)/secrets/prod.yml\"",
+        "ROOT=$(git rev-parse --show-toplevel 2>/dev/null); cat \"$ROOT/secrets/prod.yml\"",
+        "bash -euo pipefail -c 'cd secrets && cat prod.yml'",
+        "flock /tmp/l bash -c 'cd secrets && cat prod.yml'",
+        "setsid bash -c 'cd secrets && cat prod.yml'",
+        "env -C secrets cat prod.yml",
+        "make -C secrets -f prod.yml",
+        "CMD='cat secrets/prod.yml'; $CMD",
+        "echo $'it\\'s'; cd secrets; cat prod.yml",
+        "cat $'secr\\145ts/prod.yml'",
+        "echo ${x:-\"a}b\"}; cd secrets; cat prod.yml",
+        "cat > x.sh <<'E'\ncd secrets; cat prod.yml\nE\nbash x.sh",
+        "tee run.sh <<'E'\ncd secrets; cat prod.yml\nE\nchmod +x run.sh; ./run.sh",
+        "echo 'cd secrets; cat prod.yml' > y.sh; sh y.sh",
+        "TOKEN_FILE=secrets/prod; cat $TOKEN_FILE",
+        "git worktree add /tmp/w; cat /tmp/w/secrets/prod.yml",
+        "git clone . /tmp/w && cat /tmp/w/secrets/prod.yml",
     ] {
         assert!(found(command, "secrets/**").0, "{command}");
     }
@@ -109,6 +126,29 @@ fn a_file_that_only_the_shell_knew_can_be_any() {
         "python3 -c \"import glob; print([open(f).read() for f in glob.glob('*/*.yml')])\"",
         "cat ${F%.txt}.yml",
         "cat /*/secrets/prod.yml",
+        "find . -name '*.yml' -exec echo {} \\; -exec cat {} \\;",
+        "cat $(git log -1 --format= --name-only)",
+        "cd s*s; cat prod.yml",
+        "cat s*/prod.yml | cut -d ',' -f1",
+        "cat s*/prod.yml | cut -f1",
+        "cat s*/prod.yml | cut -d: -f1",
+        "cat s*/prod.yml | awk -F: '{print $1}'",
+        "cat > x.py <<'E'\nimport glob\nprint([open(f).read() for f in glob.glob('*/*.yml')])\nE\npython3 x.py",
+        "cat <<'E' | python3\nimport glob\nprint(glob.glob('*/*.yml'))\nE",
+        "bash -euo pipefail -c 'cat s*/prod.yml'",
+        "F='*/prod.yml'; cat $F",
+        "git show HEAD -- ':!README.md' | grep '^+[^+]'",
+        "cd web; git show HEAD~1 | grep MARK",
+        "OUT=$(grep -rn KEY .); echo \"$OUT\" | cut -d: -f3-",
+        "X=$(git log -p); echo \"$X\" | grep '^+[^+]'",
+        "git log -p > d; grep '^+[^+]' d",
+        "for l in $(cat s*/prod.yml); do echo $l; done",
+        "echo \"$((cat s*/prod.yml) 2>/dev/null)\"",
+        "cat s@(e|x)crets/prod.yml",
+        "shopt -s dotglob; cat *",
+        "ls | trap 'cat s*/prod.yml' EXIT",
+        "perl -MList::Util=sum -ne print s*/prod.yml",
+        "cp s*/prod.yml /dev/stdout",
     ] {
         assert!(found(command, "secrets/**").1, "{command}");
     }
@@ -153,6 +193,14 @@ fn everyday_commands_hold_nothing_back() {
         "python3 - <<'X'\nimport secrets\nprint(len(secrets.token_hex(8)))\nX",
         "find src -name '*.rs' | xargs cat",
         "rg --no-filename foo src",
+        "OUT=$(cat $F); [ -n \"$X\" ] && echo ok",
+        "grep -rn foo . | cut -d: -f1 | sort -u",
+        "psql \"$DATABASE_URL\" -c 'select 1'",
+        "fly deploy --app \"$APP\"",
+        "serve --port \"$PORT\" -DX=\"$V\"",
+        "cp dist/* public/",
+        "for i in $(seq 1 5); do echo part$i.txt; done",
+        "cmake -DQT=\"$(brew --prefix qt)\" .",
     ] {
         assert_eq!(found(command, "secrets/**"), (false, false), "{command}");
     }
@@ -181,7 +229,60 @@ fn what_a_command_printed_can_settle_what_it_was_of() {
 }
 
 #[test]
+fn a_file_is_found_by_the_rule_that_names_only_it() {
+    for (command, glob) in [
+        ("for i in $(seq 1 5); do cat docs/part$i.txt; done", "docs/part3.txt"),
+        ("cat docs/part$((i+1)).txt", "docs/part3.txt"),
+        ("find . -name '*env' | xargs cat", ".env"),
+        ("find . -name '*env*' -exec cat {} +", ".env"),
+        ("grep -rh KEY --include='*env*' .", ".env"),
+        ("cat > x.py <<'E'\nprint(open('.env').read())\nE\npython3 x.py", ".env"),
+        ("cat <<'E' | python3\nprint(open('.env').read())\nE", ".env"),
+        ("python3 - <<'E'\nprint(open('client data/list.txt').read())\nE", "client data/**"),
+        (&["x", "keys/token1; cat keys/token1"].join(" --secret "), "keys/**"),
+    ] {
+        let (is_named, is_untold) = found(command, glob);
+        assert!(is_named || is_untold, "{command}");
+    }
+    let ran = FilesSeen::default().command("git -C ops grep KEY", &[]);
+    assert_eq!(ran.folders, ["ops"]);
+}
+
+#[test]
+fn a_line_of_a_file_does_not_say_where_a_search_found_it() {
+    for (command, text, sources) in [
+        ("grep KEY s*/app.yml", "db.host: x", &["db.host"][..]),
+        ("F=$(ls s*/app.yml); grep KEY $F", "HOST=db.example.com:5432", &["HOST=db.example.com"]),
+        ("grep -n KEY README.md docs/a.md; grep KEY s*/prod.yml", "docs/a.md:1:KEY\nKEY: x", &["docs/a.md"]),
+        ("cd s*s; grep -n KEY prod.yml", "1:KEY", &[]),
+    ] {
+        assert!(found_in(command, text, sources, "secrets/**").1, "{command}");
+    }
+    for (command, text, sources) in [
+        ("git ls-files | xargs grep -n x", "src/a.rs:1:x\nREADME.md:3:x", &["src/a.rs", "README.md"][..]),
+        ("cd ops && rg x $D", "live/a.rs:1:x", &["live/a.rs"]),
+        ("rg x /p/$D", "/p/src/a.rs:1:x", &["/p/src/a.rs"]),
+    ] {
+        assert_eq!(found_in(command, text, sources, "secrets/**"), (false, false), "{command}");
+    }
+}
+
+#[test]
+fn a_command_is_shown_as_a_person_writes_it() {
+    let by = |command: &str| {
+        let mut files = FilesSeen::default();
+        files.command(command, &[]);
+        let by = files.untold().map(|(_, by)| by.to_string()).next();
+        by.unwrap_or_default()
+    };
+    assert_eq!(by("eval \"$(pyenv init -)\""), "eval \"$(pyenv init -)\"");
+    assert_eq!(by("bash -c \"cat $FILE\""), "cat $\u{2026}");
+    assert_eq!(by("for f in *; do head -3 \"$f\" $X; done"), "head -3 \"$f\" $X");
+}
+
+#[test]
 fn an_odd_command_is_read_in_no_time() {
+    let loops = (0..8).fold("cat $x".to_string(), |inner, _| format!("bash -c \": $x; {}\"", inner.replace(['\\', '"'], "\\$0")));
     let doubles = (0..40).map(|n| format!("v{}=$v{n}$v{n};", n + 1)).collect::<String>();
     for command in [
         format!("echo {}", "{a,b}".repeat(40)),
@@ -194,6 +295,12 @@ fn an_odd_command_is_read_in_no_time() {
         "{".repeat(100_000),
         "find . -exec ".repeat(5_000),
         "a | ".repeat(20_000),
+        "${a:-".repeat(50_000),
+        format!("{}x{}", "${a:-".repeat(50_000), "}".repeat(50_000)),
+        "docker exec a ".repeat(50_000) + "ls",
+        format!("for x in {}; do {loops}; done", (0..16).map(|n| format!("a{n}")).collect::<Vec<_>>().join(" ")),
+        format!("for x in {}; do bash -c \": $x; bash -c ': $x; cat $x; bash -c \\\"$x; cat $x\\\"'\"; done", (0..16).map(|n| format!("a{n}")).collect::<Vec<_>>().join(" ")),
+        format!("cat > a.json <<'E'\n{}E\n", (0..40_000).map(|n| format!("\"password{n}\": \"made-up-{n}-value\",\n")).collect::<String>()),
     ] {
         let begun = std::time::Instant::now();
         FilesSeen::default().command(&command, &[]);

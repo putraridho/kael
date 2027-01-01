@@ -114,7 +114,10 @@ impl Engine {
         let why = match self.session_store.own_chat_now(&chat, &self.dir) {
             Some(now) if !chat.is_as_opened(self.sessions.log(), &now.turns) => format!("the chat went on in {app} since you opened it, and this one goes on from what you see here"),
             None => format!("the chat can't be read in {app} any more"),
-            Some(now) if backend.copy_session(now.started_in.as_deref()) => return Some((chat.thread, now.bytes())),
+            Some(now) if backend.copy_session(now.started_in.as_deref()) => {
+                self.sessions.also_had(provider, &now.files);
+                return Some((chat.thread, now.bytes()));
+            }
             Some(_) => kael_backend::CANT_COPY.to_string(),
         };
         self.sessions.start_anew(provider);

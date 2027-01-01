@@ -41,7 +41,7 @@ pub(super) struct Call<'a> {
 }
 
 /// What to say of a part of a chat that Kael can't read.
-pub(super) const UNREADABLE: &str = "a step of the chat that Kael can't read";
+pub(super) const UNREADABLE: &str = "(a step of the chat that Kael can't read)";
 
 /// A call, or a few of them, while its result can still come.
 #[derive(Default)]
@@ -66,6 +66,8 @@ pub(super) struct TurnBuilder {
     /// since the model last spoke.
     ran: HashMap<String, Asked>,
     last_ran: Asked,
+    /// What the commands left open that still ran when their call ended.
+    running: Vec<Unknown>,
     provider: ProviderId,
     done: Vec<Numbered>,
     open: Option<Numbered>,
@@ -81,6 +83,7 @@ impl TurnBuilder {
             project: project.to_string_lossy().into_owned(),
             ran: HashMap::new(),
             last_ran: Asked::default(),
+            running: Vec::new(),
             provider,
             done: Vec::new(),
             open: None,
@@ -215,8 +218,20 @@ impl TurnBuilder {
         turn.tools.len() - 1
     }
 
+    /// The model has `text`, which an app wrote. Only what it says it is of counts.
+    pub(super) fn shown_text(&mut self, text: &str) {
+        let text = &*without_a_spaced_root(Path::new(&self.project), text);
+        let mut files = FilesSeen::default();
+        files.result(text, &printed::sources(text, true), &Ran::default());
+        self.saw(&files);
+    }
+
     /// The model has `text` and the person's turns don't show it.
     pub(super) fn left_out(&mut self, text: &str) {
+        let between = |from: &str, to: &str| text.split_once(from).and_then(|(_, rest)| rest.split_once(to)).map(|(path, _)| path.to_string()).filter(|path| !path.contains('\n'));
+        if text.trim_start().starts_with("<ide_") {
+            between(" from ", ":\n").into_iter().chain(between("opened the file ", " in the IDE")).for_each(|path| self.showed_file(&path));
+        }
         let text = &*without_a_spaced_root(Path::new(&self.project), text);
         let mut files = FilesSeen::default();
         files.text(text);
@@ -238,7 +253,10 @@ impl TurnBuilder {
     pub(super) fn got(&mut self, call: &Call) {
         let folders: Vec<String> = call.folder.filter(|folder| !self.is_the_project(folder)).map(String::from).into_iter().collect();
         let mut files = FilesSeen::default();
-        let ran = calls::add(&mut files, &self.written_from_project(call.input), &folders);
+        let mut ran = calls::add(&mut files, &self.written_from_project(call.input), &folders);
+        if calls::goes_on_with_one(call.input) {
+            ran.open.extend(self.running.iter().cloned());
+        }
         let known = match call.id {
             Some(id) => self.ran.entry(id.to_string()).or_default(),
             None => &mut self.last_ran,
@@ -259,6 +277,9 @@ impl TurnBuilder {
         };
         let sources: Vec<String> = texts.iter().flat_map(|one| printed::sources(&without_a_spaced_root(Path::new(&self.project), one.as_ref()), ran.what.is_a_search())).collect();
         ran.has_a_result = true;
+        if text.contains("running with session ID") || text.contains("\"session_id\"") {
+            self.running.extend(ran.what.open.iter().filter(|open| !self.running.contains(open)).cloned().collect::<Vec<_>>());
+        }
         let mut files = FilesSeen::default();
         files.result(text, &sources, &ran.what);
         self.saw(&files);

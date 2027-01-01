@@ -141,7 +141,17 @@ fn add_shown(turns: &mut TurnBuilder, shown: &Value) {
     }
 }
 
-/// The commands that a skill or a command file of Claude Code's has run for its text: `` !`ls` ``.
+/// The commands that the text of a skill has run for it: `` !`ls` ``, and the lines of a "```!" block.
+fn commands_in(text: &str) -> Vec<String> {
+    let inline = text.split("!`").skip(1).filter_map(|rest| rest.split_once('`')).map(|(command, _)| command.to_string());
+    let blocks = text.split("```!").skip(1).filter_map(|rest| rest.split_once("```")).map(|(command, _)| command.trim().to_string());
+    inline.chain(blocks).collect()
+}
+
+/// How the text of a skill begins, which says where the skill is.
+const SKILL_IS_IN: &str = "Base directory for this skill: ";
+
+/// The commands that a skill or a command file of Claude Code's has run for its text.
 fn commands_of_skill(name: &str, project: &Path, home: Option<&Path>) -> Vec<String> {
     let name = name.trim_start_matches('/').replace(':', "/");
     if name.is_empty() || name.split('/').any(|part| part.starts_with('.')) {
@@ -149,7 +159,7 @@ fn commands_of_skill(name: &str, project: &Path, home: Option<&Path>) -> Vec<Str
     }
     let homes = [Some(project.join(".claude")), home.map(Path::to_path_buf)];
     let files = homes.into_iter().flatten().flat_map(|home| [home.join("commands").join(format!("{name}.md")), home.join("skills").join(&name).join("SKILL.md")]);
-    files.filter_map(|file| std::fs::read_to_string(file).ok()).flat_map(|text| text.split("!`").skip(1).filter_map(|rest| Some(rest.split_once('`')?.0.to_string())).collect::<Vec<_>>()).collect()
+    files.filter_map(|file| std::fs::read_to_string(file).ok()).flat_map(|text| commands_in(&text)).collect()
 }
 
 /// What a call is about, of the arguments it got.
@@ -235,6 +245,17 @@ impl ClaudeLine {
         texts.into_iter().filter(|text| is_of_person(text) || ["<ide_", "[Image: "].iter().any(|start| text.trim_start().starts_with(start))).collect()
     }
 
+    /// What the app wrote into the chat itself: the text of a skill, and what a task in the
+    /// background says.
+    fn written_by_the_app(&self) -> Vec<String> {
+        let task = self.attachment.as_ref().filter(|attached| attached.kind.as_deref() == Some("queued_command") && attached.typed().is_none());
+        let task = task.and_then(|attached| serde_json::from_value::<ClaudeContent>(attached.prompt.clone()?).ok());
+        let is_one = self.is("user") && (self.is_meta || self.origin.as_ref().is_some_and(|by| by.kind != "human"));
+        let message = self.message.as_ref().and_then(|m| m.content.as_ref());
+        let text = message.map(ClaudeContent::text).filter(|text| is_one || text.trim_start().starts_with("<task-notification>"));
+        task.map(|task| task.text()).into_iter().chain(text).filter(|text| !text.is_empty()).collect()
+    }
+
     /// Whether the model said this, and not the app in its place (an error, a stopped turn).
     fn is_an_answer(&self) -> bool {
         self.is("assistant") && !self.is_api_error_message && self.message.as_ref().is_some_and(|m| m.model.as_deref() != Some("<synthetic>"))
@@ -265,14 +286,15 @@ pub(super) fn claude_turns(path: &Path, project: &Path, part: Part) -> std::io::
     let mut has_an_unreadable_call = false;
     each_line(path, part, |line| {
         let read = ClaudeLine::read(line);
-        has_an_unreadable_call |= read.is_none() && line.contains("\"tool_");
+        has_an_unreadable_call |= read.is_none() && (line.contains("\"tool_") || line.contains("\"attachment\""));
         lines.extend(read.filter(|l| !l.is_sidechain && (l.uuid.is_some() || l.message.is_some())));
         ControlFlow::Continue(())
     })?;
     let counts = lines_that_count(&lines, part == Part::Whole);
-    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Claude, project), agents: HashMap::new(), agents_in: Some(path.with_extension("").join("subagents")), project: project.to_path_buf(), home: path.ancestors().find(|a| a.file_name().is_some_and(|name| name == "projects")).and_then(Path::parent).map(Path::to_path_buf) };
+    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Claude, project), agents: HashMap::new(), agents_seen: HashSet::new(), agents_in: Some(path.with_extension("").join("subagents")), project: project.to_path_buf(), home: path.ancestors().find(|a| a.file_name().is_some_and(|name| name == "projects")).and_then(Path::parent).map(Path::to_path_buf) };
     for (line, _) in lines.into_iter().zip(counts).filter(|(_, counts)| *counts) {
         line.beside_the_message().into_iter().for_each(|text| chat.turns.left_out(text));
+        line.written_by_the_app().iter().for_each(|text| chat.app_wrote(text));
         chat.files_of(&line);
         match line.typed() {
             Some(Typed::Message(text)) => {
@@ -290,6 +312,7 @@ pub(super) fn claude_turns(path: &Path, project: &Path, part: Part) -> std::io::
         }
     }
     chat.end_agents();
+    chat.other_agents();
     if has_an_unreadable_call {
         chat.turns.can_be_any(UNREADABLE);
     }
@@ -301,6 +324,8 @@ struct Chat {
     turns: TurnBuilder,
     /// The calls that had another agent work and have no answer yet, with what it was told.
     agents: HashMap<String, String>,
+    /// The chats of agents that were read.
+    agents_seen: HashSet<String>,
     /// Where those agents' own chats are.
     agents_in: Option<PathBuf>,
     project: PathBuf,
@@ -322,8 +347,8 @@ impl Chat {
         for block in blocks {
             let ClaudeBlock::ToolResult { tool_use_id, content } = block else { continue };
             self.turns.result(Some(tool_use_id), &texts_of(content));
-            if let Some(told) = self.agents.remove(tool_use_id) {
-                let agent = kept.and_then(|kept| kept.get("agentId")?.as_str()).filter(|id| super::is_an_id(id));
+            let agent = kept.and_then(|kept| kept.get("agentId")?.as_str()).filter(|id| super::is_an_id(id));
+            if let Some(told) = self.agents.remove(tool_use_id).or_else(|| agent.map(|_| "(another agent worked for it)".to_string())) {
                 self.saw_an_agent(agent, &told);
             }
         }
@@ -331,12 +356,33 @@ impl Chat {
 
     /// Another agent worked for the chat: what it read is in the chat it had, where that is there.
     fn saw_an_agent(&mut self, agent: Option<&str>, told: &str) {
+        self.agents_seen.extend(agent.map(String::from));
         let files = agent.zip(self.agents_in.as_ref()).and_then(|(id, dir)| files_of_agent(&dir.join(format!("agent-{id}.jsonl"))));
         self.turns.saw(&files.unwrap_or_else(|| {
             let mut any = FilesSeen::default();
             any.cannot_tell(ANY_PATH, told);
             any
         }));
+    }
+
+    /// Claude Code keeps the chats of agents that no call of this one names: of a skill that the
+    /// person typed and that ran by itself.
+    fn other_agents(&mut self) {
+        let files = self.agents_in.as_ref().and_then(|dir| std::fs::read_dir(dir).ok());
+        let ids: Vec<String> = files.into_iter().flatten().flatten().filter_map(|file| Some(file.file_name().to_str()?.strip_prefix("agent-")?.strip_suffix(".jsonl")?.to_string())).collect();
+        for id in ids.iter().filter(|id| !self.agents_seen.contains(*id)).cloned().collect::<Vec<_>>() {
+            self.saw_an_agent(Some(&id), "(another agent worked for it)");
+        }
+    }
+
+    /// The app put `text` into the chat.
+    fn app_wrote(&mut self, text: &str) {
+        self.turns.shown_text(&text.replace("<event>", "\n").replace("</event>", "\n"));
+        let Some(folder) = text.lines().find_map(|line| line.strip_prefix(SKILL_IS_IN)) else { return };
+        match std::fs::read_to_string(Path::new(folder.trim()).join("SKILL.md")) {
+            Ok(text) => commands_in(&text).iter().for_each(|command| self.turns.ran_beside(command, &[])),
+            Err(_) => self.turns.can_be_any("(a skill whose file is gone)"),
+        }
     }
 
     fn used_skill(&mut self, name: &str) {
@@ -374,7 +420,7 @@ impl Chat {
 
 /// The files that the agent whose chat is at `path` had to do with.
 fn files_of_agent(path: &Path) -> Option<FilesSeen> {
-    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Claude, Path::new("")), agents: HashMap::new(), agents_in: None, project: PathBuf::new(), home: None };
+    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Claude, Path::new("")), agents: HashMap::new(), agents_seen: HashSet::new(), agents_in: None, project: PathBuf::new(), home: None };
     each_line(path, Part::Whole, |line| {
         if let Some(line) = ClaudeLine::read(line) {
             chat.files_of(&line);
@@ -422,9 +468,11 @@ fn lines_that_count(lines: &[ClaudeLine], whole: bool) -> Vec<bool> {
     for (line, counts) in lines.iter().zip(&mut counts) {
         *counts |= line.message_id().is_some_and(|id| messages.contains(id));
     }
+    let mut hangs_off_a_result = vec![false; lines.len()];
     for (i, line) in lines.iter().enumerate() {
-        let parent = line.parent_uuid.as_deref().and_then(|parent| at.get(parent)).filter(|parent| counts[**parent]);
-        counts[i] |= parent.is_some_and(|parent| line.has_a_result() || (line.is("attachment") && line.typed().is_none() && lines[*parent].has_a_result()));
+        let Some(parent) = line.parent_uuid.as_deref().and_then(|parent| at.get(parent)).copied().filter(|parent| counts[*parent]) else { continue };
+        hangs_off_a_result[i] = line.has_a_result() || (line.is("attachment") && line.typed().is_none() && hangs_off_a_result[parent]);
+        counts[i] |= hangs_off_a_result[i];
     }
     counts
 }

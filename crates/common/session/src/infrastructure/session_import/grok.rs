@@ -265,7 +265,7 @@ impl Agents {
         let chat = chats.filter(|chat| chat.join(CONVERSATION).is_file()).find_map(|chat| read(&chat, Path::new(""), Part::Whole, false, self.depth + 1).ok());
         match chat {
             Some(chat) => turns.saw(&chat.files),
-            None => turns.can_be_any("another agent"),
+            None => turns.can_be_any("(another agent worked for it)"),
         }
     }
 

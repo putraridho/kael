@@ -2,6 +2,7 @@
 //! with holds back every provider that gets something of the chat, on every way there.
 
 use super::*;
+use super::orchestration::orchestrating;
 use super::persistence::{persisting, StateDir};
 use crate::domain::privacy::{Policy, Source as From};
 use kael_session::domain::own_chat::OwnChat;
@@ -250,6 +251,66 @@ async fn a_lost_thread_goes_on_as_text_only_where_the_rules_let_it() {
     assert!(!r.engine.may_have_the_chat(Codex));
     rule(&mut r, "block keys/** from codex");
     assert!(r.engine.may_have_the_chat(Codex));
+}
+
+#[tokio::test]
+async fn a_provider_that_lost_its_thread_gets_no_text_that_a_new_rule_keeps_from_it() {
+    for (rules, runs) in [("block secrets/** from claude", 1), ("block keys/** from claude", 2)] {
+        let repo = Repo::new("files-lost-thread", false);
+        let mut r = rig_in(repo.0.clone(), &states_for(&[Claude]), OK);
+        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+        r.engine.set_pin(Pin::Provider(Claude));
+        r.turn("go on", want(TaskType::Feature)).await;
+        let once = repo.0.join("lost");
+        std::fs::write(&once, "").unwrap();
+        r.script(Claude, format!("if [ -e '{0}' ]; then rm '{0}'; printf 'FAIL:{1}\\n'; else {OK}; fi", once.display(), kael_backend::LOST_THREAD).leak());
+        rule(&mut r, rules);
+        let before = told(&r, Claude);
+        r.turn("and more", want(TaskType::Feature)).await;
+        assert_eq!(told(&r, Claude) - before, runs, "{rules}: {:?}", r.ui.notes);
+    }
+}
+
+#[tokio::test]
+async fn what_an_app_read_after_its_chat_was_opened_is_known_once_it_is_copied() {
+    let repo = Repo::new("files-grown", false);
+    let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
+    let chat = claude_chat(&[json!({ "command": "ls" })], "");
+    reads(&mut r, &repo, Source::ClaudeCode, &chat);
+    rule(&mut r, "block secrets/** from codex");
+    let call = json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "later", "name": "Bash", "input": { "command": READS_IT } }] } });
+    std::fs::write(repo.0.join("theirs.jsonl"), format!("{chat}{call}\n")).unwrap();
+    assert!(r.engine.may_have_the_chat(Codex), "nobody has it from Kael yet");
+    r.engine.set_pin(Pin::Provider(Claude));
+    r.turn("go on", want(TaskType::Feature)).await;
+    assert!(!r.engine.may_have_the_chat(Codex), "{:?}", r.engine.sessions.files());
+}
+
+#[tokio::test]
+async fn no_worker_runs_on_a_provider_that_may_not_have_the_chat() {
+    for (rules, is_kept) in [("block secrets/** from codex", true), ("block keys/** from codex", false)] {
+        let repo = Repo::new("files-workers", false);
+        let mut r = orchestrating(rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK));
+        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+        rule(&mut r, rules);
+        r.engine.set_pin(Pin::Provider(Claude));
+        r.turn("swarm: rename this field everywhere", want(TaskType::Feature)).await;
+        let attached = r.attached.lock().unwrap().clone();
+        let args = &attached[0].1.args;
+        let avoid = args.iter().position(|arg| arg == "--avoid").map(|at| args[at + 1].clone()).unwrap_or_default();
+        assert_eq!(avoid.contains("codex:"), is_kept, "{rules}: {avoid}");
+    }
+}
+
+#[tokio::test]
+async fn a_harmless_star_keeps_a_chat_from_others_and_not_from_its_own_provider() {
+    for (command, own) in [("cp dist/* public/; cat docs/*", true), ("cat secrets/*", false)] {
+        let repo = Repo::new("files-star", false);
+        let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
+        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": command })], ""));
+        rule(&mut r, "block **/*.pem from all\nblock secrets/** from all");
+        assert_eq!((r.engine.may_have_the_chat(Claude), r.engine.may_have_the_chat(Codex)), (own, false), "{command}");
+    }
 }
 
 #[tokio::test]

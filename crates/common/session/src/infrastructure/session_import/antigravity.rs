@@ -269,7 +269,7 @@ pub(super) fn antigravity_turns(chat: &Path, project: &Path, part: Part) -> std:
         } else if step.content.is_some() {
             turns.result(None, &step.texts());
             if step.is_cut() && !names_files {
-                turns.can_be_any("a result that the chat has only a part of");
+                turns.can_be_any("(the chat has only a part of a result)");
             }
         }
         if !calls.is_empty() {
