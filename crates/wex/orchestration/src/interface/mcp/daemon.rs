@@ -517,11 +517,6 @@ pub fn own_lock() -> String {
     lock_file(&env_print())
 }
 
-/// Whether the lock `name` is one of this version's.
-pub fn same_version(name: &str) -> bool {
-    name.ends_with(&format!("-{VERSION}.lock"))
-}
-
 /// Whether a daemon still runs that holds the lock `name`.
 pub fn lock_held(state: &Path, name: &str) -> bool {
     std::fs::File::open(state.join(name)).is_ok_and(|lock| matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
@@ -530,7 +525,8 @@ pub fn lock_held(state: &Path, name: &str) -> bool {
 /// Whether a daemon of another Kael version still runs, as one does for a while after an update.
 pub fn older_daemon_runs(state: &Path) -> bool {
     let Ok(files) = std::fs::read_dir(state) else { return false };
-    files.flatten().any(|f| f.file_name().to_str().is_some_and(|n| n.starts_with(ADDRESS_PREFIX) && n.ends_with(".lock") && !same_version(n) && lock_held(state, n)))
+    let ours = format!("-{VERSION}.lock");
+    files.flatten().any(|f| f.file_name().to_str().is_some_and(|n| n.starts_with(ADDRESS_PREFIX) && n.ends_with(".lock") && !n.ends_with(&ours) && lock_held(state, n)))
 }
 
 /// What the address file for `env` under `state` says, if it parses and is for `env`.

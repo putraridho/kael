@@ -154,6 +154,14 @@ pub fn saved_chat(key: &Path) -> Option<SavedChat> {
     session_file::summary(&state()?, key).map(SavedChat::from)
 }
 
+/// Put after the person's message in the first turn after Kael was stopped in the middle of one.
+pub(super) const STOP_NOTE: &str = "\n\n(kael party: Kael was stopped while it worked on what was sent before this, so a part of that may be done, and a command it started may still run. Look at what is already there before you do any step of it again.";
+
+/// What the person typed of a saved `prompt`.
+fn typed(prompt: &str) -> &str {
+    prompt.split_once(STOP_NOTE).map_or(prompt, |(typed, _)| typed)
+}
+
 /// The turns of the session `engine` holds, oldest first.
 pub fn saved_turns(engine: &Engine) -> Vec<SavedTurn> {
     engine
@@ -161,7 +169,7 @@ pub fn saved_turns(engine: &Engine) -> Vec<SavedTurn> {
         .log()
         .iter()
         .map(|r| SavedTurn {
-            prompt: r.prompt.clone(),
+            prompt: typed(&r.prompt).into(),
             provider: r.provider,
             model: r.model.clone(),
             reply: r.reply.clone(),
@@ -178,7 +186,7 @@ pub fn saved_turns(engine: &Engine) -> Vec<SavedTurn> {
 pub fn saved_turns_of(state_dir: &Path, dir: &Path, key: &str) -> Vec<(String, String)> {
     let path = session_file::project_sessions_dir(state_dir, dir).join(format!("{key}.json"));
     session_file::load_path(dir, &path).map_or(Vec::new(), |saved| {
-        saved.sessions.log().iter().filter(|r| !r.is_note()).map(|r| (r.prompt.clone(), r.reply.clone())).collect()
+        saved.sessions.log().iter().filter(|r| !r.is_note()).map(|r| (typed(&r.prompt).into(), r.reply.clone())).collect()
     })
 }
 
@@ -271,7 +279,7 @@ mod tests {
         let mut sessions = Sessions::new();
         sessions.record(turn("fix the bug", "done"));
         sessions.record(turn("kept for the models", UNDO_NOTE));
-        sessions.record(turn("again", "yes"));
+        sessions.record(turn(&format!("again{STOP_NOTE})"), "yes"));
         let saved = SavedSession { project: project_key(project.path()), saved_ms: 1_000, sessions, current: None, mode: None };
         let path = new_session_file(state.path(), project.path(), 1_000);
         let key = save_session(state.path(), &path, &saved, None).unwrap().key;

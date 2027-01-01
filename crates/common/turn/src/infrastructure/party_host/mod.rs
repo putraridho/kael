@@ -18,7 +18,7 @@ use kael_orchestration::domain::worker_step::WorkerStep;
 use kael_orchestration::infrastructure::grill_desk_file::DeskFiles;
 use kael_orchestration::infrastructure::worker_file::{self, Store, Store as WorkerStore};
 use kael_orchestration::infrastructure::worker_tasks_file::{self, Taken};
-use kael_orchestration::interface::mcp::daemon::{lock_held, older_daemon_runs, own_lock, same_version, PartyDoor, PartyHello, PartyRead, PartyWrite};
+use kael_orchestration::interface::mcp::daemon::{lock_held, older_daemon_runs, own_lock, PartyDoor, PartyHello, PartyRead, PartyWrite};
 use kael_routing::domain::decide::Pin;
 use kael_session::domain::turn_status::TurnStatus;
 use kael_session::infrastructure::task_db::{self, TaskRow};
@@ -37,6 +37,7 @@ use crate::application::remote_answers::RemoteAnswers;
 use crate::application::skips::Skips;
 use crate::domain::party_event::{BoardQuestion, BoardSchedule, BoardTask, BoardWorker, Numbered, PartyCommand, PartyEvent, PartyLine};
 use crate::infrastructure::ask_files::AskFiles;
+use crate::infrastructure::desktop_history::STOP_NOTE;
 use crate::infrastructure::party_schedules;
 use crate::infrastructure::party_wire::{command_refusal, parse_command, write_line};
 
@@ -327,6 +328,8 @@ struct Queued {
     id: u64,
     /// Its row in `task_messages`, until its turn is over.
     kept: Option<i64>,
+    /// The messages from before a stop that the model is told with this one.
+    carried: Vec<(i64, String)>,
     text: String,
     cancel: Cancel,
     /// The call from the `/skipped` list that this message has the model make.
@@ -384,7 +387,7 @@ pub(super) struct PartyTask {
     epoch: String,
     /// Where messages are kept until their turns are over; `None` keeps none.
     state_dir: Option<PathBuf>,
-    /// Kept messages from before Kael was stopped, shown again; the next message lets go of them.
+    /// Kept messages from before Kael was stopped, shown again; the next turn that runs is told them.
     carried: Mutex<Vec<(i64, String)>>,
     /// Counts the times it began to wait for the person, so a late alert knows its own.
     waits: AtomicU64,
@@ -538,20 +541,14 @@ impl PartyTask {
         lock(&self.pending).push((id, cancel.clone()));
         let was_working = self.working.fetch_add(1, Ordering::SeqCst) > 0;
         let carried = if pass.is_none() { std::mem::take(&mut *lock(&self.carried)) } else { Vec::new() };
-        let kept = self.state_dir.as_deref().filter(|_| pass.is_none()).and_then(|state| {
-            let kept = task_db::keep_message(state, &self.key, &text).ok();
-            for (old, _) in &carried {
-                let _ = task_db::message_done(state, *old);
-            }
-            kept
-        });
+        let kept = self.state_dir.as_deref().filter(|_| pass.is_none()).and_then(|state| task_db::keep_message(state, &self.key, &text).ok());
         let text = after_a_stop(&carried, text);
         if was_working && pass.is_none() {
             self.steering.enqueue(id, text.clone(), cancel.clone());
         }
-        if queue.send(Queued { id, kept, text, cancel, pass }).is_err() {
+        if let Err(refused) = queue.send(Queued { id, kept, carried, text, cancel, pass }) {
             self.steering.finish_id(id);
-            self.message_done(kept);
+            self.never_ran(kept, refused.0.carried);
             self.forget(id);
             self.working.fetch_sub(1, Ordering::SeqCst);
             return None;
@@ -564,6 +561,12 @@ impl PartyTask {
         if let Some((state, id)) = self.state_dir.as_deref().zip(kept) {
             let _ = task_db::message_done(state, id);
         }
+    }
+
+    /// No model was given the message kept as `kept`: what was `carried` with it goes with the next one.
+    fn never_ran(&self, kept: Option<i64>, carried: Vec<(i64, String)>) {
+        self.message_done(kept);
+        lock(&self.carried).splice(0..0, carried);
     }
 
     /// Shows the messages again whose turns never ended because Kael was stopped.
@@ -1236,7 +1239,7 @@ async fn run_user_turn(
     turns: &mut u64,
     queued: Queued,
 ) -> bool {
-    let Queued { id, kept, text, cancel, pass } = queued;
+    let Queued { id, kept, carried, text, cancel, pass } = queued;
     let done = Done(host, task, id, false);
     if task.steering.begin_turn(id) == BeginTurn::AlreadySteered {
         task.message_done(kept);
@@ -1246,7 +1249,7 @@ async fn run_user_turn(
         return false;
     }
     if cancel.is_cancelled() {
-        task.message_done(kept);
+        task.never_ran(kept, carried);
         task.feed.push(PartyEvent::Note { text: "Stopped before it started.".into() });
         refresh_workers_active(host, task);
         drop(done);
@@ -1268,7 +1271,11 @@ async fn run_user_turn(
     let (status, said) = run_in_its_mode(task, runner, &text, &mut *ui, &cancel).await;
     drop(ui);
     drop(turn_mark);
-    task.message_done(kept);
+    if status == TurnStatus::NoRoute {
+        task.never_ran(kept, carried);
+    } else {
+        carried.into_iter().map(|(id, _)| id).chain(kept).for_each(|id| task.message_done(Some(id)));
+    }
     if let Some(number) = pass {
         task.skips.end_pass();
         if task.skips.get(number).is_some() {
@@ -1548,7 +1555,8 @@ async fn work(
 }
 
 /// Callback invoked when a task transitions to `"waiting for you"`, `"ready for review"` or
-/// `"failed"` with no terminals connected, and when a question waits although one is. Arguments: `(task_key, title, status)`.
+/// `"failed"` (unless Kael tries again by itself) with no terminals connected, and when a question
+/// waits although one is. Arguments: `(task_key, title, status)`.
 pub type Notifier = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 fn noop_notifier() -> Notifier {
@@ -1672,8 +1680,6 @@ struct HostInner {
     schedules: AtomicUsize,
     board_schedules: Mutex<Vec<BoardSchedule>>,
     watching: AtomicBool,
-    /// At the last look another Kael was at work on a task, and it changes the board on its own.
-    beside_another: AtomicBool,
     /// How long a question waits before the person is told although a terminal is open.
     tell_after: Duration,
     /// Names this daemon run: event numbers start over in each.
@@ -1711,7 +1717,6 @@ impl PartyHost {
                 schedules: AtomicUsize::new(0),
                 board_schedules: Mutex::default(),
                 watching: AtomicBool::new(false),
-                beside_another: AtomicBool::new(false),
                 tell_after: Duration::from_secs(60),
                 epoch: kael_shared::infrastructure::secret::new_token().chars().take(16).collect(),
                 parked_watchers: Mutex::default(),
@@ -1784,21 +1789,20 @@ impl PartyHost {
         }
     }
 
-    /// Whether another Kael may be at work on the task of `row`: a chat with other keys runs a process of
-    /// its own beside the one that has the tasks. No terminal reaches a question that an older one has open.
+    /// Whether another Kael still has the task of `row`, `working` or `waiting for you`. One that did not
+    /// note that it has it is older, and a question it has open is reached by no terminal of this version.
     fn at_work_elsewhere(&self, state_dir: &Path, row: &TaskRow) -> bool {
-        let (held, ours) = match task_db::owner(state_dir, &row.key).ok().flatten() {
-            Some(lock) => (lock != own_lock() && lock_held(state_dir, &lock), same_version(&lock)),
-            None => (older_daemon_runs(state_dir), false),
-        };
-        held && (row.status == "working" || (row.status == "waiting for you" && ours))
+        match task_db::owner(state_dir, &row.key).ok().flatten() {
+            Some(lock) => matches!(row.status.as_str(), "working" | "waiting for you") && lock != own_lock() && lock_held(state_dir, &lock),
+            None => row.status == "working" && older_daemon_runs(state_dir),
+        }
     }
 
     /// Corrects the rows that say `working` or `waiting for you` of a Kael that is gone: its task here is
-    /// as this process has it, and `stopped` when it has none.
+    /// as this process has it, and `stopped` when it has none. Then sends the board again, which another
+    /// Kael may have changed.
     fn settle_rows(&self) {
         let Some(state_dir) = self.inner.state_dir.as_deref() else { return };
-        let (mut changed, mut elsewhere) = (false, false);
         for row in task_db::list(state_dir).unwrap_or_default() {
             if !matches!(row.status.as_str(), "working" | "waiting for you") {
                 continue;
@@ -1810,17 +1814,15 @@ impl PartyHost {
                 continue;
             }
             if self.at_work_elsewhere(state_dir, &row) {
-                elsewhere = true;
-            } else if let Some(own) = own {
+                continue;
+            }
+            if let Some(own) = own {
                 self.persist_row(&own);
-                changed = true;
             } else {
-                changed |= task_db::mark_stopped(state_dir, &row.key, &row.status).unwrap_or(false);
+                let _ = task_db::mark_stopped(state_dir, &row.key, &row.status);
             }
         }
-        if self.inner.beside_another.swap(elsewhere, Ordering::SeqCst) || elsewhere || changed {
-            self.broadcast_board();
-        }
+        self.broadcast_board();
     }
 
     fn suggested(&self, key: &str) -> bool {
@@ -1893,10 +1895,10 @@ impl PartyHost {
         }
     }
 
+    /// Saves the row of a task that this process has.
     fn persist_row(&self, row: &TaskRow) {
         if let Some(state_dir) = &self.inner.state_dir {
-            let _ = task_db::upsert(state_dir, row);
-            let _ = task_db::set_owner(state_dir, &row.key, &own_lock());
+            let _ = task_db::upsert_as(state_dir, row, &own_lock());
         }
     }
 
@@ -2065,7 +2067,8 @@ impl PartyHost {
                             self.tell_later(&task.key, wait);
                         }
                     }
-                    (!seen && (waits || status == "ready for review" || status == "failed")).then_some((title, status))
+                    let failed = status == "failed" && lock(&task.collect_again).is_none();
+                    (!seen && (waits || status == "ready for review" || failed)).then_some((title, status))
                 });
                 self.broadcast_board();
                 notify
@@ -2266,7 +2269,7 @@ impl PartyHost {
                 });
                 return Ok(existing);
             }
-            Err(SUGGESTION_FIRST) => return Err(SUGGESTION_FIRST),
+            Err(why @ (SUGGESTION_FIRST | IN_ANOTHER_KAEL)) => return Err(why),
             Err(_) => {}
         }
         if self.suggested(EVERYTHING_KEY) {
@@ -2421,14 +2424,14 @@ const IN_ANOTHER_KAEL: &str = "another Kael still has this task at work; it open
 
 /// `text` and, after it, what the model is told after a stop. Its conversation was saved without the
 /// `carried` messages, so it doesn't know of them, nor that it may have done a part of them already.
+/// [`desktop_history`] shows the prompt without it.
 fn after_a_stop(carried: &[(i64, String)], text: String) -> String {
     if carried.is_empty() {
         return text;
     }
-    let note = "(kael party: Kael was stopped while it worked on what was sent before this, so a part of that may be done, and a command it started may still run. Look at what is already there before you do any step of it again.";
     let earlier: Vec<&str> = carried.iter().map(|(_, old)| old.as_str()).filter(|old| *old != text).collect();
     let earlier = if earlier.is_empty() { String::new() } else { format!(" Sent before the stop:\n\n{}", earlier.join("\n\n")) };
-    format!("{text}\n\n{note}{earlier})")
+    format!("{text}{STOP_NOTE}{earlier})")
 }
 
 const SUGGESTION_FIRST: &str = "accept or dismiss the suggestion first";
@@ -2632,7 +2635,7 @@ impl PartyHost {
                         epoch: self.inner.epoch.clone(),
                     };
                     let refused = PartyLine::Refused { id: String::new(), why: why.into() };
-                    send(&mut write, &empty).await.is_ok() && (why != SUGGESTION_FIRST || send(&mut write, &refused).await.is_ok())
+                    send(&mut write, &empty).await.is_ok() && (!matches!(why, SUGGESTION_FIRST | IN_ANOTHER_KAEL) || send(&mut write, &refused).await.is_ok())
                 }
             }
         } else {
@@ -2907,7 +2910,7 @@ impl PartyHost {
                                 }
                                 Ok(Some(mut row)) => {
                                     row.title = new_title;
-                                    self.persist_row(&row);
+                                    let _ = task_db::upsert(state_dir, &row);
                                     self.broadcast_board();
                                     PartyLine::Ack { id, n: 0 }
                                 }
@@ -2983,7 +2986,7 @@ impl PartyHost {
                 row.status = if resolve { "resolved".into() } else { "ready for review".into() };
                 row.group = group.into();
                 row.updated_ms = (self.inner.clock)();
-                self.persist_row(&row);
+                let _ = task_db::upsert(state_dir, &row);
                 self.broadcast_board();
                 return send(write, &PartyLine::Ack { id, n: 0 }).await.is_ok();
             }
@@ -4164,11 +4167,11 @@ mod tests {
         assert!(!events.iter().any(|e| matches!(&e.event, PartyEvent::User { text } if text == COLLECT_PROMPT)));
     }
 
-    /// A host on `state` whose turns say what they were sent, but never end for a message that starts with "hang".
+    /// A host on `state` whose turns say what they were sent, but end only when stopped for a message that starts with "hang".
     fn hanging_host(state: &Path, told: &Arc<Mutex<Vec<String>>>) -> PartyHost {
         struct Hanging;
         impl TurnRunner for Hanging {
-            fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, _cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+            fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
                 Box::pin(async move {
                     match prompt {
                         "ask" => {
@@ -4180,7 +4183,11 @@ mod tests {
                             tokio::time::sleep(Duration::from_millis(100)).await;
                             (TurnStatus::Failed, "broke".into())
                         }
-                        p if p.starts_with("hang") => std::future::pending().await,
+                        p if p.starts_with("hang") => {
+                            cancel.cancelled().await;
+                            (TurnStatus::Cancelled, String::new())
+                        }
+                        p if p.starts_with("offline") => (TurnStatus::NoRoute, String::new()),
                         _ => (TurnStatus::Answered, prompt.into()),
                     }
                 })
@@ -4222,12 +4229,31 @@ mod tests {
         second.settle_rows();
         assert_eq!(status(&key), "stopped", "the last word of a Kael that ends does not stay on a task open here");
 
-        b.send(&PartyCommand::Send { id: "c4".into(), text: "and this after".into() }).await;
+        b.send(&PartyCommand::Send { id: "c4".into(), text: "offline".into() }).await;
+        b.until_turn_ended(1).await;
+        let left = || task_db::unfinished_messages(state.path(), &key).unwrap().into_iter().map(|(_, text)| text).collect::<Vec<_>>();
+        assert_eq!(left(), ["hang on this", "and this after"], "no model was told them, so they stay");
+        b.send(&PartyCommand::Send { id: "c5".into(), text: "hang again".into() }).await;
+        while !matches!(b.next().await, PartyLine::Ack { id, .. } if id == "c5") {}
+        assert_eq!(left(), ["hang on this", "and this after", "hang again"], "a second stop loses none of them");
+        let third = hanging_host(state.path(), &told);
+        let mut b = Terminal::open(serve_host(third.clone()).await).await;
+        b.send(&PartyCommand::Open { id: "o2".into(), task: key.clone() }).await;
+        b.wait_joined().await;
+        b.send(&PartyCommand::Send { id: "c6".into(), text: "and this after".into() }).await;
         b.until_turn_ended(1).await;
         let told = b.events().into_iter().find_map(|e| match e.event { PartyEvent::TurnEnded { text, .. } => Some(text), _ => None }).unwrap();
-        assert!(told.starts_with("and this after\n\n(kael party: Kael was stopped") && told.ends_with("Sent before the stop:\n\nhang on this)"), "{told}");
+        assert!(told.starts_with("and this after\n\n(kael party: Kael was stopped") && told.ends_with("Sent before the stop:\n\nhang on this\n\nhang again)"), "{told}");
         assert_eq!(told.matches("and this after").count(), 1, "what is sent again is said once");
-        assert!(task_db::unfinished_messages(state.path(), &key).unwrap().is_empty(), "the next message lets go of them");
+        assert!(left().is_empty(), "the turn that was told them is over");
+
+        b.send(&PartyCommand::Send { id: "c7".into(), text: "hang".into() }).await;
+        b.send(&PartyCommand::Send { id: "c8".into(), text: "never runs".into() }).await;
+        while !matches!(b.next().await, PartyLine::Ack { id, .. } if id == "c8") {}
+        assert_eq!(left(), ["hang", "never runs"]);
+        b.send(&PartyCommand::Stop { id: "s1".into() }).await;
+        while !matches!(b.next().await, PartyLine::Event(Numbered { event: PartyEvent::Note { text }, .. }) if text == "Stopped before it started.") {}
+        assert!(left().is_empty(), "what the person stopped is not brought back");
     }
 
     #[tokio::test]
@@ -4239,26 +4265,32 @@ mod tests {
             file.try_lock().unwrap();
             file
         };
-        let with_other_keys = own_lock().replace("delegate-daemon-", "delegate-daemon-other");
+        let (beside, older) = (own_lock().replace("delegate-daemon-", "delegate-daemon-other"), "delegate-daemon-a-0.0.1.lock");
         let add = |key: &str, status: &str, owner: Option<&str>| {
             let row = TaskRow { key: key.into(), dir: "/".into(), title: key.into(), status: status.into(), group: "important".into(), updated_ms: 1 };
-            task_db::upsert(state.path(), &row).unwrap();
-            owner.into_iter().for_each(|lock| task_db::set_owner(state.path(), key, lock).unwrap());
+            match owner {
+                Some(lock) => task_db::upsert_as(state.path(), &row, lock).unwrap(),
+                None => task_db::upsert(state.path(), &row).unwrap(),
+            }
         };
-        add("beside", "waiting for you", Some(&with_other_keys));
-        add("older asks", "waiting for you", Some("delegate-daemon-a-0.0.1.lock"));
-        add("older works", "working", Some("delegate-daemon-a-0.0.1.lock"));
-        add("older unnamed", "working", None);
+        add("beside asks", "waiting for you", Some(&beside));
+        add("older works", "working", Some(older));
+        add(EVERYTHING_KEY, "working", Some(older));
+        add("unnamed works", "working", None);
+        add("unnamed asks", "waiting for you", None);
         add("crashed here", "working", Some(&own_lock()));
-        let status = |key: &str| task_db::get(state.path(), key).unwrap().unwrap().status;
-        let locks = [hold(&with_other_keys), hold("delegate-daemon-a-0.0.1.lock")];
+        let now = || ["beside asks", "older works", EVERYTHING_KEY, "unnamed works", "unnamed asks", "crashed here"].map(|key| task_db::get(state.path(), key).unwrap().unwrap().status);
+        let locks = [hold(&beside), hold(older)];
+        let mut a = Terminal::open(serve_host(host.clone()).await).await;
+        a.send(&PartyCommand::Rename { id: "r1".into(), task: "older works".into(), title: Some("Renamed".into()) }).await;
+        while !matches!(a.next().await, PartyLine::Ack { id, .. } if id == "r1") {}
         host.settle_rows();
-        let now = ["beside", "older asks", "older works", "older unnamed", "crashed here"].map(status);
-        assert_eq!(now, ["waiting for you", "stopped", "working", "working", "stopped"]);
+        assert_eq!(now(), ["waiting for you", "working", "working", "working", "stopped", "stopped"]);
         assert_eq!(host.open_task("older works", None).await.err(), Some(IN_ANOTHER_KAEL));
+        assert_eq!(host.open_or_create_everything(Path::new("/"), None, Mode::Ask).await.err(), Some(IN_ANOTHER_KAEL), "no empty one takes its place");
         drop(locks);
         host.settle_rows();
-        assert_eq!(["beside", "older works", "older unnamed"].map(status), ["stopped"; 3]);
+        assert_eq!(now(), ["stopped"; 6]);
     }
 
     #[tokio::test]
