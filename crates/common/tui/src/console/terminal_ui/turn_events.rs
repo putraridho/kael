@@ -19,20 +19,39 @@ impl Inner {
                 self.set_activity(&activity);
                 let call_id = self.next_call.take();
                 let row = uifmt::tool_row(summary, &self.cfg.project, style, width);
-                self.record_tool_log(row.clone());
                 self.fresh_turn = false;
                 let held = !self.show_tools && !stands_alone(summary);
                 self.tools_waiting.push_back((call_id.clone(), name.clone(), held));
                 if !held {
-                    self.flush_run();
-                    self.emit_err(&row);
+                    self.flush_minimal_run();
+                    self.detail_run.push(DetailCall {
+                        call_id,
+                        tool: name,
+                        header: row,
+                        edit: None,
+                        result: Vec::new(),
+                        resolved: false,
+                    });
+                    self.show_run();
                 } else {
                     self.folded_tools += 1;
                     let folded = uifmt::folded_kind(summary);
                     if let Some(kind) = folded {
                         self.group.count(kind);
                     }
-                    self.run.push(HeldCall { call_id, tool: name, summary: summary.clone(), folded, started: Instant::now(), rows: Vec::new(), resolved: false, failed: false });
+                    self.run.push(HeldCall {
+                        call_id,
+                        tool: name,
+                        summary: summary.clone(),
+                        folded,
+                        started: Instant::now(),
+                        rows: Vec::new(),
+                        log_header: row,
+                        log_edit: None,
+                        log_result: Vec::new(),
+                        resolved: false,
+                        failed: false,
+                    });
                     self.show_run();
                 }
             }
@@ -63,24 +82,27 @@ impl Inner {
                 if fold_edit {
                     if !removed.is_empty() || !added.is_empty() {
                         let preview = uifmt::edit_preview_at(removed, added, None, style, width);
-                        self.record_tool_log(preview);
+                        if let Some(h) = self.run.iter_mut().find(|h| !h.resolved && h.log_edit.is_none() && uifmt::roles::group::tool_kind(&h.tool) == uifmt::ToolKind::Edit) {
+                            h.log_edit = Some(preview);
+                        } else {
+                            self.record_tool_log(preview);
+                        }
                     }
                     self.group.edit(path, removed.len(), added.len());
                     self.show_run();
                 } else {
-                    self.flush_run();
                     let start = edit_start_line(&self.cfg.project, path, removed, added);
                     let preview = uifmt::edit_preview_at(removed, added, start, style, width);
-                    self.record_tool_log(preview.clone());
-                    if preview.lines().count() > 6 {
-                        if let Some(front) = &self.front {
-                            let rel = uifmt::relativize_paths(path, &self.cfg.project);
-                            front.send(FrontMsg::Collapsible { summary: format!("edit {rel}"), body: preview, collapsed: false });
-                        } else {
-                            self.emit_err(&preview);
-                        }
+                    let collapsible = (preview.lines().count() > 6).then(|| {
+                        let rel = uifmt::relativize_paths(path, &self.cfg.project);
+                        format!("edit {rel}")
+                    });
+                    if let Some(d) = self.detail_run.iter_mut().find(|d| !d.resolved && d.edit.is_none() && uifmt::roles::group::tool_kind(&d.tool) == uifmt::ToolKind::Edit) {
+                        d.edit = Some((preview, collapsible));
                     } else {
-                        self.emit_err(&preview);
+                        self.flush_run();
+                        self.record_tool_log(preview.clone());
+                        self.emit_detail_block(preview, collapsible);
                     }
                 }
             }
@@ -96,19 +118,17 @@ impl Inner {
                 let said = text.contains(kael_approval::domain::plan_mode::REFUSED);
                 let ok = *ok && exit.is_none_or(|c| c == 0);
                 let rows: Vec<String> = [uifmt::tool_result_row(&tool, ok, text, style, width), uifmt::tool_output_fold(&tool, ok, text, style, width)].into_iter().flatten().filter(|_| !said).collect();
-                for row in &rows {
-                    self.record_tool_log(row.clone());
-                }
                 let project = self.cfg.project.clone();
-                let idx = if !held {
+                let held_idx = if !held {
                     None
                 } else if let Some(id) = call.as_deref() {
                     self.run.iter().position(|h| !h.resolved && h.call_id.as_deref() == Some(id))
                 } else {
                     self.run.iter().position(|h| !h.resolved && h.call_id.is_none() && h.tool == tool)
                 };
-                match idx.and_then(|i| self.run.get_mut(i)) {
-                    Some(held) => {
+                if let Some(i) = held_idx {
+                    let (log_header, log_edit) = {
+                        let held = &mut self.run[i];
                         held.resolved = true;
                         held.failed = uifmt::tool_failed(&tool, ok, text);
                         match (held.folded, uifmt::roles::shell::command_of(&held.summary)) {
@@ -117,23 +137,42 @@ impl Inner {
                             (_, None) if held.failed => held.rows = uifmt::tool_failure_rows(&held.summary, ok, text, &project, style, width),
                             _ => {}
                         }
-                        let own_row = !held.rows.is_empty() && held.folded.is_none();
-                        if own_row && self.run.iter().all(|h| h.resolved) {
-                            self.flush_run();
-                        } else {
-                            self.show_run();
-                        }
+                        (std::mem::take(&mut held.log_header), held.log_edit.take())
+                    };
+                    self.record_call_log(log_header, log_edit, rows);
+                    let own_row = !self.run[i].rows.is_empty() && self.run[i].folded.is_none();
+                    if own_row && self.run.iter().all(|h| h.resolved) {
+                        self.flush_run();
+                    } else {
+                        self.show_run();
                     }
-                    None => {
-                        for row in rows {
-                            if row.lines().count() > 4 {
-                                if let Some(front) = &self.front {
-                                    let label = if tool.is_empty() { "tool output".to_string() } else { tool.clone() };
-                                    front.send(FrontMsg::Collapsible { summary: label, body: row, collapsed: false });
-                                    continue;
-                                }
-                            }
-                            self.emit_err(&row);
+                } else {
+                    let label = if tool.is_empty() { "tool output".to_string() } else { tool.clone() };
+                    let result_items: Vec<(String, Option<String>)> = rows
+                        .into_iter()
+                        .map(|r| {
+                            let collapsible = (r.lines().count() > 4).then(|| label.clone());
+                            (r, collapsible)
+                        })
+                        .collect();
+                    let detail_idx = if held {
+                        None
+                    } else if let Some(id) = call.as_deref() {
+                        self.detail_run.iter().position(|d| !d.resolved && d.call_id.as_deref() == Some(id))
+                    } else {
+                        self.detail_run.iter().position(|d| !d.resolved && d.call_id.is_none() && d.tool == tool)
+                            .or_else(|| self.detail_run.iter().position(|d| !d.resolved))
+                    };
+                    if let Some(i) = detail_idx {
+                        let mut d = self.detail_run.remove(i);
+                        d.resolved = true;
+                        d.result = result_items;
+                        self.emit_detail_call(d);
+                        self.show_run();
+                    } else {
+                        for (row, collapsible) in result_items {
+                            self.record_tool_log(row.clone());
+                            self.emit_detail_block(row, collapsible);
                         }
                     }
                 }

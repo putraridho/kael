@@ -8,6 +8,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 - **A turn no longer hangs when the background process of its workers dies.** The planner now learns at once that no answer comes, where it waited until its time ran out.
 
+- **Paired parallel tool call headers with their own edit diffs and results in `/tools detail` and `/tools show`.** In-flight un-folded calls stay in the live run area until their result arrives, so concurrent tool calls no longer print all headers in one block followed by all results in another.
+
 - **`kael-grep` no longer says "no matches" about files it never searched.** An AI takes that answer at its word, so a search that could not look somewhere now says so on stderr and exits 2; 1 means that it looked and found nothing.
   - **Errors instead of silence:** a path that doesn't exist, a file or directory that can't be read, a `-g` glob that can't be read, and a search that comes to no files at all. A search without a match also says what it skips by design.
   - **Files and `-g` globs now work as in `rg`,** through the same library: `*.{ts,tsx}` and `*.[ch]` match, a glob with a slash such as `src/**` starts at the current directory, the last glob that matches decides, and `!vendor` leaves out the whole directory.
