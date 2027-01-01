@@ -125,6 +125,8 @@ pub struct Drawer {
     pub epoch: String,
     pub screen: Screen,
     pub board: Vec<BoardTask>,
+    /// A task came to need the person since the bell last rang.
+    bell: bool,
     pub board_tab: BoardTab,
     pub schedules: Vec<BoardSchedule>,
     pub selected: usize,
@@ -208,6 +210,7 @@ impl Drawer {
             epoch: String::new(),
             screen: Screen::Chat,
             board: Vec::new(),
+            bell: false,
             board_tab: BoardTab::Active,
             schedules: Vec::new(),
             selected: 0,
@@ -797,6 +800,7 @@ impl Drawer {
                     .current_task
                     .as_deref()
                     .is_some_and(|cur| self.board.iter().any(|t| t.task == cur));
+                self.bell |= party_board::calls_for_person(&self.board, tasks);
                 self.board = tasks.clone();
                 if cur_was_on_board
                     && !self.opening
@@ -1140,6 +1144,9 @@ impl Shown {
                 screen_selection::highlight(&mut frame.rows, &sel);
             }
             self.painter.paint(&mut std::io::stdout(), frame, (w, h));
+            if std::mem::take(&mut drawer.bell) && !crate::tty::title::bell_off(kael_shared::infrastructure::env_file::lookup("JEV_BELL").as_deref()) {
+                say("\x07");
+            }
         }
     }
 
@@ -1768,6 +1775,18 @@ mod tests {
     fn board_key(drawer: &mut Drawer, code: KeyCode) -> KeyOutcome {
         let mut next_id = 0u64;
         handle_key(KeyEvent::new(code, KeyModifiers::NONE), drawer, &mut next_id)
+    }
+
+    #[test]
+    fn a_task_that_comes_to_need_the_person_calls_once() {
+        let at = |status: &str, updated_ms: u64| vec![BoardTask { updated_ms, ..board_task("k1", "Fix login", status, "important") }];
+        let calls = party_board::calls_for_person;
+        assert!(calls(&at("working", 1_000), &at("waiting for you", 2_000)));
+        assert!(!calls(&at("waiting for you", 2_000), &at("waiting for you", 2_000)));
+        assert!(calls(&at("working", 1_000), &at("failed", 2_000)));
+        assert!(!calls(&at("working", 1_000), &at("ready for review", 2_000)), "a short turn: the person is still there");
+        assert!(calls(&at("working", 1_000), &at("ready for review", 20_000)));
+        assert!(!calls(&[], &at("waiting for you", 2_000)), "the first board a terminal gets is no news");
     }
 
     #[test]

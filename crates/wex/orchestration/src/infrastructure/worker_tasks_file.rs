@@ -308,7 +308,7 @@ pub fn turn_ended(state_dir: &Path, conversation: &str) {
 
 /// Whether a turn of `conversation` runs in another terminal. What killed ones left goes, for
 /// every conversation.
-fn turn_elsewhere(state_dir: &Path, conversation: &str) -> bool {
+pub fn turn_elsewhere(state_dir: &Path, conversation: &str) -> bool {
     let Ok(files) = std::fs::read_dir(state_dir.join("workers").join("tasks")) else { return false };
     let mine = conversation_file_name(conversation);
     let mut elsewhere = false;

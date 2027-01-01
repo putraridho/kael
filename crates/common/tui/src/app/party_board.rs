@@ -73,6 +73,20 @@ pub(super) fn status_verb(status: &str) -> Cow<'_, str> {
     }
 }
 
+/// Whether a task came to need the person between two boards: it asks, it failed, or it ended after
+/// it worked for a while.
+pub(super) fn calls_for_person(before: &[BoardTask], now: &[BoardTask]) -> bool {
+    const A_WHILE_MS: u64 = 15_000;
+    now.iter().any(|task| {
+        let Some(was) = before.iter().find(|b| b.task == task.task).filter(|b| b.status != task.status) else { return false };
+        match task.status.as_str() {
+            "waiting for you" | "failed" => true,
+            "ready for review" => was.status == "working" && task.updated_ms.saturating_sub(was.updated_ms) >= A_WHILE_MS,
+            _ => false,
+        }
+    })
+}
+
 /// How soon a task wants the person: the lower, the higher on the board.
 pub(super) fn urgency(status: &str) -> u8 {
     match status {

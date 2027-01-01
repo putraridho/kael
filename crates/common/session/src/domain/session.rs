@@ -7,7 +7,7 @@ use super::catch_up::{self, char_count, CHARS_PER_TOKEN};
 use super::files_seen::FilesSeen;
 use super::own_chat::OwnChat;
 use super::session_name::{legacy_source, NameSource, NewName, SessionName};
-use super::turn_record::{TurnRecord, TurnShown, INTERRUPTED_NOTE, ROLLBACK_NOTE, UNDO_NOTE};
+use super::turn_record::{TurnRecord, TurnShown, INTERRUPTED_NOTE, ROLLBACK_NOTE, STOPPED_NOTE, UNDO_NOTE};
 use kael_shared::ProviderId;
 
 /// The conversation as the router saw it, plus what each provider's own CLI
@@ -165,6 +165,13 @@ impl Sessions {
             ok: false,
             shown,
         });
+    }
+
+    /// Append a message whose turn ended with Kael itself. Like [`Sessions::record_undo`] it marks nobody
+    /// as caught up: which provider had it, and how far it came, is not known.
+    pub fn record_stopped(&mut self, prompt: &str) {
+        let (provider, model) = self.log.last().map_or((ProviderId::Claude, String::new()), |r| (r.provider, r.model.clone()));
+        self.push(TurnRecord { prompt: prompt.into(), provider, model, reply: STOPPED_NOTE.into(), tools: Vec::new(), ok: false, shown: Default::default() });
     }
 
     /// Append a turn nobody has lived through (history brought from elsewhere): every
@@ -809,5 +816,15 @@ mod tests {
         assert!(s.take_back_undo());
         assert_eq!(s.turns(), 1);
         assert!(!s.take_back_undo());
+    }
+
+    #[test]
+    fn what_kael_was_stopped_in_is_told_to_any_provider() {
+        let mut s = Sessions::new();
+        s.record_stopped("drop the old table");
+        for p in [ProviderId::Claude, ProviderId::Codex] {
+            let told = s.catch_up(p, "", 10_000).unwrap();
+            assert!(told.contains("drop the old table") && told.contains(STOPPED_NOTE), "{told}");
+        }
     }
 }

@@ -300,6 +300,28 @@ impl Engine {
         self.only_opened = true;
     }
 
+    /// Puts `messages`, whose turns ended with Kael itself, at the end of the conversation saved under
+    /// `path`, as it is saved now. `false` leaves it as it was, also when this one goes on elsewhere.
+    pub fn stopped_in(&mut self, path: &std::path::Path, messages: &[String]) -> bool {
+        if self.session_path() != Some(path) {
+            return false;
+        }
+        if self.session_store.revision(path) != self.session_rev {
+            let skips = self.skips.clone();
+            if self.resume_from(path).is_err() {
+                return false;
+            }
+            self.skips = skips;
+        }
+        let before = self.sessions.clone();
+        messages.iter().for_each(|message| self.sessions.record_stopped(message));
+        let saved = self.save_now().is_ok() && self.session_path() == Some(path);
+        if !saved {
+            self.sessions = before;
+        }
+        saved
+    }
+
     pub(super) fn adopt(&mut self, path: std::path::PathBuf, saved: SavedSession) -> SessionInfo {
         self.open(Some(path), saved)
     }

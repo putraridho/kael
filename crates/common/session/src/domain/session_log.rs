@@ -51,13 +51,13 @@ impl SessionLog {
     /// The log of a resumed session, from its saved transcript. The notes that stand in for
     /// an undo are not turns; a turn stopped before it answered reads as stopped.
     pub fn resumed(records: &[crate::domain::turn_record::TurnRecord]) -> Self {
-        use crate::domain::turn_record::{INTERRUPTED_NOTE, UNDO_NOTE};
+        use crate::domain::turn_record::{INTERRUPTED_NOTE, STOPPED_NOTE, UNDO_NOTE};
         let turns: Vec<TurnRecord> = records
             .iter()
             .enumerate()
             .filter(|(i, r)| r.reply != UNDO_NOTE && (r.moved().is_none() || i + 1 == records.len()))
             .map(|(_, r)| {
-                let status = match (r.ok, r.reply == INTERRUPTED_NOTE || r.moved().is_some()) {
+                let status = match (r.ok, r.reply == INTERRUPTED_NOTE || r.reply == STOPPED_NOTE || r.moved().is_some()) {
                     (true, _) => TurnStatus::Answered,
                     (false, true) => TurnStatus::Cancelled,
                     (false, false) => TurnStatus::Failed,

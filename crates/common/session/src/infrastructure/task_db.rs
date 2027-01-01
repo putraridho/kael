@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS schedule_marks (
     id   TEXT PRIMARY KEY,
     slot INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_messages (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    key  TEXT NOT NULL,
+    text TEXT NOT NULL
+);
 ";
 
 /// A suggested task's row in `tasks` sits in this group until the person accepts or dismisses it.
@@ -156,13 +161,49 @@ pub fn list(state_dir: &Path) -> std::io::Result<Vec<TaskRow>> {
     Ok(rows)
 }
 
-/// Deletes `key` from `tasks` and `task_modes` inside an `Immediate` transaction,
+/// Keeps a message sent to task `key` until its turn is over. A conversation is saved only when a
+/// turn ends, so this is what is left of the message if Kael is stopped before.
+pub fn keep_message(state_dir: &Path, key: &str, text: &str) -> std::io::Result<i64> {
+    let conn = session_db::open(state_dir)?;
+    conn.execute("INSERT INTO task_messages (key, text) VALUES (?1, ?2)", params![key, text]).map_err(std::io::Error::other)?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// The turn of message `id` is over, or the message was part of a turn that is.
+pub fn message_done(state_dir: &Path, id: i64) -> std::io::Result<()> {
+    let conn = session_db::open(state_dir)?;
+    conn.execute("DELETE FROM task_messages WHERE id = ?1", params![id]).map(|_| ()).map_err(std::io::Error::other)
+}
+
+/// The messages of task `key` whose turns never ended, in the order they were sent.
+pub fn unfinished_messages(state_dir: &Path, key: &str) -> std::io::Result<Vec<(i64, String)>> {
+    let conn = session_db::open(state_dir)?;
+    let mut stmt = conn.prepare("SELECT id, text FROM task_messages WHERE key = ?1 ORDER BY id").map_err(std::io::Error::other)?;
+    let rows = stmt.query_map(params![key], |r| Ok((r.get(0)?, r.get(1)?))).map_err(std::io::Error::other)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(std::io::Error::other)
+}
+
+/// Marks task `key` stopped if it still has `status`. `false` when it has another by now.
+pub fn mark_stopped(state_dir: &Path, key: &str, status: &str) -> std::io::Result<bool> {
+    let conn = session_db::open(state_dir)?;
+    conn.execute("UPDATE tasks SET status = 'stopped' WHERE key = ?1 AND status = ?2", params![key, status]).map(|n| n > 0).map_err(std::io::Error::other)
+}
+
+/// Deletes what the other tables hold of task `key`.
+fn delete_rest(tx: &rusqlite::Transaction<'_>, key: &str) -> std::io::Result<()> {
+    for table in ["task_modes", "task_messages"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE key = ?1"), params![key]).map_err(std::io::Error::other)?;
+    }
+    Ok(())
+}
+
+/// Deletes `key` and all that is kept with it inside an `Immediate` transaction,
 /// returning `true` if a row was deleted from `tasks`.
 pub fn delete(state_dir: &Path, key: &str) -> std::io::Result<bool> {
     let mut conn = session_db::open(state_dir)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(std::io::Error::other)?;
     let deleted = tx.execute("DELETE FROM tasks WHERE key = ?1", params![key]).map_err(std::io::Error::other)?;
-    tx.execute("DELETE FROM task_modes WHERE key = ?1", params![key]).map_err(std::io::Error::other)?;
+    delete_rest(&tx, key)?;
     tx.commit().map_err(std::io::Error::other)?;
     Ok(deleted > 0)
 }
@@ -193,7 +234,7 @@ pub fn delete_if_resolved_before(state_dir: &Path, key: &str, older_than_ms: u64
         )
         .map_err(std::io::Error::other)?;
     if removed > 0 {
-        tx.execute("DELETE FROM task_modes WHERE key = ?1", params![key]).map_err(std::io::Error::other)?;
+        delete_rest(&tx, key)?;
     }
     tx.commit().map_err(std::io::Error::other)?;
     Ok(removed > 0)
@@ -217,7 +258,7 @@ pub fn prune_resolved(state_dir: &Path, older_than_ms: u64, keep_keys: &[&str]) 
     };
     for key in &keys {
         tx.execute("DELETE FROM tasks WHERE key = ?1", params![key]).map_err(std::io::Error::other)?;
-        tx.execute("DELETE FROM task_modes WHERE key = ?1", params![key]).map_err(std::io::Error::other)?;
+        delete_rest(&tx, key)?;
     }
     tx.commit().map_err(std::io::Error::other)?;
     Ok(keys)
@@ -363,6 +404,21 @@ mod tests {
             group: "party".to_string(),
             updated_ms,
         }
+    }
+
+    #[test]
+    fn a_message_is_kept_until_its_turn_is_over_or_its_task_is_deleted() {
+        let state = Dir::new();
+        let first = keep_message(state.path(), "k1", "add dark mode").unwrap();
+        keep_message(state.path(), "k1", "and a switch").unwrap();
+        keep_message(state.path(), "k2", "another task").unwrap();
+        let texts = |key: &str| unfinished_messages(state.path(), key).unwrap().into_iter().map(|(_, text)| text).collect::<Vec<_>>();
+        assert_eq!(texts("k1"), ["add dark mode", "and a switch"]);
+        message_done(state.path(), first).unwrap();
+        assert_eq!(texts("k1"), ["and a switch"]);
+        delete(state.path(), "k1").unwrap();
+        assert!(texts("k1").is_empty());
+        assert_eq!(texts("k2"), ["another task"]);
     }
 
     #[test]

@@ -20,6 +20,7 @@ use kael_orchestration::infrastructure::worker_file::{self, Store, Store as Work
 use kael_orchestration::infrastructure::worker_tasks_file::{self, Taken};
 use kael_orchestration::interface::mcp::daemon::{PartyDoor, PartyHello, PartyRead, PartyWrite};
 use kael_routing::domain::decide::Pin;
+use kael_session::domain::turn_record::STOPPED_NOTE;
 use kael_session::domain::turn_status::TurnStatus;
 use kael_session::infrastructure::task_db::{self, TaskRow};
 use kael_shared::application::host::Host as _;
@@ -87,6 +88,12 @@ pub trait TurnRunner: Send {
 
     fn saved_turns(&self) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    /// Puts `messages`, whose turns Kael was stopped in, in the conversation saved under `key`: shown
+    /// again, and told to the next model. `false` leaves it as it was.
+    fn stopped_in(&mut self, _state: &Path, _key: &str, _messages: &[String]) -> bool {
+        false
     }
 
     fn prepare_call_back(&mut self, _planner: &str, _asked: &[String], _grill: GrillMode) {}
@@ -184,6 +191,11 @@ impl TurnRunner for Engine {
             .filter(|t| !t.note)
             .map(|t| (t.prompt, t.reply))
             .collect()
+    }
+
+    fn stopped_in(&mut self, state: &Path, key: &str, messages: &[String]) -> bool {
+        let path = kael_session::infrastructure::session_file::project_sessions_dir(state, self.dir()).join(format!("{key}.json"));
+        Engine::stopped_in(self, &path, messages)
     }
 
     fn prepare_call_back(&mut self, planner: &str, asked: &[String], grill: GrillMode) {
@@ -325,6 +337,8 @@ pub fn status_word(status: TurnStatus) -> &'static str {
 
 struct Queued {
     id: u64,
+    /// Its row in `task_messages`, until its turn is over.
+    kept: Option<i64>,
     text: String,
     cancel: Cancel,
     /// The call from the `/skipped` list that this message has the model make.
@@ -380,6 +394,12 @@ pub(super) struct PartyTask {
     collect_again: Mutex<Option<tokio::time::Instant>>,
     /// The daemon run's epoch, sent in `joined`.
     epoch: String,
+    /// Where messages are kept until their turns are over; `None` keeps none.
+    state_dir: Option<PathBuf>,
+    /// Another Kael left messages of this task behind.
+    look_again: AtomicBool,
+    /// Counts the times it began to wait for the person, so a late alert knows its own.
+    waits: AtomicU64,
     feed: Arc<TaskFeed>,
     questions: Arc<PartyQuestions>,
     steering: Arc<PartySteering>,
@@ -441,6 +461,9 @@ impl PartyTask {
             skips: runner.skips(),
             collect_again: Mutex::default(),
             epoch: host.inner.epoch.clone(),
+            state_dir: host.inner.state_dir.clone(),
+            look_again: AtomicBool::new(false),
+            waits: AtomicU64::new(0),
             feed: feed.clone(),
             questions: questions.clone(),
             steering,
@@ -523,11 +546,13 @@ impl PartyTask {
             return None;
         }
         let (id, cancel) = (self.queued.fetch_add(1, Ordering::SeqCst), Cancel::new());
-        lock(&self.pending).push((id, cancel.clone()));
+        self.begin(id, &cancel);
         let was_working = self.working.fetch_add(1, Ordering::SeqCst) > 0;
         let steer_text = (was_working && pass.is_none()).then(|| text.clone());
         let steer_cancel = cancel.clone();
-        if queue.send(Queued { id, text, cancel, pass }).is_err() {
+        let kept = self.state_dir.as_deref().filter(|_| pass.is_none()).and_then(|state| task_db::keep_message(state, &self.key, &text).ok());
+        if queue.send(Queued { id, kept, text, cancel, pass }).is_err() {
+            self.message_done(kept);
             self.forget(id);
             self.working.fetch_sub(1, Ordering::SeqCst);
             return None;
@@ -539,6 +564,13 @@ impl PartyTask {
         Some(seq)
     }
 
+    /// The turn of the message kept as `kept` is over.
+    fn message_done(&self, kept: Option<i64>) {
+        if let Some((state, id)) = self.state_dir.as_deref().zip(kept) {
+            let _ = task_db::message_done(state, id);
+        }
+    }
+
     /// Stops the running turn and the queued ones.
     fn stop(&self) -> bool {
         let pending = lock(&self.pending);
@@ -548,8 +580,21 @@ impl PartyTask {
         !pending.is_empty()
     }
 
+    /// The task has a turn to run from here until [`PartyTask::forget`] takes the last one out, and no
+    /// other Kael calls its planner back or takes its messages meanwhile.
+    fn begin(&self, id: u64, cancel: &Cancel) {
+        lock(&self.pending).push((id, cancel.clone()));
+        if let Some(state_dir) = &self.state_dir {
+            worker_tasks_file::turn_began(state_dir, &self.key);
+        }
+    }
+
     fn forget(&self, id: u64) {
-        lock(&self.pending).retain(|(at, _)| *at != id);
+        let mut pending = lock(&self.pending);
+        pending.retain(|(at, _)| *at != id);
+        if let Some(state_dir) = self.state_dir.as_deref().filter(|_| pending.is_empty()) {
+            worker_tasks_file::turn_ended(state_dir, &self.key);
+        }
     }
 
     fn close(&self) {
@@ -937,6 +982,11 @@ fn give_up_note(state_dir: &Path, key: &str, open: &OpenTasks) -> String {
     }
 }
 
+/// Whether another Kael runs a turn of task `key`, or any runs its workers.
+fn at_work(state_dir: &Path, key: &str) -> bool {
+    worker_tasks_file::turn_elsewhere(state_dir, key) || worker_tasks_file::open_tasks(state_dir, key).is_some_and(|open| open.running > 0 && worker_tasks_file::server_alive(&open))
+}
+
 fn refresh_workers_active(host: &PartyHost, task: &PartyTask) {
     let Some(state_dir) = &host.inner.state_dir else {
         task.workers_active.store(false, Ordering::SeqCst);
@@ -1030,29 +1080,6 @@ async fn watch_workers(host: PartyHost, task: Weak<PartyTask>, state_dir: PathBu
         }
         drop(task);
         tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-/// Marks this daemon's turn as active in `worker_tasks_file` while a turn runs so another
-/// `kael` terminal on the same conversation cannot steal a callback mid-turn.
-struct TurnMark<'a>(Option<(&'a Path, &'a str)>);
-
-impl<'a> TurnMark<'a> {
-    fn begin(state_dir: Option<&'a Path>, key: &'a str) -> Self {
-        if let Some(state_dir) = state_dir {
-            worker_tasks_file::turn_began(state_dir, key);
-            Self(Some((state_dir, key)))
-        } else {
-            Self(None)
-        }
-    }
-}
-
-impl Drop for TurnMark<'_> {
-    fn drop(&mut self) {
-        if let Some((state_dir, key)) = self.0 {
-            worker_tasks_file::turn_ended(state_dir, key);
-        }
     }
 }
 
@@ -1195,15 +1222,17 @@ async fn run_user_turn(
     turns: &mut u64,
     queued: Queued,
 ) -> bool {
-    let Queued { id, text, cancel, pass } = queued;
+    let Queued { id, kept, text, cancel, pass } = queued;
     let done = Done(host, task, id, false);
     if task.steering.begin_turn(id) == BeginTurn::AlreadySteered {
+        task.message_done(kept);
         refresh_workers_active(host, task);
         drop(done);
         host.recompute_status(task);
         return false;
     }
     if cancel.is_cancelled() {
+        task.message_done(kept);
         task.feed.push(PartyEvent::Note { text: "Stopped before it started.".into() });
         refresh_workers_active(host, task);
         drop(done);
@@ -1220,11 +1249,10 @@ async fn run_user_turn(
     *turns += 1;
     host.recompute_status(task);
     task.feed.push(PartyEvent::TurnStarted { turn: *turns });
-    let turn_mark = TurnMark::begin(host.inner.state_dir.as_deref(), &task.key);
     let mut ui = host.ui_for(task, Arc::clone(answers));
     let (status, said) = run_in_its_mode(task, runner, &text, &mut *ui, &cancel).await;
     drop(ui);
-    drop(turn_mark);
+    task.message_done(kept);
     if let Some(number) = pass {
         task.skips.end_pass();
         if task.skips.get(number).is_some() {
@@ -1262,7 +1290,7 @@ async fn run_collecting_turn(
     last_blocked: &mut Option<(u64, &'static str)>,
 ) -> bool {
     let (id, cancel) = (task.queued.fetch_add(1, Ordering::SeqCst), Cancel::new());
-    lock(&task.pending).push((id, cancel.clone()));
+    task.begin(id, &cancel);
     task.working.fetch_add(1, Ordering::SeqCst);
     let done = Done(host, task, id, true);
 
@@ -1276,11 +1304,9 @@ async fn run_collecting_turn(
     *turns += 1;
     host.recompute_status(task);
     task.feed.push(PartyEvent::TurnStarted { turn: *turns });
-    let turn_mark = TurnMark::begin(host.inner.state_dir.as_deref(), &task.key);
     let mut ui = host.ui_for(task, Arc::clone(answers));
     let (status, said) = run_in_its_mode(task, runner, &prompt, &mut *ui, &cancel).await;
     drop(ui);
-    drop(turn_mark);
     runner.finish_call_back();
 
     if let Some(state_dir) = &host.inner.state_dir {
@@ -1326,6 +1352,26 @@ async fn run_collecting_turn(
     drop(done);
     host.finish_turn_status(task, next_status);
     status == TurnStatus::Answered
+}
+
+/// Puts the messages of task `key` that Kael was stopped in back in its saved conversation, unless
+/// another Kael has a turn of it to run.
+pub(crate) fn bring_back(state_dir: &Path, key: &str, runner: &mut dyn TurnRunner) -> Vec<String> {
+    let elsewhere = || worker_tasks_file::turn_elsewhere(state_dir, key);
+    if elsewhere() {
+        return Vec::new();
+    }
+    let (ids, messages): (Vec<i64>, Vec<String>) = task_db::unfinished_messages(state_dir, key).unwrap_or_default().into_iter().unzip();
+    if ids.is_empty() || elsewhere() {
+        return Vec::new();
+    }
+    if !runner.stopped_in(state_dir, key, &messages) {
+        return Vec::new();
+    }
+    for id in ids {
+        let _ = task_db::message_done(state_dir, id);
+    }
+    messages
 }
 
 async fn work(
@@ -1380,6 +1426,19 @@ async fn work(
             let rename_gen = task.rename_gen.load(Ordering::SeqCst);
             if let Some(fut) = runner.start_naming() {
                 naming = Some((rename_gen, tokio::spawn(fut)));
+            }
+        }
+        if task.look_again.swap(false, Ordering::SeqCst) {
+            let back = {
+                let _nothing_sent = lock(&task.queue);
+                let idle = task.working.load(Ordering::SeqCst) == 0;
+                host.inner.state_dir.as_deref().filter(|_| idle).map(|state| bring_back(state, &task.key, &mut *runner))
+            };
+            for message in back.unwrap_or_default() {
+                turns += 1;
+                task.feed.push(PartyEvent::User { text: message });
+                task.feed.push(PartyEvent::TurnStarted { turn: turns });
+                task.feed.push(PartyEvent::TurnEnded { turn: turns, status: status_word(TurnStatus::Cancelled).into(), text: STOPPED_NOTE.into() });
             }
         }
         let next = match queue.try_recv() {
@@ -1503,8 +1562,9 @@ async fn work(
     }
 }
 
-/// Callback invoked when a task transitions to `"waiting for you"` or `"ready for review"`
-/// with no terminals connected. Arguments: `(task_key, title, status)`.
+/// Callback invoked when a task transitions to `"waiting for you"`, `"ready for review"` or
+/// `"failed"` with no terminals connected, and when a question waits although one is. Arguments:
+/// `(task_key, title, status)`.
 pub type Notifier = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 fn noop_notifier() -> Notifier {
@@ -1627,7 +1687,10 @@ struct HostInner {
     /// Schedules in the file at the last look: while there are any, the daemon stays up.
     schedules: AtomicUsize,
     board_schedules: Mutex<Vec<BoardSchedule>>,
+    board_sent: Mutex<Option<PartyLine>>,
     watching: AtomicBool,
+    /// How long a question waits before the person is told although a terminal is open.
+    tell_after: Duration,
     /// Names this daemon run: event numbers start over in each.
     epoch: String,
     parked_watchers: Mutex<HashMap<String, Vec<tokio::sync::oneshot::Sender<Arc<PartyTask>>>>>,
@@ -1662,7 +1725,9 @@ impl PartyHost {
                 try_again_after: TRY_AGAIN.map(|(wait, _)| wait),
                 schedules: AtomicUsize::new(0),
                 board_schedules: Mutex::default(),
+                board_sent: Mutex::default(),
                 watching: AtomicBool::new(false),
+                tell_after: Duration::from_secs(60),
                 epoch: kael_shared::infrastructure::secret::new_token().chars().take(16).collect(),
                 parked_watchers: Mutex::default(),
                 watchers: Mutex::default(),
@@ -1731,6 +1796,50 @@ impl PartyHost {
             if party_schedules::tick(state, &schedules, (self.inner.clock)()) {
                 self.broadcast_board();
             }
+        }
+    }
+
+    /// Tasks that say `working` or `waiting for you` of a Kael that is gone are `stopped`, and the messages
+    /// it left go to those that are open here already. The board is sent again when another Kael changed it.
+    fn settle_rows(&self) {
+        let Some(state_dir) = self.inner.state_dir.as_deref() else { return };
+        for row in task_db::list(state_dir).unwrap_or_default() {
+            let over = matches!(row.status.as_str(), "working" | "waiting for you") && !at_work(state_dir, &row.key);
+            let Some(task) = lock(&self.inner.tasks).get(&row.key).cloned().filter(|task| !task.is_closed()) else {
+                if over {
+                    let _ = task_db::mark_stopped(state_dir, &row.key, &row.status);
+                }
+                continue;
+            };
+            if over {
+                self.settle_open(state_dir, &task, &row.status);
+            }
+            if task_db::unfinished_messages(state_dir, &task.key).is_ok_and(|left| !left.is_empty()) {
+                task.look_again.store(true, Ordering::SeqCst);
+                task.collect_wake.notify_one();
+            }
+        }
+        if *lock(&self.inner.board_sent) != Some(self.board_line()) {
+            self.broadcast_board();
+        }
+    }
+
+    /// `task` is open and idle here, but another Kael that is gone left its row at `status`.
+    fn settle_open(&self, state_dir: &Path, task: &PartyTask, status: &str) {
+        let _serial = lock(&task.status_lock);
+        let Some(row) = task_db::get(state_dir, &task.key).ok().flatten().filter(|row| row.status == status) else { return };
+        let stopped = || "stopped".to_string();
+        let before = {
+            let mut meta = lock(&task.meta);
+            if meta.status == status || task.working.load(Ordering::SeqCst) > 0 {
+                return;
+            }
+            (meta.title, meta.last_ended) = (row.title, stopped());
+            std::mem::replace(&mut meta.status, stopped())
+        };
+        self.persist_row(&task.row());
+        if before != stopped() {
+            task.feed.push(PartyEvent::Status { status: stopped() });
         }
     }
 
@@ -1921,7 +2030,9 @@ impl PartyHost {
     }
 
     fn broadcast_board(&self) {
-        let _ = self.inner.board_tx.send(self.board_line());
+        let line = self.board_line();
+        *lock(&self.inner.board_sent) = Some(line.clone());
+        let _ = self.inner.board_tx.send(line);
     }
 
     fn update_meta(&self, task: &PartyTask, edit: impl FnOnce(&mut TaskMeta)) {
@@ -1968,8 +2079,14 @@ impl PartyHost {
                 self.persist_row(&row);
                 let notify = status.and_then(|(status, title)| {
                     task.feed.push(PartyEvent::Status { status: status.clone() });
-                    ((status == "waiting for you" || status == "ready for review") && task.feed.terminals() == 0)
-                        .then_some((title, status))
+                    let (waits, seen) = (status == "waiting for you", task.feed.terminals() > 0);
+                    if waits {
+                        let wait = task.waits.fetch_add(1, Ordering::SeqCst) + 1;
+                        if seen {
+                            self.tell_later(&task.key, wait);
+                        }
+                    }
+                    (!seen && (waits || status == "ready for review" || status == "failed")).then_some((title, status))
                 });
                 self.broadcast_board();
                 notify
@@ -1980,6 +2097,21 @@ impl PartyHost {
         if let Some((title, status)) = notify {
             (self.inner.notify)(&task.key, &title, &status);
         }
+    }
+
+    /// An open terminal is no sign that anybody looks at it: if question number `wait` of task `key`
+    /// is still open after a while, tell the person anyway.
+    fn tell_later(&self, key: &str, wait: u64) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let (host, key) = (self.clone(), key.to_string());
+        runtime.spawn(async move {
+            tokio::time::sleep(host.inner.tell_after).await;
+            let Some(task) = lock(&host.inner.tasks).get(&key).cloned() else { return };
+            let meta = lock(&task.meta).clone();
+            if meta.status == "waiting for you" && task.waits.load(Ordering::SeqCst) == wait {
+                (host.inner.notify)(&key, &meta.title, &meta.status);
+            }
+        });
     }
 
     fn recompute_status(&self, task: &PartyTask) {
@@ -2110,6 +2242,7 @@ impl PartyHost {
         let (mode, cap_note) = self.cap_mode(&dir, given.or_else(saved).unwrap_or(Mode::Ask));
         let mut runner = (self.inner.make)(dir.clone(), mode).await;
         runner.resume(state_dir, key);
+        bring_back(state_dir, key, &mut *runner);
         if key == EVERYTHING_KEY {
             runner.set_explicit_name("Everything");
         }
@@ -2309,6 +2442,7 @@ impl PartyDoor for PartyHost {
         if (self.inner.config_dir.is_none() && self.inner.state_dir.is_none()) || self.inner.watching.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.settle_rows();
         self.look_at_schedules();
         let host = self.clone();
         tokio::spawn(async move {
@@ -2318,6 +2452,7 @@ impl PartyDoor for PartyHost {
             every.tick().await;
             loop {
                 every.tick().await;
+                host.settle_rows();
                 host.look_at_schedules();
                 if host.inner.state_dir.is_some() && last_prune.elapsed() >= Duration::from_secs(3600) {
                     last_prune = tokio::time::Instant::now();
@@ -2344,6 +2479,10 @@ impl PartyDoor for PartyHost {
                 meta.status == "working" || t.working.load(Ordering::SeqCst) > 0 || (meta.group != "resolved" && t.workers_active.load(Ordering::SeqCst))
             })
             .count()
+    }
+
+    fn at_work(&self) -> usize {
+        self.all().iter().filter(|t| t.workers_active.load(Ordering::SeqCst) || (t.working.load(Ordering::SeqCst) > 0 && t.questions.open_count() == 0)).count()
     }
 
     fn waiting(&self) -> usize {
@@ -3668,6 +3807,7 @@ mod tests {
         }
         assert_eq!(d.host.task_status(&key).as_deref(), Some("waiting for you"), "the question stays open with nobody there (R10)");
         assert_eq!(PartyDoor::busy(&d.host), 1, "an open question keeps the daemon up");
+        assert_eq!(PartyDoor::at_work(&d.host), 0, "but not once a newer one took over: nobody can answer it there");
         assert_eq!(d.runs.load(Ordering::SeqCst), 1, "the turn is still waiting, not finished");
         let mut late = Terminal::open(d.port).await;
         late.send(&PartyCommand::Open { id: "o1".into(), task: key.clone() }).await;
@@ -4025,6 +4165,166 @@ mod tests {
         let events = b.events();
         assert!(events.iter().any(|e| matches!(&e.event, PartyEvent::Note { text } if text == "Collecting workers' finished work...")));
         assert!(!events.iter().any(|e| matches!(&e.event, PartyEvent::User { text } if text == COLLECT_PROMPT)));
+    }
+
+    /// A host on `state` whose turns say what they were sent, but end only when stopped for a message that starts with "hang".
+    fn hanging_host(state: &Path, told: &Arc<Mutex<Vec<String>>>) -> PartyHost {
+        #[derive(Default)]
+        struct Hanging {
+            stopped_in: Vec<String>,
+        }
+        impl TurnRunner for Hanging {
+            fn stopped_in(&mut self, _state: &Path, _key: &str, messages: &[String]) -> bool {
+                self.stopped_in.extend_from_slice(messages);
+                true
+            }
+            fn saved_turns(&self) -> Vec<(String, String)> {
+                self.stopped_in.iter().map(|message| (message.clone(), "stopped".into())).collect()
+            }
+            fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+                Box::pin(async move {
+                    match prompt {
+                        "ask" => {
+                            let req = PermissionRequest { id: "cli-1".into(), tool: "Bash".into(), summary: "ls".into(), input: Default::default(), blocked_path: None };
+                            let _ = ui.ask_permission(&req, &Ok(Always { rules: vec!["Bash(ls:*)".into()], folder: None })).await;
+                            (TurnStatus::Answered, "fine".into())
+                        }
+                        "fail" => {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            (TurnStatus::Failed, "broke".into())
+                        }
+                        p if p.starts_with("hang") => {
+                            cancel.cancelled().await;
+                            (TurnStatus::Cancelled, String::new())
+                        }
+                        _ => (TurnStatus::Answered, prompt.into()),
+                    }
+                })
+            }
+        }
+        let make: MakeRunner = Arc::new(|_, _| Box::pin(async { Box::<Hanging>::default() as Box<dyn TurnRunner> }));
+        let told = Arc::clone(told);
+        let host = PartyHost::with_state(make, Arc::new(|| 5_000), Some(state.to_path_buf()))
+            .with_notifier(Arc::new(move |_, _, status| lock(&told).push(status.to_string())));
+        let inner = Arc::try_unwrap(host.inner).ok().expect("nobody else has it yet");
+        PartyHost { inner: Arc::new(HostInner { tell_after: Duration::from_millis(200), ..inner }) }
+    }
+
+    #[tokio::test]
+    async fn what_kael_was_stopped_in_is_shown_again_and_its_task_reads_stopped() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let told = Arc::default();
+        let first = hanging_host(state.path(), &told);
+        let mut a = Terminal::open(serve_host(first.clone()).await).await;
+        a.send(&PartyCommand::Send { id: "c1".into(), text: "done before".into() }).await;
+        let key = a.wait_joined().await;
+        a.until_turn_ended(1).await;
+        a.send(&PartyCommand::Send { id: "c2".into(), text: "hang on this".into() }).await;
+        a.send(&PartyCommand::Send { id: "c3".into(), text: "and this after".into() }).await;
+        while !matches!(a.next().await, PartyLine::Ack { id, .. } if id == "c3") {}
+
+        let second = hanging_host(state.path(), &told);
+        PartyDoor::start(&second);
+        let status = |key: &str| task_db::get(state.path(), key).unwrap().unwrap().status;
+        assert_eq!(status(&key), "stopped", "the board no longer says that it works");
+        let mut b = Terminal::open(serve_host(second.clone()).await).await;
+        b.send(&PartyCommand::Open { id: "o1".into(), task: key.clone() }).await;
+        b.wait_joined().await;
+        while !matches!(b.next().await, PartyLine::Event(Numbered { event: PartyEvent::Text { answer: 2, .. }, .. })) {}
+        let sent: Vec<String> = b.events().into_iter().filter_map(|e| match e.event { PartyEvent::User { text } => Some(text), _ => None }).collect();
+        assert_eq!(sent, ["hang on this", "and this after"], "a message whose turn ended is not among them");
+        let left = || task_db::unfinished_messages(state.path(), &key).unwrap().into_iter().map(|(_, text)| text).collect::<Vec<_>>();
+        assert!(left().is_empty(), "the conversation has them now");
+
+        for title in ["Renamed there", "Renamed there"] {
+            first.persist_row(&TaskRow { status: "working".into(), title: title.into(), ..task_db::get(state.path(), &key).unwrap().unwrap() });
+            second.settle_rows();
+            assert_eq!(status(&key), "stopped", "the last word of a Kael that ends does not stay on a task open here");
+            assert_eq!(task_db::get(state.path(), &key).unwrap().unwrap().title, title);
+        }
+
+        b.send(&PartyCommand::Send { id: "c7".into(), text: "hang".into() }).await;
+        b.send(&PartyCommand::Send { id: "c8".into(), text: "never runs".into() }).await;
+        while !matches!(b.next().await, PartyLine::Ack { id, .. } if id == "c8") {}
+        assert_eq!(left(), ["hang", "never runs"]);
+        let mark = state.path().join(format!("workers/tasks/{key}.turn-{}", std::process::id()));
+        assert!(mark.exists(), "no other Kael takes them while they have a turn to run");
+        b.send(&PartyCommand::Stop { id: "s1".into() }).await;
+        while !matches!(b.next().await, PartyLine::Event(Numbered { event: PartyEvent::Note { text }, .. }) if text == "Stopped before it started.") {}
+        assert!(left().is_empty(), "what the person stopped is not brought back");
+        for _ in 0..200 {
+            if !mark.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!mark.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_task_that_another_kael_works_on_is_left_to_it_until_it_ends() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let host = hanging_host(state.path(), &Arc::default());
+        let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        std::fs::create_dir_all(state.path().join("workers/tasks")).unwrap();
+        let add = |key: &str, status: &str, runs: bool| {
+            let row = TaskRow { key: key.into(), dir: "/".into(), title: key.into(), status: status.into(), group: "important".into(), updated_ms: 1 };
+            task_db::upsert(state.path(), &row).unwrap();
+            task_db::keep_message(state.path(), key, "hello").unwrap();
+            if runs {
+                std::fs::write(state.path().join(format!("workers/tasks/{key}.turn-{}", other.id())), "").unwrap();
+            }
+        };
+        add("works", "working", true);
+        add(EVERYTHING_KEY, "working", true);
+        add("asks", "waiting for you", true);
+        add("crashed", "working", false);
+        let now = || ["works", EVERYTHING_KEY, "asks", "crashed"].map(|key| task_db::get(state.path(), key).unwrap().unwrap().status);
+        host.settle_rows();
+        assert_eq!(now(), ["working", "working", "waiting for you", "stopped"]);
+        let asks = host.open_task("asks", None).await.ok().unwrap();
+        assert!(task_db::unfinished_messages(state.path(), "asks").unwrap().len() == 1, "its turn is not over");
+        other.kill().unwrap();
+        other.wait().unwrap();
+        host.settle_rows();
+        assert_eq!(now(), ["stopped"; 4]);
+        for _ in 0..200 {
+            if task_db::unfinished_messages(state.path(), "asks").unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(task_db::unfinished_messages(state.path(), "asks").unwrap().is_empty(), "now its message comes back");
+        drop(asks);
+    }
+
+    #[tokio::test]
+    async fn a_question_nobody_answers_is_told_though_a_terminal_is_open_and_so_is_a_failure_with_none() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let told: Arc<Mutex<Vec<String>>> = Arc::default();
+        let host = hanging_host(state.path(), &told);
+        let port = serve_host(host.clone()).await;
+        let mut a = Terminal::open(port).await;
+        a.send(&PartyCommand::Send { id: "c1".into(), text: "ask".into() }).await;
+        a.wait_joined().await;
+        a.until_question("q1").await;
+        a.send(&PartyCommand::Answer { id: "a1".into(), question: "q1".into(), choice: "allow".into() }).await;
+        a.until_turn_ended(1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(lock(&told).is_empty(), "it was answered in time");
+        a.send(&PartyCommand::Send { id: "c2".into(), text: "ask".into() }).await;
+        a.until_question("q2").await;
+        assert!(lock(&told).is_empty(), "not at once");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(*lock(&told), ["waiting for you"]);
+        a.send(&PartyCommand::Answer { id: "a2".into(), question: "q2".into(), choice: "allow".into() }).await;
+        a.until_turn_ended(2).await;
+        a.send(&PartyCommand::Send { id: "c3".into(), text: "fail".into() }).await;
+        while !matches!(a.next().await, PartyLine::Ack { id, .. } if id == "c3") {}
+        drop(a);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(*lock(&told), ["waiting for you", "failed"]);
     }
 
     #[tokio::test]

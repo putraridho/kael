@@ -69,6 +69,50 @@ async fn a_session_is_saved_after_every_turn_and_resumed_by_a_new_engine() {
 }
 
 #[tokio::test]
+async fn what_another_kael_was_stopped_in_goes_in_the_conversation_as_that_one_saved_it() {
+    use crate::infrastructure::party_host::bring_back;
+    use kael_approval::domain::auto_skip::{Refusal, Skipped, Why};
+    use kael_session::infrastructure::task_db::{keep_message, unfinished_messages};
+    let (repo, state) = (Repo::new("stopped-in", false), StateDir::new("stopped-in"));
+    let mut theirs = persisting(&repo, &state, &[Claude]);
+    theirs.turn("first", want(TaskType::Feature)).await;
+    let key = theirs.engine.conversation_key().unwrap();
+    let mut ours = persisting(&repo, &state, &[Claude]);
+    ours.engine.resume().unwrap();
+    theirs.turn("second", want(TaskType::Feature)).await;
+    keep_message(&state.0, &key, "third, never finished").unwrap();
+    let skips = ours.engine.skips.clone();
+    assert_eq!(bring_back(&state.0, &key, &mut ours.engine), ["third, never finished"]);
+    assert!(unfinished_messages(&state.0, &key).unwrap().is_empty());
+    assert!(bring_back(&state.0, &key, &mut ours.engine).is_empty());
+    let call = PermissionRequest { id: "1".into(), tool: "Bash".into(), summary: "git push".into(), input: Default::default(), blocked_path: None };
+    ours.engine.skips.add(Skipped::of(&call, &Refusal::new(Why::CannotUndo, "cannot be undone")));
+    assert_eq!(skips.rows().len(), 1, "the list of skipped calls is still the one that the task shows");
+
+    assert_eq!(session_file::session_files(&state.0, &repo.0).len(), 1, "still one conversation");
+    let mut later = persisting(&repo, &state, &[Claude]);
+    later.engine.resume().unwrap();
+    let asked: Vec<&str> = later.engine.sessions.log().iter().map(|turn| turn.prompt.as_str()).collect();
+    assert_eq!(asked, ["first", "second", "third, never finished"]);
+}
+
+#[test]
+fn what_kael_was_stopped_in_waits_when_it_cannot_be_saved() {
+    use crate::infrastructure::party_host::bring_back;
+    use kael_session::infrastructure::task_db::{keep_message, unfinished_messages};
+    let (repo, state) = (Repo::new("stopped-full", false), StateDir::new("stopped-full"));
+    let mut r = persisting(&repo, &state, &[Claude]);
+    let path = session_file::project_sessions_dir(&state.0, &repo.0).join("k1.json");
+    r.engine.adopt_conversation_key("k1", Some(path));
+    keep_message(&state.0, "k1", "never finished").unwrap();
+    session_file::refuse_new_sessions(&state.0);
+    for _ in 0..2 {
+        assert!(bring_back(&state.0, "k1", &mut r.engine).is_empty());
+        assert_eq!((r.engine.sessions.turns(), unfinished_messages(&state.0, "k1").unwrap().len()), (0, 1));
+    }
+}
+
+#[tokio::test]
 async fn a_conversation_keeps_one_key_for_its_workers_across_saving_and_resuming() {
     let (repo, state) = (Repo::new("conversation-key", false), StateDir::new("conversation-key"));
     let mut r = persisting(&repo, &state, &[Claude]);
