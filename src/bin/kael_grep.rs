@@ -29,7 +29,7 @@ fn main() -> ExitCode {
     let _ = out.flush();
     match result {
         Ok(outcome) => {
-            for line in outcome.messages(opts.quiet) {
+            for line in outcome.messages() {
                 eprintln!("kael-grep: {line}");
             }
             ExitCode::from(outcome.exit_code(opts.quiet))

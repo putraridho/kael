@@ -1,27 +1,24 @@
 //! `kael-grep`: fast, gitignore-aware, token-capped code search for models and humans.
 //!
-//! Respects `.gitignore` (via `git ls-files` inside a git repo, or skipping `.git`, `target`,
-//! `node_modules`, and hidden directories outside one), skips binary files, caps matches per
-//! file and overall, and truncates long lines so minified files never flood a model's context.
-//!
-//! A model believes "no matches", so a search that could not look somewhere says so ([`Outcome`]).
+//! Finds files with `rg`'s own library, so `.gitignore` and `-g` mean what they do there. Outside a git
+//! repository it skips `target`, `node_modules` and hidden directories. It also skips links and binary
+//! files, caps matches per file and overall, and truncates long lines so minified files never flood a
+//! model's context. A search that could not look somewhere never passes for "no matches" ([`Outcome`]).
 
-mod files;
-mod glob;
-
-use std::borrow::Cow;
-use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use regex::{bytes, Regex, RegexBuilder};
+use ignore::overrides::{Override, OverrideBuilder};
+use ignore::WalkBuilder;
+use regex::{Regex, RegexBuilder};
 
 pub const DEFAULT_MAX_PER_FILE: usize = 20;
 pub const DEFAULT_MAX_TOTAL: usize = 100;
 pub const DEFAULT_MAX_LINE_CHARS: usize = 240;
 
+const SKIP_DIRS: &[&str] = &["target", "node_modules"];
 const BINARY_PROBE_LEN: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,8 +97,8 @@ OPTIONS:
     -h, --help                Print help
     -V, --version             Print version
 
-Links, other git repositories and, outside git, hidden and build folders are not searched unless you
-name them. Matches in binary files are not shown. Notes on stderr name what was left out.
+Links and binary files inside a directory are not searched. Outside a git repository, neither are
+hidden directories, target and node_modules, unless you name them or pass --no-ignore.
 
 EXIT CODES: 0 matches, 1 no matches, 2 something could not be searched"
 }
@@ -211,70 +208,89 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
     Ok(CliAction::Run(opts))
 }
 
-fn source(opts: &GrepOptions, pattern: &str) -> String {
-    if opts.fixed_strings { regex::escape(pattern) } else { pattern.to_string() }
-}
-
 fn compile_regexes(opts: &GrepOptions) -> Result<Vec<Regex>, String> {
     let compile = |pattern: &String| {
-        RegexBuilder::new(&source(opts, pattern)).case_insensitive(opts.ignore_case).build().map_err(|e| format!("invalid pattern `{pattern}`: {e}"))
+        let source = if opts.fixed_strings { regex::escape(pattern) } else { pattern.clone() };
+        RegexBuilder::new(&source).case_insensitive(opts.ignore_case).build().map_err(|e| format!("invalid pattern `{pattern}`: {e}"))
     };
     opts.patterns.iter().map(compile).collect()
 }
 
-/// The patterns for a binary file as a whole, which only has to be known to hold a match.
-fn compile_for_binary(opts: &GrepOptions) -> Option<bytes::RegexSet> {
-    let sources = opts.patterns.iter().map(|pattern| source(opts, pattern));
-    bytes::RegexSetBuilder::new(sources).case_insensitive(opts.ignore_case).multi_line(true).build().ok()
+/// The `-g` globs. One with a slash starts at `cwd`, or at `root` when that is outside `cwd`.
+fn overrides(globs: &[String], root: &Path, cwd: &Path) -> Result<Override, String> {
+    let outside = root.starts_with("..") || (root.is_absolute() && !root.starts_with(cwd));
+    let mut builder = OverrideBuilder::new(if outside { root } else { cwd });
+    for glob in globs {
+        builder.add(glob).map_err(|e| format!("invalid glob `{glob}`: {e}"))?;
+    }
+    builder.build().map_err(|e| e.to_string())
 }
 
-/// Whether `pattern` has `escaped` right behind a backslash that is not itself escaped.
-fn has_escape(pattern: &str, escaped: char) -> bool {
-    let mut chars = pattern.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' && chars.next() == Some(escaped) {
-            return true;
+fn in_repository(dir: &Path) -> bool {
+    let holds_git = |dir: &Path| dir.join(".git").is_file() || dir.join(".git/HEAD").is_file();
+    fs::canonicalize(dir).is_ok_and(|dir| dir.ancestors().any(holds_git))
+}
+
+/// The files to search, and an error for each place that could not be looked at. Links are not
+/// followed: they can lead back to where they are, or out of the directory that was named.
+fn collect_files(opts: &GrepOptions) -> Result<(BTreeSet<PathBuf>, Vec<String>), String> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let (mut files, mut errors) = (BTreeSet::new(), Vec::new());
+    for root in &opts.paths {
+        let globs = overrides(&opts.globs, root, &cwd)?;
+        match fs::metadata(root) {
+            Ok(kind) if kind.is_dir() => {}
+            Ok(kind) if kind.is_file() => {
+                if !globs.matched(root, false).is_ignore() {
+                    files.insert(root.clone());
+                }
+                continue;
+            }
+            Ok(_) => {
+                if root != Path::new("/dev/null") {
+                    errors.push(format!("{}: not a file or a directory", root.display()));
+                }
+                continue;
+            }
+            Err(e) => {
+                errors.push(format!("{}: {e}", root.display()));
+                continue;
+            }
+        }
+        let mut walk = WalkBuilder::new(root);
+        walk.standard_filters(!opts.no_ignore).hidden(false).ignore(false).overrides(globs);
+        if !opts.no_ignore {
+            let in_repository = in_repository(root);
+            walk.filter_entry(move |entry| {
+                let name = entry.file_name().to_string_lossy();
+                let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+                let skipped = name == ".git" || (is_dir && !in_repository && (SKIP_DIRS.contains(&&*name) || name.starts_with('.')));
+                entry.depth() == 0 || !skipped
+            });
+        }
+        for entry in walk.build() {
+            match entry {
+                Ok(entry) if entry.file_type().is_some_and(|kind| kind.is_file()) => {
+                    files.insert(entry.path().strip_prefix(".").unwrap_or(entry.path()).to_path_buf());
+                }
+                Ok(_) => {}
+                Err(e) => errors.push(e.to_string()),
+            }
         }
     }
-    false
-}
-
-/// What to say when nothing matched and a pattern may not mean here what it means elsewhere.
-fn hints(opts: &GrepOptions) -> Vec<String> {
-    let mut hints = Vec::new();
-    if !opts.fixed_strings && opts.patterns.iter().any(|pattern| has_escape(pattern, '|')) {
-        hints.push(r"`\|` looks for the character `|`; write `|` to match either side".to_string());
+    if files.is_empty() && errors.is_empty() {
+        errors.push("no files were searched: none fits the -g globs, or all are ignored (--no-ignore searches those too)".to_string());
     }
-    let breaks = |pattern: &String| has_escape(&pattern.replace(r"[^\n", ""), 'n');
-    if (!opts.fixed_strings && opts.patterns.iter().any(breaks)) || opts.patterns.iter().any(|pattern| pattern.contains('\n')) {
-        hints.push("a match never spans two lines; give each line its own -e".to_string());
-    }
-    hints
-}
-
-/// The text of a file, or `None` when it is binary. Like `rg`, this reads UTF-16 that says it is, and
-/// drops the mark that says so from the first line.
-fn text_of(bytes: &[u8]) -> Option<Cow<'_, str>> {
-    let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| unit([pair[0], pair[1]])).collect();
-        Some(Cow::Owned(String::from_utf16_lossy(&units)))
-    };
-    match bytes {
-        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
-        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
-        [0xEF, 0xBB, 0xBF, rest @ ..] if !rest[..rest.len().min(BINARY_PROBE_LEN)].contains(&0) => Some(String::from_utf8_lossy(rest)),
-        _ if bytes[..bytes.len().min(BINARY_PROBE_LEN)].contains(&0) => None,
-        _ => Some(String::from_utf8_lossy(bytes)),
-    }
+    Ok((files, errors))
 }
 
 /// What a search came to. `errors` name what could not be searched, so that the answer may be
-/// missing matches; `notes` say what was left out on purpose.
+/// missing matches; `notes` help with an answer of none.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
     pub found: bool,
     pub errors: Vec<String>,
-    pub notes: Vec<String>,
+    pub notes: Vec<&'static str>,
 }
 
 impl Outcome {
@@ -284,22 +300,17 @@ impl Outcome {
         match (self.found, self.errors.is_empty()) {
             (true, _) if quiet => 0,
             (_, false) => 2,
-            (true, true) => 0,
-            (false, true) => 1,
+            (found, true) => u8::from(!found),
         }
     }
 
-    /// The lines for stderr: the errors, ten at most, and the notes unless the search is quiet.
-    pub fn messages(&self, quiet: bool) -> Vec<String> {
+    /// The lines for stderr, with ten errors at most.
+    pub fn messages(&self) -> Vec<String> {
         const SHOWN: usize = 10;
-        let mut lines: Vec<String> = self.errors.iter().take(SHOWN).cloned().collect();
-        if self.errors.len() > SHOWN {
-            lines.push(format!("{} more could not be searched", self.errors.len() - SHOWN));
-        }
-        if !quiet {
-            lines.extend(self.notes.iter().map(|note| format!("note: {note}")));
-        }
-        lines
+        let more = self.errors.len().saturating_sub(SHOWN);
+        let more = (more > 0).then(|| format!("{more} more could not be searched"));
+        let errors = self.errors.iter().take(SHOWN).cloned().chain(more);
+        errors.chain(self.notes.iter().map(|note| note.to_string())).collect()
     }
 }
 
@@ -324,19 +335,16 @@ fn format_path(path: &Path) -> String {
 /// Run `opts`, writing formatted matches to `out`.
 pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcome, String> {
     let regexes = compile_regexes(opts)?;
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let mut listing = files::collect_files(opts, &cwd)?;
-    let mut outcome = Outcome { found: false, errors: std::mem::take(&mut listing.errors), notes: std::mem::take(&mut listing.notes) };
-    let for_binary = OnceCell::new();
-    let mut binary = BTreeSet::new();
+    let (files, errors) = collect_files(opts)?;
+    let mut outcome = Outcome { errors, ..Outcome::default() };
 
     let mut total_shown = 0usize;
     let mut total_matches = 0usize;
     let mut matched_files = 0usize;
     let mut truncated = false;
 
-    for file in &listing.files {
-        let bytes = match fs::read(file) {
+    for file in files {
+        let bytes = match fs::read(&file) {
             Ok(bytes) => bytes,
             Err(e) => {
                 if e.kind() != io::ErrorKind::NotFound {
@@ -345,17 +353,12 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcom
                 continue;
             }
         };
-        let Some(text) = text_of(&bytes) else {
-            let regexes: &Option<bytes::RegexSet> = for_binary.get_or_init(|| compile_for_binary(opts));
-            if regexes.as_ref().is_some_and(|regexes| regexes.is_match(&bytes)) {
-                outcome.found = true;
-                if opts.quiet {
-                    return Ok(outcome);
-                }
-                binary.insert(format_path(file));
-            }
+        let probe_len = bytes.len().min(BINARY_PROBE_LEN);
+        if bytes[..probe_len].contains(&0) {
             continue;
-        };
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let lines: Vec<&str> = text.lines().collect();
         let match_indices: Vec<usize> = lines
             .iter()
@@ -374,7 +377,7 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcom
             return Ok(outcome);
         }
 
-        let display_path = format_path(file);
+        let display_path = format_path(&file);
         if opts.files_with_matches {
             if opts.max_total > 0 && total_shown >= opts.max_total {
                 truncated = true;
@@ -459,14 +462,14 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcom
         .map_err(|e| e.to_string())?;
     }
 
-    if !binary.is_empty() {
-        outcome.notes.push(format!("matches in binary files are not shown: {}", files::some_of(&binary)));
-    }
-    if !opts.quiet {
-        outcome.notes.extend(listing.ignored(outcome.found));
-    }
-    if !outcome.found {
-        outcome.notes.extend(hints(opts));
+    if !outcome.found && outcome.errors.is_empty() && !opts.quiet {
+        outcome.notes.push(match opts.no_ignore {
+            true => "no match; links and binary files were not searched",
+            false => "no match; links, binary files and ignored files were not searched (--no-ignore adds the ignored ones)",
+        });
+        if !opts.fixed_strings && opts.patterns.iter().any(|pattern| pattern.contains(r"\|")) {
+            outcome.notes.push(r"`\|` looks for the character `|`; write `|` to match either side");
+        }
     }
     Ok(outcome)
 }

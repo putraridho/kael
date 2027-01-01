@@ -46,7 +46,10 @@ fn several_patterns_and_a_path_before_them_all_count() {
 #[test]
 fn no_matches_is_said_only_after_a_full_search() {
     let dir = project("codes");
-    assert_eq!(grep(&dir, &["absent"]), (1, String::new(), String::new()));
+    let (code, out, err) = grep(&dir, &["absent"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.starts_with("kael-grep: no match; "), "{err}");
+    assert_eq!(grep(&dir, &["-q", "absent"]), (1, String::new(), String::new()));
     let (code, out, err) = grep(&dir, &["foo", "scr"]);
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(err.starts_with("kael-grep: scr: "), "{err}");

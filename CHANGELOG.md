@@ -5,13 +5,12 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 ## Unreleased
 
 - **`kael-grep` no longer says "no matches" about files it never searched.** An AI takes that answer at its word, so a search that could not look somewhere now says so on stderr and exits 2; 1 means that it looked and found nothing.
-  - **Errors instead of silence:** a path that doesn't exist, a file or folder that can't be read, a `-g` glob that can't be read, and a search that comes to no files at all.
-  - **`-g` works as in `rg`:** `*.{ts,tsx}` and `*.[ch]` match, a glob with a slash such as `src/**` starts at the current folder, the last glob that matches a file decides, and `!vendor` leaves out the whole folder.
-  - **Every pattern and path counts:** `-e foo -e bar` finds either, `kael-grep src -e foo` searches `src`, and an ignored folder is searched when you name it.
-  - **`--no-ignore` no longer hangs on folders that link back to themselves.** Links are not followed, so a search also stays inside the folder it was given.
-  - **It names what it left out:** links that lead elsewhere, other git repositories, binary files with a match (which count as found), and, outside git, hidden and build folders. When nothing matched or you gave a `-g`, it names the ignored files too.
-  - **Hints when nothing matched:** grep's `foo\|bar` is written `foo|bar` here, and a match never spans two lines. UTF-16 files are searched too, and a byte-order mark no longer hides the start of a file from `^`.
-  - A search no longer runs programs that a repository's own git settings name (`core.fsmonitor`, or an SSH command to fetch missing objects).
+  - **Errors instead of silence:** a path that doesn't exist, a file or directory that can't be read, a `-g` glob that can't be read, and a search that comes to no files at all. A search without a match also says what it skips by design.
+  - **Files and `-g` globs now work as in `rg`,** through the same library: `*.{ts,tsx}` and `*.[ch]` match, a glob with a slash such as `src/**` starts at the current directory, the last glob that matches decides, and `!vendor` leaves out the whole directory.
+  - **Every pattern and path counts:** `-e foo -e bar` finds either, `kael-grep src -e foo` searches `src`, and an ignored directory is searched when you name it. Git repositories inside the searched directory are searched too.
+  - **`--no-ignore` no longer hangs on directories that link back to themselves.** Links are not followed, so a search also stays inside the directory it was given.
+  - **Changed with the library:** a file that git tracks although `.gitignore` names it is now skipped, unless a `-g` glob fits it or you pass `--no-ignore`.
+  - A search no longer runs git, so a repository's own settings can't make it run a program. A byte-order mark no longer hides the start of a file from `^`, and grep's `foo\|bar` gets a hint when it finds nothing.
 
 - **Added mid-turn steering and queued-turn visibility in `kael party`, and gave `Everything` a dedicated non-blocking coordinator prompt.** Messages sent while a turn is running now steer steerable backends (Claude Code, Codex) immediately instead of waiting for the previous turn to finish; non-steerable turns display `· N queued` on the working line while follow-ups wait. `Everything` now uses a Chief-of-Staff prompt that dispatches long work to other party chats instead of blocking or running `[swarm]`/`[grill]` worktree workers inside itself, and `party_read` preserves up to 4,000 characters per message.
 

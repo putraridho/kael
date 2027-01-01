@@ -1,6 +1,5 @@
 //! Helper and end-to-end search tests for `kael-grep`.
 
-use super::files::{collect_files, git_ls_files, walk};
 use super::*;
 use kael_testkit::scratch_dir::scratch_dir;
 use std::process::Command;
@@ -156,68 +155,107 @@ fn tree(dir: &Path) {
     }
 }
 
+/// The files a search of `dir` reads, below `dir`.
+fn listed(args: &[&str], dir: &Path) -> Vec<String> {
+    let opts = GrepOptions { paths: vec![dir.to_path_buf()], ..parsed(args) };
+    names(dir, collect_files(&opts).unwrap().0)
+}
+
+fn allowed(path: &str, globs: &[&str]) -> bool {
+    let globs: Vec<String> = globs.iter().map(|glob| glob.to_string()).collect();
+    !overrides(&globs, Path::new("src"), Path::new("/r")).unwrap().matched(path, false).is_ignore()
+}
+
+#[test]
+fn globs_match_braces_brackets_and_escapes() {
+    assert!(allowed("src/a.ts", &["*.{ts,tsx}"]) && allowed("src/a.tsx", &["*.{ts,tsx}"]) && !allowed("src/a.rs", &["*.{ts,tsx}"]));
+    assert!(allowed("src/a.ts", &["*.[t]s"]) && allowed("src/b.ts", &["[!a].ts"]) && !allowed("src/a.ts", &["[!a].ts"]));
+    assert!(allowed("src/[id].ts", &[r"\[id\].ts"]) && !allowed("src/i.ts", &[r"\[id\].ts"]));
+}
+
+#[test]
+fn a_glob_without_a_slash_is_for_names_and_one_with_a_slash_for_paths() {
+    assert!(allowed("src/sub/a.rs", &["*.rs"]));
+    for path in ["src/a.rs", "./src/a.rs", "/r/src/a.rs"] {
+        assert!(allowed(path, &["src/*.rs"]) && allowed(path, &["/src/*.rs"]) && allowed(path, &["src/**"]) && !allowed(path, &["a/*.rs"]), "{path}");
+    }
+    assert!(!allowed("src/sub/a.rs", &["src/*.rs"]) && allowed("src/sub/a.rs", &["**/*.rs"]) && !allowed("lib/src/a.rs", &["src/**"]));
+}
+
+#[test]
+fn the_last_glob_that_matches_decides() {
+    assert!(!allowed("a.rs", &["*.rs", "!a.rs"]) && allowed("b.rs", &["*.rs", "!a.rs"]));
+    assert!(allowed("a.rs", &["!*.rs", "a.rs"]) && !allowed("a.rs", &["a.rs", "!*.rs"]));
+    assert!(allowed("a.md", &["!*.rs"]) && !allowed("a.md", &["*.rs", "*.toml"]));
+}
+
+#[test]
+fn a_glob_that_cannot_be_read_is_an_error() {
+    for glob in ["*.{ts,tsx", "*.[ts", "[z-a]"] {
+        let opts = GrepOptions { globs: vec![glob.to_string()], ..pattern_opts("x") };
+        let error = run_to_writer(&opts, &mut Vec::new()).unwrap_err();
+        assert!(error.starts_with(&format!("invalid glob `{glob}`")), "{error}");
+    }
+}
+
+#[test]
+fn excluding_a_directory_excludes_what_is_in_it() {
+    let s = scratch_dir("grep", "exclude_dir");
+    write(&s, "src/a.rs", "x");
+    write(&s, "vendor/x/b.rs", "x");
+    for glob in ["!vendor", "!vendor/", "!/vendor", "!**/vendor"] {
+        assert_eq!(listed(&["x", "-g", glob], &s), ["src/a.rs"], "{glob}");
+        assert_eq!(listed(&["x", "-g", glob, "-g", "*.rs"], &s), ["src/a.rs"], "{glob}");
+    }
+    assert_eq!(listed(&["x", "-g", "!vendor"], &s.join("vendor")), ["x/b.rs"], "the directory that was named is searched all the same");
+}
+
 #[test]
 fn walk_dir_skips_build_and_hidden_directories_but_not_hidden_files() {
     let s = scratch_dir("grep", "walk");
     tree(&s);
-    let files = walk(&s, false).files;
-    assert_eq!(names(&s, files), [".env", "a.txt", "sub/b.txt", "z.txt"]);
+    assert_eq!(listed(&["x"], &s), [".env", "a.txt", "sub/b.txt", "z.txt"]);
 }
 
 #[test]
 fn walk_dir_with_no_ignore_visits_everything_in_sorted_order() {
     let s = scratch_dir("grep", "walk_all");
     tree(&s);
-    let files = walk(&s, true).files;
     assert_eq!(
-        names(&s, files),
+        listed(&["--no-ignore", "x"], &s),
         [".env", ".git/g.txt", ".hidden/h.txt", "a.txt", "node_modules/n.txt", "sub/b.txt", "target/t.txt", "z.txt"]
     );
 }
 
 #[test]
-fn walk_dir_on_a_missing_directory_is_an_error() {
-    let s = scratch_dir("grep", "walk_missing");
-    let found = walk(&s.join("nope"), false);
-    assert!(found.files.is_empty());
-    assert_eq!(found.errors.len(), 1, "{found:?}");
-}
-
-#[test]
-fn git_ls_files_is_none_outside_a_repository() {
-    let s = scratch_dir("grep", "no_git");
-    assert!(git_ls_files(&s).is_none());
-}
-
-#[test]
-fn git_ls_files_lists_untracked_files_but_not_ignored_ones() {
+fn a_repository_lists_untracked_files_but_not_ignored_ones() {
     let s = scratch_dir("grep", "git_list");
     git(&s, &["init", "-q"]);
     write(&s, ".gitignore", "ignored.txt\n");
     write(&s, "new.txt", "x");
     write(&s, "ignored.txt", "x");
-    let files = names(&s, git_ls_files(&s).unwrap().files);
+    let files = listed(&["x"], &s);
     assert!(files.contains(&"new.txt".to_string()), "{files:?}");
     assert!(!files.contains(&"ignored.txt".to_string()), "{files:?}");
 }
 
 #[test]
-fn git_ls_files_drops_tracked_files_deleted_from_disk() {
+fn a_repository_drops_tracked_files_deleted_from_disk() {
     let s = scratch_dir("grep", "git_deleted");
     git(&s, &["init", "-q"]);
     write(&s, "gone.txt", "x");
     git(&s, &["add", "gone.txt"]);
     fs::remove_file(s.join("gone.txt")).unwrap();
-    assert!(names(&s, git_ls_files(&s).unwrap().files).is_empty());
+    assert!(listed(&["x"], &s).is_empty());
 }
 
 #[test]
 fn collect_files_reports_paths_that_do_not_exist() {
     let s = scratch_dir("grep", "collect_missing");
     let opts = GrepOptions { paths: vec![s.join("nope")], ..pattern_opts("x") };
-    let listing = collect_files(&opts, &s).unwrap();
-    assert!(listing.files.is_empty());
-    assert_eq!(listing.errors.len(), 1, "{:?}", listing.errors);
+    let (files, errors) = collect_files(&opts).unwrap();
+    assert!(files.is_empty());
+    assert_eq!(errors.len(), 1, "{errors:?}");
 }
 
 #[test]
@@ -225,7 +263,7 @@ fn collect_files_dedupes_overlapping_roots() {
     let s = scratch_dir("grep", "collect_dedupe");
     write(&s, "a.txt", "x");
     let opts = GrepOptions { paths: vec![s.clone(), s.clone(), s.join("a.txt")], ..pattern_opts("x") };
-    assert_eq!(names(&s, collect_files(&opts, &s).unwrap().files), ["a.txt"]);
+    assert_eq!(names(&s, collect_files(&opts).unwrap().0), ["a.txt"]);
 }
 
 #[test]
@@ -316,12 +354,12 @@ fn binary_detection_only_probes_the_first_8_kib() {
 }
 
 #[test]
-fn a_match_in_a_binary_file_counts_and_is_not_printed() {
+fn binary_files_are_skipped_in_every_output_mode() {
     let s = scratch_dir("grep", "binary_modes");
     fs::write(s.join("bin.dat"), b"needle\x00").unwrap();
     for flag in ["-l", "-c", "-q"] {
         let (found, out) = search(&[flag, "needle"], &s);
-        assert!(found && out.is_empty(), "{flag}: {out}");
+        assert!(!found && out.is_empty(), "{flag}: {out}");
     }
 }
 
@@ -735,13 +773,11 @@ fn an_ignored_folder_is_searched_when_it_is_named() {
     write(&s, "src/c.log", "hit\n");
     write(&s, "gen/kept.txt", "hit\n");
     git(&s, &["add", "-f", "gen/kept.txt"]);
-    let listed = |folder: &str| names(&s, git_ls_files(&s.join(folder)).unwrap().files);
-    let mut gen = listed("gen");
-    gen.sort();
-    assert_eq!(gen, ["gen/deep/a.txt", "gen/kept.txt"], "also when git tracks a file in it");
-    assert_eq!(listed("gen/deep"), ["gen/deep/a.txt"]);
-    assert_eq!(listed("src"), ["src/b.txt"], "an ignored file stays out of a folder that is not ignored");
-    assert!(!listed("").contains(&"gen/deep/a.txt".to_string()));
+    let listed = |folder: &str| listed(&["x"], &s.join(folder));
+    assert_eq!(listed("gen"), ["deep/a.txt", "kept.txt"], "also when git tracks a file in it");
+    assert_eq!(listed("gen/deep"), ["a.txt"]);
+    assert_eq!(listed("src"), ["b.txt"], "an ignored file stays out of a directory that is not ignored");
+    assert_eq!(listed(""), [".gitignore", "src/b.txt"]);
 }
 
 #[test]
@@ -752,136 +788,73 @@ fn a_search_of_no_files_is_an_error_and_not_a_lack_of_matches() {
     write(&s, "gen/.gitignore", "*\n");
     write(&s, "gen/b.txt", "hit\n");
     let globbed = outcome(&["hit", "-g", "*.rs"], &[&s]);
-    assert!(globbed.errors[0].contains("no file fits the -g globs"), "{globbed:?}");
+    assert!(globbed.errors[0].contains("none fits the -g globs"), "{globbed:?}");
     let ignored = outcome(&["hit"], &[&s.join("gen")]);
-    assert!(ignored.errors[0].contains("no files were searched") && ignored.notes[0].contains("--no-ignore"), "{ignored:?}");
+    assert!(ignored.errors[0].contains("no files were searched") && ignored.notes.is_empty(), "{ignored:?}");
     assert_eq!((globbed.exit_code(false), ignored.exit_code(false)), (2, 2));
     assert_eq!(outcome(&["absent"], &[&s.join("src")]).exit_code(false), 1);
 }
 
 #[test]
-fn a_nested_repository_is_named_and_not_searched() {
+fn a_nested_repository_is_searched_by_its_own_rules() {
     let s = scratch_dir("grep", "nested_repo");
     git(&s, &["init", "-q"]);
-    write(&s, "a.txt", "hit\n");
-    write(&s, "nested/b.txt", "hit\n");
+    write(&s, "a.txt", "x");
+    write(&s, "nested/b.txt", "x");
+    write(&s, "nested/c.log", "x");
+    write(&s, "nested/.gitignore", "*.log\n");
     git(&s.join("nested"), &["init", "-q"]);
-    let whole = outcome(&["hit"], &[&s]);
-    assert!(whole.notes.len() == 1 && whole.notes[0].contains("nested"), "{whole:?}");
-    assert!(outcome(&["hit", "-g", "!nested"], &[&s]).notes.is_empty());
-    assert!(outcome(&["hit"], &[&s.join("nested")]).found);
+    assert_eq!(listed(&["x"], &s), ["a.txt", "nested/.gitignore", "nested/b.txt"]);
 }
 
 #[test]
-fn a_binary_file_with_a_match_is_mentioned() {
-    let s = scratch_dir("grep", "binary_match");
-    fs::write(s.join("bin.dat"), b"x\nhit\x00").unwrap();
-    fs::write(s.join("other.dat"), b"miss\x00").unwrap();
-    for path in [&*s.join("bin.dat"), &s] {
-        let noted = outcome(&["^HIT", "-i"], &[path]);
-        assert!(noted.found && noted.notes.len() == 1, "{noted:?}");
-        assert!(noted.notes[0].contains("bin.dat") && !noted.notes[0].contains("other"), "{noted:?}");
-    }
-    assert!(outcome(&["absent"], &[&s]).notes.is_empty());
-}
-
-#[test]
-fn an_escaped_bar_without_a_match_gets_a_hint() {
-    let s = scratch_dir("grep", "escaped_bar");
+fn a_search_without_a_match_says_what_it_skips_and_explains_an_escaped_bar() {
+    let s = scratch_dir("grep", "no_match");
     write(&s, "a.txt", "foo\na|b\n");
-    assert!(outcome(&[r"foo\|bar"], &[&s]).notes[0].contains("write `|`"));
-    for quiet_case in [&[r"a\|b"][..], &["-F", r"foo\|bar"], &[r"x\\|y"], &["foo|bar"]] {
-        assert!(outcome(quiet_case, &[&s]).notes.is_empty(), "{quiet_case:?}");
-    }
+    let notes = |args: &[&str]| outcome(args, &[&s]).notes;
+    assert!(notes(&["absent"]).len() == 1 && notes(&["absent"])[0].contains("ignored files"));
+    assert!(!notes(&["--no-ignore", "absent"])[0].contains("ignored"));
+    assert!(notes(&[r"foo\|bar"])[1].contains("write `|`"));
+    assert_eq!(notes(&["-F", r"foo\|bar"]).len(), 1);
+    assert!(notes(&[r"a\|b"]).is_empty() && notes(&["-q", "absent"]).is_empty());
 }
 
 #[test]
-fn messages_cap_the_errors_and_drop_the_notes_of_a_quiet_search() {
-    let many = Outcome { found: false, errors: (0..12).map(|n| format!("e{n}")).collect(), notes: vec!["n".into()] };
-    let lines = many.messages(false);
+fn messages_cap_the_errors() {
+    let many = Outcome { errors: (0..12).map(|n| format!("e{n}")).collect(), notes: vec!["n"], ..Outcome::default() };
+    let lines = many.messages();
     assert_eq!(lines.len(), 12);
-    assert_eq!(lines[10..], ["2 more could not be searched", "note: n"]);
-    assert_eq!(many.messages(true).len(), 11);
-}
-
-#[test]
-fn a_place_is_relative_to_the_current_folder_only_below_it() {
-    let s = scratch_dir("grep", "place");
-    fs::create_dir_all(s.join("src")).unwrap();
-    let place = |root: &str| files::place(Path::new(root), &s);
-    assert_eq!(place("src"), Path::new("src"));
-    assert_eq!(place("./src/../src/"), Path::new("src"));
-    assert_eq!(place(&s.join("src").to_string_lossy()), Path::new("src"));
-    assert_eq!(place("."), Path::new(""));
-    assert_eq!(place(".."), Path::new(""));
+    assert_eq!(lines[10..], ["2 more could not be searched", "n"]);
 }
 
 #[cfg(unix)]
 #[test]
-fn links_to_folders_are_not_followed_and_never_loop() {
+fn links_are_not_followed_and_never_loop() {
     use std::os::unix::fs::symlink;
     let outside = scratch_dir("grep", "link_outside");
-    write(&outside, "secret.txt", "hit\n");
-    let s = scratch_dir("grep", "link_loop");
-    write(&s, "d/a.txt", "hit\n");
-    symlink(".", s.join("d/self")).unwrap();
-    symlink("..", s.join("d/up")).unwrap();
-    for no_ignore in [false, true] {
-        assert_eq!(names(&s, walk(&s, no_ignore).files), ["d/a.txt"]);
+    write(&outside, "secret.txt", "needle\n");
+    for in_git in [false, true] {
+        let s = scratch_dir("grep", "link_loop");
+        write(&s, "d/a.txt", "x\n");
+        write(&s, "behind/secret.txt", "x\n");
+        if in_git {
+            git(&s, &["init", "-q"]);
+            git(&s, &["add", "."]);
+        }
+        fs::remove_dir_all(s.join("behind")).unwrap();
+        symlink(&*outside, s.join("behind")).unwrap();
+        symlink(outside.join("secret.txt"), s.join("file")).unwrap();
+        symlink(".", s.join("d/self")).unwrap();
+        symlink("..", s.join("d/up")).unwrap();
+        for args in [&["needle"][..], &["--no-ignore", "needle"], &["needle", "-g", "**"]] {
+            let result = outcome(args, &[&s]);
+            assert!(!result.found && result.errors.is_empty(), "{args:?}: {result:?}");
+        }
+        assert_eq!(listed(&["x"], &s), ["d/a.txt"]);
+        for named in ["behind", "file"] {
+            assert!(outcome(&["needle"], &[&s.join(named)]).found, "a link that is named is searched");
+        }
     }
-    assert!(outcome(&["--no-ignore", "hit"], &[&s]).notes.is_empty(), "what the links lead to is searched anyway");
-
-    symlink(&*outside, s.join("out")).unwrap();
-    let noted = outcome(&["--no-ignore", "hit"], &[&s]);
-    assert!(noted.notes.len() == 1 && noted.notes[0].contains("out"), "{noted:?}");
-    assert!(outcome(&["hit"], &[&s.join("out")]).found, "a link that is named is searched");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_link_to_a_file_is_read_only_when_it_is_named() {
-    use std::os::unix::fs::symlink;
-    let outside = scratch_dir("grep", "link_file_outside");
-    write(&outside, "secret.txt", "hit\n");
-    let s = scratch_dir("grep", "link_file");
-    git(&s, &["init", "-q"]);
-    write(&s, "AGENTS.md", "hit\n");
-    symlink("AGENTS.md", s.join("CLAUDE.md")).unwrap();
-    symlink("gone", s.join("dangling")).unwrap();
-    for flags in [&["hit"][..], &["--no-ignore", "hit"]] {
-        let linked = outcome(flags, &[&s]);
-        assert!(linked.found && linked.notes.is_empty(), "the file it leads to is searched: {linked:?}");
-    }
-    let only_link = outcome(&["hit", "-g", "CLAUDE.md"], &[&s]);
-    assert!(only_link.exit_code(false) == 2 && only_link.notes[0].contains("CLAUDE.md"), "{only_link:?}");
-    assert!(outcome(&["hit"], &[&s.join("CLAUDE.md")]).found);
-
-    symlink(outside.join("secret.txt"), s.join("out.txt")).unwrap();
-    fs::remove_file(s.join("AGENTS.md")).unwrap();
-    write(&s, "b.txt", "x\n");
-    let noted = outcome(&["hit"], &[&s]);
-    assert!(!noted.found && noted.notes[0].contains("out.txt"), "{noted:?}");
-    assert!(outcome(&["hit", "-g", "!out.txt"], &[&s]).notes.is_empty());
-}
-
-#[cfg(unix)]
-#[test]
-fn an_ignored_link_and_a_link_to_an_ignored_folder_are_mentioned() {
-    let s = scratch_dir("grep", "link_ignored");
-    git(&s, &["init", "-q"]);
-    let outside = scratch_dir("grep", "link_ignored_outside");
-    write(&outside, "a.js", "hit\n");
-    write(&s, ".gitignore", "node_modules\n");
-    std::os::unix::fs::symlink(&*outside, s.join("node_modules")).unwrap();
-    for args in [&["hit"][..], &["hit", "-g", "*.js"]] {
-        let noted = outcome(args, &[&s]);
-        assert!(!noted.found && noted.notes[0].contains("node_modules"), "an ignored link: {noted:?}");
-    }
-    write(&s, ".gitignore", "gen/\n");
-    write(&s, "gen/a.txt", "hit\n");
-    std::os::unix::fs::symlink("gen", s.join("current")).unwrap();
-    let noted = outcome(&["hit"], &[&s]);
-    assert!(!noted.found && noted.notes[0].contains("current"), "{noted:?}");
 }
 
 /// Root reads everything, so the tests of what cannot be read have nothing to see there.
@@ -918,8 +891,9 @@ fn a_pipe_is_an_error_and_is_never_waited_for() {
     let s = scratch_dir("grep", "pipe");
     assert!(Command::new("mkfifo").arg(s.join("p")).status().unwrap().success());
     write(&s, "a.txt", "hit\n");
-    assert!(outcome(&["hit"], &[&s.join("p")]).errors[0].contains("not a file or a folder"));
+    assert!(outcome(&["hit"], &[&s.join("p")]).errors[0].contains("not a file or a directory"));
     assert!(outcome(&["hit"], &[&s]).errors.is_empty());
+    assert!(outcome(&["hit"], &[&s, Path::new("/dev/null")]).errors.is_empty());
 }
 
 #[cfg(unix)]
@@ -938,41 +912,14 @@ fn a_repository_cannot_have_a_search_run_its_file_monitor() {
 }
 
 #[test]
-fn ignored_files_that_fit_a_glob_are_mentioned() {
+fn a_glob_finds_an_ignored_file_but_not_an_ignored_directory() {
     let s = scratch_dir("grep", "ignored_glob");
     git(&s, &["init", "-q"]);
-    write(&s, ".gitignore", "*.log\n!kept.log\ngen/\n");
-    write(&s, "kept.log", "x\n");
-    write(&s, "sub/old.log", "hit\n");
-    write(&s, "gen/new.log", "hit\n");
-    let noted = outcome(&["hit", "-g", "*.log"], &[&s]);
-    assert!(!noted.found && noted.notes[0].contains("old.log") && !noted.notes[0].contains("kept"), "{noted:?}");
-    assert!(noted.notes[0].contains("gen"), "nothing matched, so a folder that is ignored whole counts too");
-
-    write(&s, "src/a.txt", "hit\n");
-    for quiet_case in [&["hit"][..], &["hit", "-g", "!*.md"], &["hit", "-g", "src/**"], &["hit", "--no-ignore", "-g", "*"]] {
-        assert!(outcome(quiet_case, &[&s]).notes.is_empty(), "{quiet_case:?}");
-    }
-    let asked_for = outcome(&["hit", "-g", "src/**", "-g", "gen/**"], &[&s]);
-    assert!(asked_for.found && asked_for.notes[0].contains("gen"), "{asked_for:?}");
-    assert!(outcome(&["absent"], &[&s]).notes[0].contains("gen"));
-    assert!(outcome(&["absent"], &[&s.join("src")]).notes.is_empty());
-}
-
-#[cfg(unix)]
-#[test]
-fn a_tracked_file_behind_a_link_is_not_read() {
-    let outside = scratch_dir("grep", "behind_outside");
-    write(&outside, "id", "hit\n");
-    let s = scratch_dir("grep", "behind_link");
-    git(&s, &["init", "-q"]);
-    write(&s, "d/id", "x\n");
-    write(&s, "a.txt", "x\n");
-    git(&s, &["add", "."]);
-    fs::remove_dir_all(s.join("d")).unwrap();
-    std::os::unix::fs::symlink(&*outside, s.join("d")).unwrap();
-    let noted = outcome(&["hit"], &[&s]);
-    assert!(!noted.found && noted.notes[0].contains('d'), "{noted:?}");
+    write(&s, ".gitignore", "*.log\ngen/\n");
+    write(&s, "old.log", "x");
+    write(&s, "gen/new.log", "x");
+    assert_eq!(listed(&["x", "-g", "*.log"], &s), ["old.log"], "as in rg");
+    assert_eq!(listed(&["x"], &s), [".gitignore"]);
 }
 
 #[test]
@@ -983,17 +930,6 @@ fn a_mark_at_the_start_of_utf8_text_is_not_part_of_its_first_line() {
 }
 
 #[test]
-fn build_and_hidden_folders_outside_git_are_mentioned() {
-    let s = scratch_dir("grep", "skipped_folders");
-    tree(&s);
-    let noted = outcome(&["absent"], &[&s]);
-    for (name, said) in [(".hidden", true), ("target", true), ("node_modules", true), (".git", false)] {
-        assert_eq!(noted.notes[0].contains(name), said, "{name}: {noted:?}");
-    }
-    assert!(outcome(&["x"], &[&s.join("target")]).found);
-}
-
-#[test]
 fn a_huge_context_is_the_whole_file() {
     let s = scratch_dir("grep", "ctx_huge");
     write(&s, "a.txt", "hit\nb\n");
@@ -1001,25 +937,3 @@ fn a_huge_context_is_the_whole_file() {
     assert_eq!(search(&["-C", &most, "hit"], &s).1, "a.txt:1:hit\na.txt-2-b\n");
 }
 
-#[test]
-fn utf16_text_is_searched() {
-    let s = scratch_dir("grep", "utf16");
-    let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
-    let little: Vec<u8> = units("\u{feff}é hit\r\n").iter().flat_map(|u| u.to_le_bytes()).collect();
-    let big: Vec<u8> = units("\u{feff}x\nhit\n").iter().flat_map(|u| u.to_be_bytes()).collect();
-    fs::write(s.join("a.txt"), little).unwrap();
-    fs::write(s.join("b.txt"), big).unwrap();
-    assert_eq!(search(&["hit"], &s).1, "a.txt:1:é hit\nb.txt:2:hit\n");
-}
-
-#[test]
-fn a_pattern_over_two_lines_gets_a_hint() {
-    let s = scratch_dir("grep", "two_lines");
-    write(&s, "a.txt", "foo\nbar\n");
-    for args in [&[r"foo\nbar"][..], &["foo\nbar"], &["-F", "foo\nbar"]] {
-        assert!(outcome(args, &[&s]).notes[0].contains("two lines"), "{args:?}");
-    }
-    for args in [&["-F", r"foo\nbar"][..], &[r"x[^\n]*"]] {
-        assert!(outcome(args, &[&s]).notes.is_empty(), "{args:?}");
-    }
-}
