@@ -105,6 +105,14 @@ fn what_claude_code_shows_the_model_itself_is_known_by_its_name() {
 }
 
 #[test]
+fn a_picture_dropped_into_claude_code_is_known_by_its_name() {
+    let dropped = |text: &str| json!({ "type": "user", "isMeta": true, "message": { "role": "user", "content": [{ "type": "text", "text": text }] } });
+    let parts = [dropped("[Image: source: /p/secrets/a b.png]"), dropped("[Image: source: /p/c.png, original 10x10, displayed at 5x5.]"), dropped("[Image: original 10x10, displayed at 5x5.]")];
+    let files = claude("files-dropped", &[vec![asks("what does it say")], parts.to_vec(), vec![says()]].concat()).files;
+    assert!(has(&files, "secrets/a b.png") && has(&files, "c.png") && files.unseen_by().is_none(), "{files:?}");
+}
+
+#[test]
 fn a_path_is_seen_from_the_folder_the_app_was_in() {
     let mut there = calls("1", "Read", json!({ "file_path": "live/key.yml" }));
     there["cwd"] = json!("/p/ops");
@@ -202,6 +210,9 @@ fn a_codex_chat_is_held_unless_every_part_of_it_names_its_file() {
         (added("developer", json!(["tools.deferred_namespaces"]), "more tools"), false, ""),
         (added("user", json!(["environments.environment_context"]), "<environment_context>"), false, ""),
         (added("developer", json!(["hooks.additional_context"]), "KEY"), true, ""),
+        (added("developer", json!(["generic.turn_aborted"]), "<turn_aborted>"), false, ""),
+        (added("user", json!(["images.wrapper"]), "<image name=[Image #1] path=\"secrets/x.png\">"), false, "secrets/x.png"),
+        (added("user", json!(["agents_md.instructions"]), "# AGENTS.md instructions for /p/secrets\n\n<INSTRUCTIONS>\nKEY"), false, "secrets/AGENTS.md"),
         (added("assistant", json!(["unknown"]), "an answer"), false, ""),
         (added("developer", Value::Null, "<permissions instructions>"), false, ""),
         (added("developer", Value::Null, "KEY"), true, ""),

@@ -139,8 +139,11 @@ fn add_shown(turns: &mut TurnBuilder, shown: &Value) {
 }
 
 /// How the messages begin that the app writes in the person's place and that have nothing of a
-/// file: about commands of its own, where a picture is, to go on.
-const OF_THE_APP: &[&str] = &["Caveat: ", "<local-command-", "<command-", "[Image: ", "Continue from where you left off"];
+/// file: about commands of its own, what a picture is, to go on.
+const OF_THE_APP: &[&str] = &["Caveat: ", "<local-command-", "<command-", A_PICTURE, "Continue from where you left off"];
+/// How it says what it did to a picture, and which file one is that was dropped into a message:
+/// `[Image: source: /p/a.png]`.
+const A_PICTURE: &str = "[Image: ";
 /// How it says what an editor has open or selected, and the file of it.
 const IN_AN_EDITOR: &str = "<ide_";
 
@@ -259,6 +262,8 @@ impl ClaudeLine {
                 turns.cannot_see(SHELL_LINE);
             } else if text.starts_with("<task-notification>") {
                 turns.cannot_see("(a task in the background)");
+            } else if text.starts_with(A_PICTURE) {
+                pictures(text).for_each(|path| turns.showed_file(path));
             } else if is_by_the_app && !OF_THE_APP.iter().any(|start| text.starts_with(start)) {
                 turns.cannot_see("(a skill, a hook or another agent)");
             }
@@ -350,6 +355,12 @@ fn file_in_an_editor(text: &str) -> Option<&str> {
         true => between("opened the file ", " in the IDE"),
         false => between(" from ", ":\n").filter(|_| text.starts_with("<ide_selection>")),
     }
+}
+
+/// The files of the pictures that a text of the app is about, one on each line.
+fn pictures(text: &str) -> impl Iterator<Item = &str> {
+    let sources = text.lines().filter_map(|line| line.trim().strip_prefix(A_PICTURE)?.strip_prefix("source: ")).map(|source| source.trim_end_matches(']'));
+    sources.flat_map(|source| [Some(source), source.split_once(", original ").map(|(path, _)| path)]).flatten()
 }
 
 /// Which lines lead to the last message. A line whose parent is not in a file that was read

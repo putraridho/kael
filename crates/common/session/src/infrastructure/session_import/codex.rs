@@ -242,8 +242,10 @@ fn scripted_command(script: &str) -> Option<String> {
 }
 
 /// How the kinds end of the texts that Codex itself adds to a chat: how to work, which tools there
-/// are, which folder it is in.
-const KINDS_OF_CODEX: [&str; 3] = ["instructions", ".deferred_namespaces", ".environment_context"];
+/// are, which folder it is in, what stands around a picture, that the person stopped it.
+const KINDS_OF_CODEX: [&str; 6] = ["instructions", ".deferred_namespaces", ".environment_context", "images.wrapper", "audio.wrapper", ".turn_aborted"];
+/// What stands before the folder whose AGENTS.md a text is.
+const INSTRUCTIONS_OF: &str = "# AGENTS.md instructions for ";
 
 /// How the editors that Codex runs in begin a message, and what stands before the person's words.
 const IN_AN_EDITOR: &str = "# Context from my IDE setup:";
@@ -403,6 +405,8 @@ impl Chat {
                 files_in_an_editor(text).into_iter().for_each(|path| self.turns.showed_file(path));
             } else if let Some(path) = text.strip_prefix("<image ").and_then(|text| text.split_once("path=\"")?.1.split('"').next()) {
                 self.turns.showed_file(path);
+            } else if let Some(folder) = text.strip_prefix(INSTRUCTIONS_OF).and_then(|text| text.lines().next()) {
+                self.turns.showed_file(&format!("{}/AGENTS.md", folder.trim_end().trim_end_matches('/')));
             } else if ["<hook_prompt", "<skill>", "<subagent_notification>", "<user_action>"].iter().any(|start| text.starts_with(start)) {
                 self.turns.cannot_see("(a skill, a hook or another agent)");
             }
