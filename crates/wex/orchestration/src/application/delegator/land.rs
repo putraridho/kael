@@ -73,6 +73,7 @@ impl Delegator {
         })
         .await
         .map_err(|e| format!("{e:#}"))?;
+        self.record_merged_helpers(&self.worktrees.repo(), patch);
         self.claim(&files);
         Ok(())
     }

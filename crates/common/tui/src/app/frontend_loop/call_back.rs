@@ -544,7 +544,7 @@ mod tests {
         let (mut app, state) = at("lost-grilling", 2, 0, gone.clone());
         let saved = |id: &str, grilling: bool| kael_orchestration::domain::worker::Saved {
             worker_id: id.into(), path: state.join(id), repo: state.clone(), provider: "claude".into(), model: "m".into(), created_ms: 1, running: true, grilling,
-            shown: Default::default(), covered: Default::default(), merged: Default::default(), owner: Some(gone.clone()), conversation: app.conversation.clone(), part: Default::default(),
+            shown: Default::default(), covered: Default::default(), merged: Default::default(), owner: Some(gone.clone()), conversation: app.conversation.clone(), part: Default::default(), brief_words: 0, hinted: Vec::new(),
         };
         let store = kael_orchestration::infrastructure::worker_file::Store { dir: state.join("workers") };
         store.save(&saved("w1-1", true));

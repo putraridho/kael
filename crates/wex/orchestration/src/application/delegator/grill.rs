@@ -37,7 +37,7 @@ use crate::domain::worker_part::Part;
 use crate::domain::worker_pilot::PilotMessage;
 use crate::domain::worker_step::WorkerStep;
 
-use super::attempt::{commands_ended, Leg, Ran, Run, RunEnd, Verified};
+use super::attempt::{commands_ended, slop_scope, Leg, Ran, Run, RunEnd, Verified};
 use super::outcome::Verdict;
 use super::piloted::{Answers, LOOK_EVERY};
 use super::reservation::{create_unless_cancelled, CreateSlot, Reservation};
@@ -309,7 +309,15 @@ impl Delegator {
             };
             let (tested, command) = match passed {
                 Verified::Stopped => return Grilled::Stopped,
-                Verified::Verdict(Verdict::Passed { command }) => (Verdict::Passed { command: command.clone() }, Some(command)),
+                Verified::Verdict(Verdict::Passed { command }) => {
+                    if let Some(reason) = self.slop_block(&self.worktrees.repo(), &built.patch, &slop_scope(req)) {
+                        return Grilled::Verdict {
+                            verdict: Verdict::Review(reason),
+                            report: Some(tally.report(GrillEnd::NotFinished("pre-grill slop check flagged the diff".into()))),
+                        };
+                    }
+                    (Verdict::Passed { command: command.clone() }, Some(command))
+                }
                 Verified::Verdict(Verdict::Review(ReviewReason::NoTestCommand)) => (Verdict::Review(ReviewReason::NoTestCommand), None),
                 Verified::Verdict(failed) => {
                     let why = if tally.rounds == 0 { "its tests did not pass" } else { "its tests did not pass after the fixes" };
