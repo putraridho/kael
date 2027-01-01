@@ -1429,9 +1429,12 @@ async fn work(
             }
         }
         if task.look_again.swap(false, Ordering::SeqCst) {
-            let _nothing_sent = lock(&task.queue);
-            let idle = task.working.load(Ordering::SeqCst) == 0;
-            for message in host.inner.state_dir.as_deref().filter(|_| idle).map(|state| bring_back(state, &task.key, &mut *runner)).unwrap_or_default() {
+            let back = {
+                let _nothing_sent = lock(&task.queue);
+                let idle = task.working.load(Ordering::SeqCst) == 0;
+                host.inner.state_dir.as_deref().filter(|_| idle).map(|state| bring_back(state, &task.key, &mut *runner))
+            };
+            for message in back.unwrap_or_default() {
                 turns += 1;
                 task.feed.push(PartyEvent::User { text: message });
                 task.feed.push(PartyEvent::TurnStarted { turn: turns });
