@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Fixed a fault that could damage the database of saved chats and stop workers halfway (macOS and Linux).** Kael checked who may read `sessions.db` by opening and closing it, which drops SQLite's locks on it. Two Kael processes at work at once, such as a chat and the background process of its workers, could then write over each other: the background process crashed ("The background process of your workers ended before …"), or the database was damaged. Kael now checks the file without opening it.
+
+- **A turn no longer hangs when the background process of its workers dies.** The planner now learns at once that no answer comes, where it waited until its time ran out.
+
 - **Added mid-turn steering and queued-turn visibility in `kael party`, and gave `Everything` a dedicated non-blocking coordinator prompt.** Messages sent while a turn is running now steer steerable backends (Claude Code, Codex) immediately instead of waiting for the previous turn to finish; non-steerable turns display `· N queued` on the working line while follow-ups wait. `Everything` now uses a Chief-of-Staff prompt that dispatches long work to other party chats instead of blocking or running `[swarm]`/`[grill]` worktree workers inside itself, and `party_read` preserves up to 4,000 characters per message.
 
 - **Included Kael orchestration workers in `kael party`'s Sub-agents inspector (`/agents`, `Alt-A`) and made sidebar worker rows clickable to inspect them.** Workers now appear alongside native CLI sub-agents (labeled `worker · <model> · id <id>` with live activity and grilling/merged/failed status badges) and advertise `Alt-A agents` in the chat footer even when no native sub-agents ran.
