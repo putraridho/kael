@@ -165,7 +165,7 @@ pub async fn run_with_party(policy_for: PolicyFor, steps_for: StepsFor, party: O
             proxy::reach_holder(state, &hello, false).await
         };
         if let Some(linked) = linked {
-            return proxy::pipe(linked, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
+            return proxy::pipe(linked, proxy::planner_input(), tokio::io::stdout()).await;
         }
     }
     if party_only || party_read_only {

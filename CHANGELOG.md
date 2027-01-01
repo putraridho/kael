@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Fixed a fault that could damage the database of saved chats and stop workers halfway (macOS and Linux).** Kael checked who may read `sessions.db` by opening and closing it, which drops SQLite's locks on it. Two Kael processes at work at once, such as a chat and the background process of its workers, could then write over each other: the background process crashed ("The background process of your workers ended before …"), or the database was damaged. Kael now checks the file without opening it.
+
+- **A turn no longer hangs when the background process of its workers dies.** The planner now learns at once that no answer comes, where it waited until its time ran out.
+
 - **Paired parallel tool call headers with their own edit diffs and results in `/tools detail` and `/tools show`.** In-flight un-folded calls stay in the live run area until their result arrives, so concurrent tool calls no longer print all headers in one block followed by all results in another.
 
 - **`kael-grep` no longer says "no matches" about files it never searched.** An AI takes that answer at its word, so a search that could not look somewhere now says so on stderr and exits 2; 1 means that it looked and found nothing.
