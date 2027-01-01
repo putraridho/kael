@@ -65,6 +65,7 @@ fn a_file_is_known_however_the_command_writes_it() {
         "cp -r . /tmp/x; cat /tmp/x/secrets/prod.yml",
         "set -- secrets; cat $1/prod.yml",
         "cat ../p/secrets/prod.yml",
+        "some-tool secrets/prod.yml",
         "cat \"$(git rev-parse --show-toplevel 2>/dev/null)/secrets/prod.yml\"",
         "ROOT=$(git rev-parse --show-toplevel 2>/dev/null); cat \"$ROOT/secrets/prod.yml\"",
         "bash -euo pipefail -c 'cd secrets && cat prod.yml'",
@@ -149,6 +150,10 @@ fn a_file_that_only_the_shell_knew_can_be_any() {
         "ls | trap 'cat s*/prod.yml' EXIT",
         "perl -MList::Util=sum -ne print s*/prod.yml",
         "cp s*/prod.yml /dev/stdout",
+        "kael-grep KEY | cut -d: -f3-",
+        "ag --nofilename KEY | sort | sed 's/x//'",
+        "some-tool s*/prod.yml",
+        "some-tool --file \"$F\"",
     ] {
         assert!(found(command, "secrets/**").1, "{command}");
     }

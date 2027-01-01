@@ -122,9 +122,16 @@ fn first(readings: &[String]) -> &str {
     readings.first().map_or("", String::as_str)
 }
 
-/// The program at `at`, without its folder.
+/// The program at `at`, without its folder; one that does what a better known one does has that
+/// one's name.
 fn name_of(words: &[Given], at: usize) -> &str {
-    words.get(at).map_or("", |(readings, _)| first(readings)).rsplit('/').next().unwrap_or_default()
+    match words.get(at).map_or("", |(readings, _)| first(readings)).rsplit('/').next().unwrap_or_default() {
+        "ag" | "ack" | "kael-grep" | "rga" | "ug" | "ugrep" => "rg",
+        "ggrep" | "zgrep" => "grep",
+        "gsed" => "sed",
+        "gcat" | "zcat" => "cat",
+        name => name,
+    }
 }
 
 /// `10,20p`, `200q`.
