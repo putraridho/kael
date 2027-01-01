@@ -132,6 +132,10 @@ pub trait PartyDoor: Send + Sync {
     fn serve(&self, dir: PathBuf, task: Option<String>, hello: PartyHello, read: PartyRead, write: PartyWrite) -> BoxFut<'static, ()>;
     /// Turns queued or running; they keep the daemon up.
     fn busy(&self) -> usize;
+    /// Those of [`PartyDoor::busy`] that go on without a person: all that a newer daemon waits for.
+    fn at_work(&self) -> usize {
+        self.busy()
+    }
     /// Tasks waiting on a person (kept longer than idle exit, but yield when superseded).
     fn waiting(&self) -> usize {
         0
@@ -217,6 +221,8 @@ pub(super) struct Host {
     /// A planner given no conversation gets its own, kept only while it holds tasks.
     loose: Mutex<Vec<Arc<dyn Hosted>>>,
     connections: AtomicUsize,
+    /// Those of `connections` that the turns of this daemon's own party tasks hold for their tools.
+    from_own_turns: AtomicUsize,
     /// `None` refuses party terminals.
     party: Option<Arc<dyn PartyDoor>>,
 }
@@ -243,11 +249,15 @@ impl Drop for Connected<'_> {
 
 impl Host {
     pub(super) fn new(token: String, env: String, make: Make, party: Option<Arc<dyn PartyDoor>>) -> Self {
-        Self { token, env, make, by_conversation: Mutex::default(), loose: Mutex::default(), connections: AtomicUsize::new(0), party }
+        Self { token, env, make, by_conversation: Mutex::default(), loose: Mutex::default(), connections: AtomicUsize::new(0), from_own_turns: AtomicUsize::new(0), party }
     }
 
     pub(super) fn party_busy(&self) -> usize {
         self.party.as_ref().map_or(0, |door| door.busy())
+    }
+
+    pub(super) fn party_at_work(&self) -> usize {
+        self.party.as_ref().map_or(0, |door| door.at_work())
     }
 
     pub(super) fn party_waiting(&self) -> usize {
@@ -291,6 +301,11 @@ impl Host {
 
     pub(super) fn connections(&self) -> usize {
         self.connections.load(Ordering::SeqCst)
+    }
+
+    /// The connections from elsewhere. A turn that waits for an answer keeps its own open.
+    pub(super) fn connections_from_elsewhere(&self) -> usize {
+        self.connections().saturating_sub(self.from_own_turns.load(Ordering::SeqCst))
     }
 
     /// What every hosted delegator still holds. Drops the loose ones nobody can reach any
@@ -351,6 +366,7 @@ impl Host {
         if send(&mut write, &Welcome { ok: true, error: None }).await.is_err() {
             return;
         }
+        let _own = (role.is_party_only() || hello.wants_party).then(|| Connected::new(&self.from_own_turns));
         let hosted: Arc<dyn Hosted> = if role.is_party_only() {
             Arc::new(InertHosted)
         } else {
@@ -496,6 +512,27 @@ fn lock_file(env: &str) -> String {
     format!("{ADDRESS_PREFIX}{env}-{VERSION}.lock")
 }
 
+/// The name of the lock that the daemon of this process holds while it runs.
+pub fn own_lock() -> String {
+    lock_file(&env_print())
+}
+
+/// Whether the lock `name` is one of this version's.
+pub fn same_version(name: &str) -> bool {
+    name.ends_with(&format!("-{VERSION}.lock"))
+}
+
+/// Whether a daemon still runs that holds the lock `name`.
+pub fn lock_held(state: &Path, name: &str) -> bool {
+    std::fs::File::open(state.join(name)).is_ok_and(|lock| matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+/// Whether a daemon of another Kael version still runs, as one does for a while after an update.
+pub fn older_daemon_runs(state: &Path) -> bool {
+    let Ok(files) = std::fs::read_dir(state) else { return false };
+    files.flatten().any(|f| f.file_name().to_str().is_some_and(|n| n.starts_with(ADDRESS_PREFIX) && n.ends_with(".lock") && !same_version(n) && lock_held(state, n)))
+}
+
 /// What the address file for `env` under `state` says, if it parses and is for `env`.
 pub fn read_address(state: &Path, env: &str) -> Option<Address> {
     let address: Address = serde_json::from_str(&std::fs::read_to_string(state.join(address_file(env))).ok()?).ok()?;
@@ -599,6 +636,7 @@ pub(super) async fn run_with_party(state: &Path, env: &str, make: Make, idle: Id
             }
             _ = look.tick() => {
                 let (connections, mut counts) = (host.connections(), host.counts());
+                let at_work = counts.running + host.party_at_work();
                 counts.running += host.party_busy();
                 counts.uncollected += host.party_waiting();
                 if connections > 0 || counts.running > 0 || counts.uncollected > prev_uncollected || host.party_keeps_alive() {
@@ -609,7 +647,7 @@ pub(super) async fn run_with_party(state: &Path, env: &str, make: Make, idle: Id
                     Some(listed) => listed != me,
                     None => list(&me).is_err(),
                 };
-                if (idle.may_exit)(connections, counts, busy_at.elapsed()) || (superseded && connections == 0 && counts.running == 0) {
+                if (idle.may_exit)(connections, counts, busy_at.elapsed()) || (superseded && host.connections_from_elsewhere() == 0 && at_work == 0) {
                     let why = if superseded { "superseded" } else { "idle" };
                     let _ = tokio::time::timeout(Duration::from_secs(1), host.close_party_watchers(why)).await;
                     return Ok(());

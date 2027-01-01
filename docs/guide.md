@@ -258,7 +258,9 @@ Orchestration lets a **planner** split large multi-part requests across parallel
 
 `kael party [--mode <mode>] [dir]` joins the project's party task and starts in the mode you last used (`--mode` overrides it). The background daemon (the one that keeps workers running) runs its turns, and every terminal that joins the same project sees them live, piece by piece, in the same order. A terminal only shows the task: type a message to send it, `/stop` to stop the turn, `/quit` to leave. Closing a terminal stops nothing, and a terminal that joins later first gets what it missed. Messages from several terminals run one turn at a time, in the order they arrived. `/skipped` works here too, on a list that starts anew with the background process.
 
-`Ctrl-B` (or `/board` when piped) shows the board: every task, grouped into Important, Suggested and Resolved. `Enter` opens a task, `n` starts one, `r` resolves or reopens it. Questions and tool approvals show in every terminal on the task, and any of them can answer. The daemon keeps a task's workers running with every terminal closed and tells you (desktop notification, or `ntfy` with `KAEL_NTFY_URL`) when a task needs you.
+`Ctrl-B` (or `/board` when piped) shows the board: every task, grouped into Important, Suggested and Resolved. `Enter` opens a task, `n` starts one, `r` resolves or reopens it. Questions and tool approvals show in every terminal on the task, and any of them can answer. The daemon keeps a task's workers running with every terminal closed and tells you (desktop notification, or `ntfy` with `KAEL_NTFY_URL`) when a task needs you. With a terminal open, that terminal rings its bell instead, and a question that waits for a minute sends the notification too.
+
+If the background process ends in the middle of a turn (a crash, a restart of the computer), the task reads `stopped`. Open it to see the messages that were not finished; `↑` gets one back to send it again.
 
 ### Browser view (watch-only)
 
