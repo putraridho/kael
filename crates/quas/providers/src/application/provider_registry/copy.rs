@@ -43,6 +43,8 @@ impl Runtime {
             late: None,
             switch_watch: Mutex::new(self.switch_watch.lock().unwrap_or_else(PoisonError::into_inner).clone()),
             switches_path: self.switches_path.clone(),
+            model_switch_watch: Mutex::new(self.model_switch_watch.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+            model_switches_path: self.model_switches_path.clone(),
             host: self.host.clone(),
         }
     }

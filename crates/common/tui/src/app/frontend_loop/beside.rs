@@ -286,6 +286,7 @@ fn counts_later(cmd: &Command) -> bool {
             | Command::AutoGuard(Some(_))
             | Command::UncensoredModel(Some(_))
             | Command::SwitchProvider { on: false, .. }
+            | Command::SwitchModel { on: false, .. }
             | Command::Guard(GuardCmd::LocalOnly(true))
             | Command::Ext(ExtCmd::TrustHooks)
     )

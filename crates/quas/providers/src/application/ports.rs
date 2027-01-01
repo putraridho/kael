@@ -63,6 +63,14 @@ pub trait ProviderHost: ReadinessHost {
     fn load_switches(&self, path: &Path) -> Switches;
     /// Replace the saved provider switches.
     fn save_switches(&self, path: &Path, switches: &Switches) -> std::io::Result<()>;
+    /// The models the person turned off; every model is on when nothing is saved.
+    fn load_model_switches(&self, _path: &Path) -> crate::domain::switches::ModelSwitches {
+        crate::domain::switches::ModelSwitches::default()
+    }
+    /// Replace the saved model switches.
+    fn save_model_switches(&self, _path: &Path, _switches: &crate::domain::switches::ModelSwitches) -> std::io::Result<()> {
+        Ok(())
+    }
     fn resolve_reset_time(&self, text: &str, zone: Option<&str>) -> Option<u64>;
     fn reset_zone_exists(&self, zone: &str) -> bool;
     /// Where plan readings are saved; `None` without a state directory.

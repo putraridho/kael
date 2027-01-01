@@ -13,7 +13,7 @@ not-yet-asserted proof).
 
 | Command | What it does | Proves it |
 |---|---|---|
-| `/model` | Pin a model or provider; `asks` shows or drops what your messages asked for the session | `workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session`, `a_message_steers_routing_for_one_turn_or_for_the_session` |
+| `/model` | Pin a model or provider, or turn a model on or off in routing; `asks` shows or drops what your messages asked for the session | `workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session`, `a_message_steers_routing_for_one_turn_or_for_the_session` |
 | `/provider` | Route by task or by tier only | `workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session` |
 | `/verify` | Check each turn's changes | `workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session` |
 | `/agents` | Your workers on one screen, and the on/off switch | `agents_answers_finds_stops_and_switches_without_leaving_the_list`, `agents_is_the_one_name_in_the_menu_and_the_old_ones_still_open_it`, `agents_prints_the_recorded_workers_of_this_conversation` |
