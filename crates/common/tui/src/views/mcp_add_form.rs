@@ -22,7 +22,7 @@
 //!   ● all my projects   ○ this project
 //!
 //! saved to your own settings of each, not in git
-//! [⏎] Add   [tab] next field   [space] tick   [esc] cancel
+//! [enter] Add   [tab] next field   [space] tick   [esc] cancel
 //! ```
 //!
 //! Tab and Shift-Tab move between the fields, Enter adds the server from any of them, Esc
@@ -34,6 +34,7 @@ mod draw;
 #[cfg(test)]
 mod tests;
 
+use kael_shared::domain::kbd::word;
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_backend::infrastructure::mcp_change::{in_words, Adding, Entry, Refusal, Takers};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
@@ -322,13 +323,13 @@ impl McpAddForm {
             let missing = if example.of_a_value { server.values().iter().any(|value| value.0 == example.of && no_value(value)) } else { after.0 == now.0 };
             if missing {
                 let what = if example.of_a_value { format!("{} has no value yet", example.of) } else { format!("nothing stands in place of {} yet", example.of) };
-                return Err(format!("{what}: put your own there, or press Enter again to add it without one"));
+                return Err(format!("{what}: put your own there, or press {enter} again to add it without one", enter = word::ENTER));
             }
         }
         let had_it = |example: &Example| self.was.iter().flat_map(|was| &was.entries).any(|(_, entry)| entry.as_ref().is_ok_and(|entry| entry.server.example().as_ref() == Some(example)));
         if let Some(example) = server.example().filter(|example| self.doubted.is_none() && !had_it(example)) {
             self.take_out(&example, &server);
-            let asks = format!("{example}, or press Enter again to keep it as it was");
+            let asks = format!("{example}, or press {enter} again to keep it as it was", enter = word::ENTER);
             self.doubted = Some(Doubted { before: now, after: self.typed(), example });
             return Err(asks);
         }

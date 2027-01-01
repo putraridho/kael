@@ -8,6 +8,7 @@
 //! as a box over the chat that adds its own `[esc] close`, and anywhere else (inline, pipes,
 //! `-p`) they are printed, where no key closes them.
 
+use kael_shared::domain::kbd::{text, word};
 use crate::render::gauge::{fuel_gauge, line_column, score_meter, shaded_bar};
 use crate::render::look::{self, Look, Role};
 use crate::render::route::RouteFacts;
@@ -463,16 +464,16 @@ pub struct TerminalSetupFacts {
 
 /// `/terminal-setup`: what to add where, and how to let Kael do it.
 pub fn terminal_setup_text(f: &TerminalSetupFacts, style: Style) -> String {
-    let mut lines = vec![style.bold("Shift-Enter for a new line")];
+    let mut lines = vec![style.bold(text!(word::SHIFT_ENTER, " for a new line"))];
     lines.push(format!(
         "  {}",
-        style.dim("Most terminals send the same key for Shift-Enter as for Enter. Make Shift-Enter send Esc+Enter, which Kael reads as a new line.")
+        style.dim(text!("Most terminals send the same key for ", word::SHIFT_ENTER, " as for ", word::ENTER, ". Make ", word::SHIFT_ENTER, " send ", word::ESC, "+", word::ENTER, ", which Kael reads as a new line."))
     ));
-    lines.push(format!("  {}", style.dim("Alt-Enter, and \\ then Enter, work already in every terminal.")));
+    lines.push(format!("  {}", style.dim(text!(word::ALT_ENTER, ", and \\ then ", word::ENTER, ", work already in every terminal."))));
     lines.push(String::new());
     let Some(name) = &f.terminal else {
         lines.push("  This terminal could not be told from its environment.".to_string());
-        lines.push(format!("  {}", style.dim("kitty, Ghostty, Alacritty, foot, WezTerm and VS Code are known; map Shift+Enter to send \\x1b\\r in yours.")));
+        lines.push(format!("  {}", style.dim(text!("kitty, Ghostty, Alacritty, foot, WezTerm and VS Code are known; map ", word::SHIFT_ENTER, " to send \\x1b\\r in yours."))));
         return lines.join("\n");
     };
     lines.push(format!("  {} {}", style.bold(name), style.dim(&format!("· add to {}", f.file))));

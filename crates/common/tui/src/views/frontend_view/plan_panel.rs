@@ -2,6 +2,7 @@
 //! how to start the build. On a low screen, or while a card asks something, one row says where
 //! the plan is.
 
+use kael_shared::domain::kbd::{cap, word};
 use kael_session::domain::work_plan::{PlanStep, StepState};
 
 use super::theme::Theme;
@@ -43,7 +44,7 @@ pub(super) fn plan_rows(app: &App, w: usize, budget: usize, th: &Theme) -> (Vec<
         if panel.is_open() {
             if app.working.is_some() {
                 if app.plan_auto {
-                    let stop = th.keys(&[("Alt+G", "stop")], w.saturating_sub(18));
+                    let stop = th.keys(&[(cap::ALT_G, "stop")], w.saturating_sub(18));
                     let line = if stop.is_empty() {
                         format!("  {}", lk.decide("auto-building"))
                     } else {
@@ -56,7 +57,7 @@ pub(super) fn plan_rows(app: &App, w: usize, budget: usize, th: &Theme) -> (Vec<
                     rows.push(truncate_to_width(&format!("  {}", lk.decide("auto-building")), w));
                 }
                 let auto_label = if app.plan_auto { "stop auto" } else { "keep going" };
-                let keys = th.keys(&[("Ctrl+G", &build_words(app)), ("Alt+G", auto_label), ("Ctrl+O", "change it")], w.saturating_sub(2));
+                let keys = th.keys(&[(cap::CTRL_G, &build_words(app)), (cap::ALT_G, auto_label), (cap::CTRL_O, "change it")], w.saturating_sub(2));
                 if !keys.is_empty() {
                     rows.push(format!("  {keys}"));
                 }
@@ -100,13 +101,13 @@ fn build_words(app: &App) -> String {
 
 fn inside_keys(app: &App, w: usize, scrollable: bool, th: &Theme) -> String {
     if app.plan_panel.typing().is_some() {
-        return th.keys(&[("Enter", "save"), ("Esc", "cancel")], w.saturating_sub(2));
+        return th.keys(&[(cap::ENTER, "save"), (cap::ESC, "cancel")], w.saturating_sub(2));
     }
     let mut keys: Vec<(&str, &str)> = Vec::with_capacity(9);
     if scrollable {
-        keys.push(("↑/↓", "scroll"));
+        keys.push((cap::UP_DOWN, "scroll"));
     }
-    keys.extend_from_slice(&[("e", "edit"), ("a", "add"), ("d", "remove"), ("space", "done"), ("s", "skip"), ("J/K", "move"), ("Ctrl+G", "build"), ("Esc", "back")]);
+    keys.extend_from_slice(&[("e", "edit"), ("a", "add"), ("d", "remove"), (cap::SPACE, "done"), ("s", "skip"), ("J/K", "move"), (cap::CTRL_G, "build"), (cap::ESC, "back")]);
     th.keys(&keys, w.saturating_sub(2))
 }
 
@@ -162,7 +163,7 @@ fn steps(app: &App, w: usize, most: usize, lk: &Look, rows: &mut Vec<String>) ->
         (0, n) => format!("{n} more"),
         (a, b) => format!("{a} more above, {b} below"),
     };
-    let with_hint = format!("… {rest} · Ctrl+O to scroll");
+    let with_hint = format!("… {rest} · {ctrl_o} to scroll", ctrl_o = word::CTRL_O);
     let overflow = if !inside && display_width(&with_hint) + 4 <= w { with_hint } else { format!("… {rest}") };
     rows.push(truncate_to_width(&format!("    {}", lk.faint(&overflow)), w));
     cursor

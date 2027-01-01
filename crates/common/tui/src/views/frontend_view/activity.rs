@@ -1,5 +1,6 @@
 //! What is happening now: the working row and the planner's workers above the box.
 
+use kael_shared::domain::kbd::cap;
 use std::time::{Duration, Instant};
 
 use super::layout::spread;
@@ -107,7 +108,7 @@ pub fn working_line(work: &Working, elapsed: Duration, width: usize, style: Styl
 /// The key that stops the turn, as a keycap: `[esc] stop`. While a worker is watched Esc
 /// goes back to the chat, so the row offers Ctrl-C instead: one key, one meaning.
 fn stop_hint(watching: bool, lk: &Look) -> String {
-    format!("{} {}", lk.keycap(if watching { "ctrl c" } else { "esc" }), lk.faint("stop"))
+    format!("{} {}", lk.keycap(if watching { cap::CTRL_C } else { cap::ESC }), lk.faint("stop"))
 }
 
 /// The working row across the live area: [`working_line`] on the left; who is working and the

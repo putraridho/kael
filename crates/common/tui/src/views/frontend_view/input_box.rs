@@ -1,5 +1,6 @@
 //! The input line (a `›` prompt on an underline) and the status line under it.
 
+use kael_shared::domain::kbd::{cap, text};
 use std::time::Instant;
 
 use super::layout::spread;
@@ -30,7 +31,7 @@ pub(super) fn input_box(app: &App, w: usize, now: Instant, th: &Theme) -> (Vec<S
             None => "ask anything · / commands · @ files · ! shell".to_string(),
         };
         let [top, under] = look::input_line("›", "", &placeholder, w, false, &lk);
-        let top = if ghost.is_some() { truncate_to_width(&format!("{top}    {}", lk.faint("→ to accept")), w) } else { top };
+        let top = if ghost.is_some() { truncate_to_width(&format!("{top}    {}", lk.faint(text!(cap::RIGHT, " to accept"))), w) } else { top };
         let under = if app.fullscreen { super::arrive::input_rule(app, under, w, now) } else { under };
         return (vec![top, under], (0, PROMPT_W));
     }
@@ -83,25 +84,25 @@ pub(super) fn footer(app: &App, w: usize, now: Instant, th: &Theme) -> String {
     let mut keys: Vec<(&str, &str)> = if app.menu.is_some() {
         Vec::new()
     } else if shell {
-        vec![("Enter", "run"), ("⌫", "on empty: back to chat")]
+        vec![(cap::ENTER, "run"), (cap::BACKSPACE, "on empty: back to chat")]
     } else if app.team_selected().is_some() {
-        vec![("↑↓", "move"), ("Enter", "open"), ("Esc", "back")]
+        vec![(cap::UP_DOWN, "move"), (cap::ENTER, "open"), (cap::ESC, "back")]
     } else if app.plan_panel.selected().is_some() {
-        vec![("Esc", "back")]
+        vec![(cap::ESC, "back")]
     } else if app.working.is_some() && !app.plan_panel.plan.is_empty() {
-        vec![("Enter", "queue"), ("Ctrl+O", "plan"), ("Shift+Tab", "mode")]
+        vec![(cap::ENTER, "queue"), (cap::CTRL_O, "plan"), (cap::SHIFT_TAB, "mode")]
     } else if app.working.is_some() {
-        vec![("Enter", "queue"), ("Shift+Tab", "mode")]
+        vec![(cap::ENTER, "queue"), (cap::SHIFT_TAB, "mode")]
     } else {
-        vec![("Shift+Tab", "mode"), ("Ctrl+P", "commands"), ("?", "keys")]
+        vec![(cap::SHIFT_TAB, "mode"), (cap::CTRL_P, "commands"), ("?", "keys")]
     };
     if to_workers && !shell && app.menu.is_none() && app.team_selected().is_none() {
-        keys.insert(0, ("←", "workers"));
+        keys.insert(0, (cap::LEFT, "workers"));
     }
     let needing = app.attention_count();
     let mut keys_vec = keys;
     if app.can_jump_needs_you() && app.fullscreen && app.menu.is_none() && !shell && app.team_selected().is_none() && app.plan_panel.selected().is_none() {
-        let jump = if crate::tty::terminal_guard::keyboard_protocol_on() { "Ctrl+." } else { "Alt+." };
+        let jump = if crate::tty::terminal_guard::keyboard_protocol_on() { cap::CTRL_DOT } else { cap::ALT_DOT };
         keys_vec.insert(0, (jump, "next"));
     }
     let keys = keys_vec.as_slice();

@@ -15,7 +15,7 @@
 //! npx files-mcp
 //! claude connected · codex, grok set up
 //!
-//! [↑↓] move   [⏎] open   [a] add   [e] edit   [d] delete   [/] find   [esc] close
+//! [↑↓] move   [enter] open   [a] add   [e] edit   [d] delete   [/] find   [esc] close
 //! ```
 //!
 //! The state, the key decoding and the drawing are plain functions of their input so they

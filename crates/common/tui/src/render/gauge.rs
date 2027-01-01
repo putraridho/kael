@@ -5,6 +5,7 @@
 //! Meters are dots (`docs/design/terminal.md`): filled dots in ink (or the role given), the
 //! rest in the empty colour. With colour off the rest are `○`, so the meter still reads.
 
+use kael_shared::domain::kbd::word;
 use crate::render::look::{self, Look, Role};
 
 /// How worried to be.
@@ -136,7 +137,7 @@ pub fn switch_suggestion(current: &Fuel, others: &[Fuel]) -> Option<String> {
     let pct = |f: f64| (f.clamp(0.0, 1.0) * 100.0).round() as u32;
     let best = others.iter().filter(|o| o.ready && o.provider != current.provider).min_by(|a, b| a.used.total_cmp(&b.used));
     Some(match best {
-        Some(o) => format!("{} is {}% used. Press Ctrl-O to switch to {} ({}% used)", current.provider, pct(current.used), o.provider, pct(o.used)),
+        Some(o) => format!("{} is {}% used. Press {ctrl_o} to switch to {} ({}% used)", current.provider, pct(current.used), o.provider, pct(o.used), ctrl_o = word::CTRL_O),
         None => format!("{} is {}% used and no other provider is ready", current.provider, pct(current.used)),
     })
 }

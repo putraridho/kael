@@ -2,6 +2,7 @@
 //! whether another attempt may take the answer over: the running one is stopped only for one that
 //! can start.
 
+use kael_shared::domain::kbd::word;
 use kael_approval::domain::mode::{Mode, SharedMode};
 use kael_backend::Effort;
 use kael_catalog::domain::model_table::ModelSpec;
@@ -148,7 +149,7 @@ impl Scout<'_> {
         match copy.may_send_again(self.spec().provider, self.asked.prompt) {
             Ok(()) => true,
             Err(why) => {
-                say(&format!("{running} can't be started again ({why}), so it goes on with this answer as it was. Esc stops it"));
+                say(&format!("{running} can't be started again ({why}), so it goes on with this answer as it was. {esc} stops it", esc = word::ESC));
                 false
             }
         }

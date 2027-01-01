@@ -1,5 +1,6 @@
 //! Deliver server questions without involving tool permission rules.
 
+use kael_shared::domain::kbd::{text, word};
 use super::*;
 use backend::{ElicitationRequest, ElicitationAnswer, ElicitationKind};
 use kael_turn::application::ports::ElicitationReply;
@@ -38,7 +39,7 @@ impl Console {
         }
         let mut text = format!("{} needs your input\n{}", visible(&req.server), visible(&req.message));
         if let ElicitationKind::Url(url) = &req.kind { text.push_str(&format!("\nOpen this URL in your browser: {}", visible(url))); }
-        text.push_str("\n[y] send answer  [n] decline  [Esc] decline  [Ctrl+C] cancel");
+        text.push_str(text!("\n[y] send answer  [n] decline  [", word::ESC, "] decline  [", word::CTRL_C, "] cancel"));
         {
             let mut g = self.lock();
             g.erase();

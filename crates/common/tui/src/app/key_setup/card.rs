@@ -200,7 +200,7 @@ mod tests {
                 rows.extend(row("Get one", None, "console.typesafe.ai, under API Keys", Tone::Ink, width, &lk));
                 rows.extend(line(Mark::Failed, "Jev turned that key down. Check it at console.typesafe.ai and paste it again.", Tone::Secondary, width, &lk));
                 rows.extend(field(41, "paste your Jev key", true, width, &lk).0);
-                rows.push(keys(&[("⏎", "check and save"), ("ctrl u", "clear"), ("esc", "cancel")], width, &lk));
+                rows.push(keys(&[("enter", "check and save"), ("ctrl u", "clear"), ("esc", "cancel")], width, &lk));
                 for r in &rows {
                     assert!(display_width(&strip_ansi(r)) <= width, "{width}: {r:?}");
                 }

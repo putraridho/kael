@@ -1,6 +1,7 @@
 //! A worker watched in the chat pane's place: who it is and how long it has run, then every
 //! step it has logged (tool calls, what they returned, its reasoning and what it wrote).
 
+use kael_shared::domain::kbd::{cap, text};
 use kael_orchestration::domain::worker_step::WorkerStep;
 use kael_orchestration::domain::worker_pilot::PilotQuestion;
 
@@ -135,11 +136,11 @@ fn status_line(chip: Option<&crate::app::screen_state::WorkerChip>, calls: usize
 fn worker_keys(app: &App, at: Option<usize>) -> Vec<(&'static str, &'static str)> {
     let mut k = Vec::new();
     if at.is_some() && app.workers.len() > 1 {
-        k.push(("←→", "other worker"));
+        k.push((cap::LEFT_RIGHT, "other worker"));
     }
-    k.push(("esc", "back"));
+    k.push((cap::ESC, "back"));
     if at.is_some_and(|i| app.workers[i].running) {
-        k.push(("enter", "message it"));
+        k.push((cap::ENTER, "message it"));
     }
     k
 }
@@ -159,11 +160,11 @@ fn question_rows(app: &App, short: &str, view: &WorkerView, q: &PilotQuestion, o
     let mut out = vec![titled(&lk.decide(&format!("{short} asks to run")), &lk.faint(&place), Line::SECTION, width, lk)];
     out.extend(lines[from..to].iter().map(|l| format!("  {}", lk.ink(l))));
     let keys = if room.cut && !open {
-        lk.faint("⏎ opens the worker, to read all of it before you answer")
+        lk.faint(text!(cap::ENTER, " opens the worker, to read all of it before you answer"))
     } else if !app.editor.is_empty() {
         lk.faint("empty the box to answer with y or n; its rules would refuse it")
     } else if room.cut && !asks.is_some_and(|a| a.read) {
-        format!("{} read on, then y allows   {} refuse", lk.keycap("↓"), lk.keycap("n"))
+        format!("{} read on, then y allows   {} refuse", lk.keycap(cap::DOWN), lk.keycap("n"))
     } else {
         format!("{} allow   {} refuse", lk.keycap("y"), lk.keycap("n"))
     };

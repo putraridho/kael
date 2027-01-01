@@ -1,3 +1,4 @@
+use kael_shared::domain::kbd::cap;
 use super::{cell, clean, fit, mark, state, tone, word, McpPicker, Part};
 use crate::render::look::{dashed, in_view, input_line, key_rows, marker, menu_top, Look, Role};
 use crate::render::{display_width, truncate_to_width, wrap_to_width, Style};
@@ -78,11 +79,11 @@ impl McpPicker {
             notes.insert(0, String::new());
         }
         let pairs: Vec<(&str, &str)> = if self.finding {
-            vec![("↑↓", "move"), ("⏎", "open"), ("esc", "stop finding")]
+            vec![(cap::UP_DOWN, "move"), (cap::ENTER, "open"), (cap::ESC, "stop finding")]
         } else if self.has_none() {
-            vec![("a", "add a server"), ("esc", "close")]
+            vec![("a", "add a server"), (cap::ESC, "close")]
         } else {
-            vec![("⏎", "open"), ("a", "add"), ("e", "edit"), ("d", "delete"), ("/", "find"), ("esc", "close")]
+            vec![(cap::ENTER, "open"), ("a", "add"), ("e", "edit"), ("d", "delete"), ("/", "find"), (cap::ESC, "close")]
         };
         let end = [vec![String::new()], key_rows(&pairs, width, &lk)].concat();
         let around = top.len() + heads.len() + glance.len() + notes.len() + end.len() + 1;

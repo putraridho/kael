@@ -5,6 +5,7 @@
 //! The decisions (what completes, what the hint says, whether this Ctrl-C exits) are pure
 //! and tested; the [`rustyline`] glue around them is thin.
 
+use kael_shared::domain::kbd::word;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
@@ -68,7 +69,7 @@ impl JevHelper {
 
 /// The faint text on an empty line: the mode and how to change it.
 pub fn mode_hint(mode: kael_approval::domain::mode::Mode) -> String {
-    format!("[{mode} mode \u{b7} shift-tab to change]")
+    format!("[{mode} mode \u{b7} {shift_tab} to change]", shift_tab = word::SHIFT_TAB)
 }
 
 impl Hinter for JevHelper {

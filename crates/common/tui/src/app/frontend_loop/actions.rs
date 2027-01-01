@@ -1,5 +1,6 @@
 //! Carrying out what the screen asked for: send, steer, stop, print, suspend, quit.
 
+use kael_shared::domain::kbd::cap;
 use crossterm::event::EventStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -173,7 +174,7 @@ pub(super) fn carry_out(
                     Err(e) if e.kind() == std::io::ErrorKind::NotConnected => {
                         let short = app.worker_name(&worker);
                         app.agent_answered.remove(&worker);
-                        app.notice = Some((format!("{short} is not taking messages now, so that did not reach it; esc goes back to the chat"), std::time::Instant::now()));
+                        app.notice = Some((format!("{short} is not taking messages now, so that did not reach it; {esc} goes back to the chat", esc = cap::ESC), std::time::Instant::now()));
                     }
                     Err(why) => super::report_problem(screen, app, &format!("could not reach worker {worker}: {why}"), style),
                 }

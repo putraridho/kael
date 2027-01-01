@@ -73,7 +73,7 @@ fn the_open_picker_is_drawn_over_the_screen_with_the_cursor_marked() {
     let top = rows.iter().position(|r| r.starts_with("━━ MODE")).expect("drawn");
     assert!(rows[top + 2].starts_with("ask"), "{rows:#?}");
     assert!(rows[top + 3].starts_with("▸ edit") && rows[top + 3].ends_with("now"), "{rows:#?}");
-    assert!(rows.iter().any(|r| r.starts_with("[↑↓] move   [⏎] use   [esc] keep")), "{rows:#?}");
+    assert!(rows.iter().any(|r| r.starts_with("[↑↓] move   [enter] use   [esc] keep")), "{rows:#?}");
     assert!(frame.cursor.is_none());
 }
 

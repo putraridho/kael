@@ -1,6 +1,7 @@
 //! The session side of [`kael_approval::application::extensions`]: `/plugins`, `/skill`, `/recipe`, `/hooks`, and the custom
 //! commands, skills and recipes typed as `/<name> [arguments]`.
 
+use kael_shared::domain::kbd::{text, word};
 use std::sync::Arc;
 
 use crate::repl::session::{Flow, Io, Repl};
@@ -66,7 +67,7 @@ fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, gr
         ("Display and files", "Thinking", "Show or hide reasoning".into(), "/thinking"),
         ("Display and files", "Tool calls", "Minimal summary or full detail".into(), "/tools"),
         ("Display and files", "Side panel", "Pick the side panel".into(), "/panel"),
-        ("Display and files", "Terminal setup", "Configure Shift-Enter".into(), "/terminal-setup"),
+        ("Display and files", "Terminal setup", text!("Configure ", word::SHIFT_ENTER).into(), "/terminal-setup"),
         ("Display and files", "Current configuration", "Session values and file paths".into(), "/config"),
         ("Display and files", "Settings files", "File values and profiles".into(), "/settings files"),
     ];
@@ -533,7 +534,7 @@ impl Repl {
         if let Some(asked) = inv.mode {
             let allowed = self.within_team_limit(asked);
             if Profile::of_mode(allowed) > Profile::of_mode(before) {
-                self.warn(&format!("{} asks for {allowed} mode; staying in {before} mode (use Shift-Tab or /mode to widen it)", inv.label));
+                self.warn(&format!("{} asks for {allowed} mode; staying in {before} mode (use {shift_tab} or /mode to widen it)", inv.label, shift_tab = word::SHIFT_TAB));
             } else {
                 self.engine.lend_mode(allowed);
                 own_mode = true;

@@ -1,6 +1,7 @@
 //! The board of `kael party`: every task by what needs the person first, and a look at the
 //! selected one.
 
+use kael_shared::domain::kbd::{text, word};
 use std::borrow::Cow;
 use std::time::Instant;
 
@@ -429,13 +430,13 @@ fn window(rows: Vec<Row>, selected: usize, most: usize, lk: &Look) -> Vec<String
 
 fn what_next(status: &str) -> &'static str {
     match status {
-        "waiting for you" => "Needs your answer. Press 1..N or Enter to open.",
-        "working" => "Working in background. Enter opens live view.",
-        "ready for review" => "Ready for review. Enter opens it, i replies.",
-        "failed" => "Last turn failed. Enter opens it, i replies.",
-        "stopped" => "Stopped. Enter opens it, i replies.",
+        "waiting for you" => text!("Needs your answer. Press 1..N or ", word::ENTER, " to open."),
+        "working" => text!("Working in background. ", word::ENTER, " opens live view."),
+        "ready for review" => text!("Ready for review. ", word::ENTER, " opens it, i replies."),
+        "failed" => text!("Last turn failed. ", word::ENTER, " opens it, i replies."),
+        "stopped" => text!("Stopped. ", word::ENTER, " opens it, i replies."),
         "resolved" => "Marked done. r reopens it, x x deletes it.",
-        _ => "Enter opens it.",
+        _ => text!(word::ENTER, " opens it."),
     }
 }
 
@@ -604,7 +605,7 @@ fn preview(drawer: &Drawer, width: usize, most: usize, lk: &Look) -> (Vec<String
 
     let reply_block = if drawer.replying {
         let (shown, (cr, cc)) = frame::field(&drawer.reply_input, width.saturating_sub(2).max(1), 2);
-        let mut block = vec![look::section("Reply to task", "Enter send · Esc cancel", width, lk)];
+        let mut block = vec![look::section("Reply to task", text!(word::ENTER, " send · ", word::ESC, " cancel"), width, lk)];
         let field_offset = block.len();
         for (i, line) in shown.iter().enumerate() {
             let lead = if i == 0 { lk.decide("›") } else { " ".into() };
@@ -683,7 +684,7 @@ fn empty_board(drawer: &Drawer, width: usize, height: usize, lk: &Look) -> Vec<S
         said.push(String::new());
     }
     let mode = format!("mode (now {})", drawer.board_mode);
-    for (key, does) in [("e", "Everything chat"), ("n", "start a task"), ("Shift-Tab", mode.as_str()), ("w", "watch in a browser")] {
+    for (key, does) in [("e", "Everything chat"), ("n", "start a task"), (word::SHIFT_TAB, mode.as_str()), ("w", "watch in a browser")] {
         said.push(truncate_to_width(&format!("{} {}", lk.strong(&format!("{key:<10}")), lk.faint(does)), wide));
     }
     if height > said.len() + 4 {
@@ -764,12 +765,12 @@ fn board_footer(drawer: &Drawer, width: usize, now: Instant, lk: &Look) -> Strin
         None => word,
     };
     let keys: Vec<(&str, &str)> = if drawer.board_tab == BoardTab::Scheduled {
-        vec![("h/l", "tabs"), ("/", "filter"), ("n", "new"), ("?", "keys"), ("e", "everything"), ("Shift-Tab", "mode"), ("w", "web")]
+        vec![("h/l", "tabs"), ("/", "filter"), ("n", "new"), ("?", "keys"), ("e", "everything"), (word::SHIFT_TAB, "mode"), ("w", "web")]
     } else {
         match drawer.selected_task() {
-            None => vec![("n", "new task"), ("?", "keys"), ("e", "everything"), ("h/l", "tabs"), ("/", "filter"), ("Shift-Tab", "mode"), ("w", "web")],
+            None => vec![("n", "new task"), ("?", "keys"), ("e", "everything"), ("h/l", "tabs"), ("/", "filter"), (word::SHIFT_TAB, "mode"), ("w", "web")],
             Some(task) if task.group == "suggested" => {
-                vec![("a", "accept"), ("x", "dismiss"), ("n", "new"), ("?", "keys"), ("e", "everything"), ("h/l", "tabs"), ("Shift-Tab", "mode")]
+                vec![("a", "accept"), ("x", "dismiss"), ("n", "new"), ("?", "keys"), ("e", "everything"), ("h/l", "tabs"), (word::SHIFT_TAB, "mode")]
             }
             Some(task) => {
                 let resolve = if task.status == "resolved" { "reopen" } else { "resolve" };
@@ -777,11 +778,11 @@ fn board_footer(drawer: &Drawer, width: usize, now: Instant, lk: &Look) -> Strin
                 if task.question.is_some() {
                     k.push(("1-9", "answer"));
                 }
-                k.extend([("Enter", "open"), ("i", "reply"), ("n", "new"), ("?", "keys"), ("e", "everything"), ("h/l", "tabs"), ("/", "filter"), ("r", resolve)]);
+                k.extend([(word::ENTER, "open"), ("i", "reply"), ("n", "new"), ("?", "keys"), ("e", "everything"), ("h/l", "tabs"), ("/", "filter"), ("r", resolve)]);
                 if task.group == "resolved" {
                     k.push(("x", "delete"));
                 }
-                k.extend([("Shift-Tab", "mode"), ("w", "web")]);
+                k.extend([(word::SHIFT_TAB, "mode"), ("w", "web")]);
                 k
             }
         }
@@ -991,7 +992,7 @@ pub(super) fn board_frame(drawer: &Drawer, width: usize, height: usize, now: Ins
             let list_h = tight_body.saturating_sub(2);
             rows.extend(compact(drawer, w, list_h, &lk));
             let (shown, (cr, cc)) = frame::field(&drawer.reply_input, w.saturating_sub(2).max(1), 1);
-            rows.push(look::section("Reply", "Enter · Esc", w, &lk));
+            rows.push(look::section("Reply", text!(word::ENTER, " · ", word::ESC), w, &lk));
             let base = rows.len();
             rows.push(format!("{} {}", lk.decide("›"), lk.ink(shown.first().map_or("", String::as_str))));
             cursor = Some((base + cr, 2 + cc));
@@ -1051,7 +1052,7 @@ pub(super) fn board_frame(drawer: &Drawer, width: usize, height: usize, now: Ins
         } else if drawer.replying {
             rows.resize(height.saturating_sub(bottom.len() + 3), String::new());
             let (shown, (cr, cc)) = frame::field(&drawer.reply_input, w.saturating_sub(2).max(1), 1);
-            rows.push(look::section("Reply to task", "Enter send · Esc cancel", w, &lk));
+            rows.push(look::section("Reply to task", text!(word::ENTER, " send · ", word::ESC, " cancel"), w, &lk));
             let base = rows.len();
             let line = shown.first().map_or("", String::as_str);
             rows.push(format!("{} {}", lk.decide("›"), lk.ink(line)));

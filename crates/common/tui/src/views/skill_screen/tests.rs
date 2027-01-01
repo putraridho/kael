@@ -186,7 +186,7 @@ use KeyCode::{Down, Enter, Esc, Left, Right, Up};
 #[test]
 fn it_opens_on_the_persons_own_skills_and_asks_the_network_nothing() {
     let rig = open(fake(), home());
-    rig.shows(&["━━ SKILLS ─", "2 skills", "+ Find more on skills.sh", "+ Write your own", "▸ release   About release", "  db        About db", "this project", "[↑↓] move   [⏎] open   [esc] close"]);
+    rig.shows(&["━━ SKILLS ─", "2 skills", "+ Find more on skills.sh", "+ Write your own", "▸ release   About release", "  db        About db", "this project", "[↑↓] move   [enter] open   [esc] close"]);
     assert!(rig.did().is_empty() && !rig.screen.waiting());
     open(Fake::default(), home()).shows(&["▸ + Find more", "None yet."]);
 }
@@ -254,7 +254,7 @@ fn an_enter_held_down_neither_adds_nor_runs() {
     let mut rig = open(fake(), home());
     rig.press_at_once(Enter);
     hold(&mut rig);
-    rig.shows(&["━━ RELEASE ─", "[⏎] press again to run"]);
+    rig.shows(&["━━ RELEASE ─", "[enter] press again to run"]);
     let mut twice = open(fake(), home());
     twice.press_at_once(Enter);
     for since in [300, 300] {
@@ -280,10 +280,10 @@ fn a_skill_that_could_not_run_is_not_offered() {
 #[test]
 fn a_failed_search_or_read_says_why_and_enter_tries_again() {
     let mut rig = open(Fake { fails: Mutex::new(Some("could not reach skills.sh".into())), ..fake() }, Door::Find("pdf".into()));
-    rig.poll().shows(&["✗ could not reach skills.sh", "[⏎] try again"]);
+    rig.poll().shows(&["✗ could not reach skills.sh", "[enter] try again"]);
     rig.press(&[Enter]).poll().shows(&["▸ pdf"]);
     *rig.host.fails.lock().unwrap() = Some("GitHub is away".into());
-    rig.press(&[Enter]).poll().shows(&["✗ GitHub is away", "[⏎] try again"]);
+    rig.press(&[Enter]).poll().shows(&["✗ GitHub is away", "[enter] try again"]);
     rig.press(&[Enter]).poll().shows(&["┆ Write it well."]);
 }
 
@@ -355,7 +355,7 @@ fn a_skill_gone_from_the_disk_leaves_no_empty_page() {
 #[test]
 fn a_skill_is_written_in_the_screen() {
     let mut rig = open(fake(), home());
-    rig.press(&[Up, Enter]).shows(&["━━ WRITE A SKILL", "[⏎] next"]);
+    rig.press(&[Up, Enter]).shows(&["━━ WRITE A SKILL", "[enter] next"]);
     rig.press(&[Down, Down, Enter]).shows(&["✗ give it a name first"]);
     rig.text("db").shows(&["db is taken"]);
     rig.press(&[KeyCode::Backspace, KeyCode::Backspace]).text("Tidy ü").shows(&["use a to z"]);

@@ -1,6 +1,7 @@
 //! The tool-approval question, its answer line, the "denied without asking" hint and the
 //! `/permissions` screen.
 
+use kael_shared::domain::kbd::cap;
 use kael_approval::domain::listing::WaitingFolder;
 use kael_approval::domain::visible_text::visible;
 use std::path::Path;
@@ -146,7 +147,7 @@ pub fn permission_prompt(q: &Question) -> Prompt {
     if let Some(n) = q.note {
         tail_rows.extend(wrap_hard(&one_line(n), width).into_iter().map(|r| lk.decide(&r)));
     }
-    tail_rows.push(look::keys(&[("esc", "no"), ("ctrl c", "stop the turn")], width, &lk));
+    tail_rows.push(look::keys(&[(cap::ESC, "no"), (cap::CTRL_C, "stop the turn")], width, &lk));
     let tail = tail_rows.join("\n");
     if rows.len() <= MAX_INLINE_ROWS {
         return Prompt { text: join(&[&top, &rows, std::slice::from_ref(&tail)]), full: None, tail };
@@ -238,7 +239,7 @@ const NEW_IN_PROJECT: &str = "waits for your yes";
 /// Which tools the rules bind, under each rule's detail.
 const BINDS: [&str; 2] = ["for Claude, DeepSeek and OpenCode Go, run by Claude Code", "Codex, Gemini and Grok decide for themselves"];
 
-/// `/permissions` to choose from on the full screen: the Allowed and Folders tabs, ⌫ removes
+/// `/permissions` to choose from on the full screen: the Allowed and Folders tabs, backspace removes
 /// one of this project's rules (`/permissions remove <rule>`), `n` starts a new rule or
 /// folder in the input box, and each rule's detail says where it is saved.
 pub fn permissions_picker(l: &kael_approval::domain::listing::Listing, mode: &str, project_dir: &Path, lk: &Look) -> crate::render::picker::Picker {

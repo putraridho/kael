@@ -5,6 +5,7 @@
 //!
 //! Pure: [`detect`] reads settings through a lookup function, so every case is a unit test.
 
+use kael_shared::domain::kbd::word;
 use std::time::Duration;
 
 /// A terminal multiplexer between the program and the real terminal.
@@ -90,7 +91,7 @@ impl TermEnv {
         } else if self.keyboard_protocol() {
             parts.join(", ")
         } else {
-            format!("{} (Shift-Enter is not told from Enter; use Alt-Enter)", parts.join(", "))
+            format!("{} ({shift_enter} is not told from {enter}; use {alt_enter})", parts.join(", "), shift_enter = word::SHIFT_ENTER, enter = word::ENTER, alt_enter = word::ALT_ENTER)
         }
     }
 }

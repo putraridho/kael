@@ -18,7 +18,7 @@ fn an_empty_line_hints_the_mode_and_a_typed_one_does_not() {
     let h = JevHelper::new(Style::off(), SharedMode::new(Mode::Auto));
     let history = DefaultHistory::new();
     let ctx = Context::new(&history);
-    assert_eq!(h.hint("", 0, &ctx).as_deref(), Some("[auto mode \u{b7} shift-tab to change]"));
+    assert_eq!(h.hint("", 0, &ctx).as_deref(), Some("[auto mode \u{b7} Shift-Tab to change]"));
     assert_eq!(h.hint("hello", 5, &ctx), None);
 }
 

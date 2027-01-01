@@ -1,5 +1,6 @@
 //! `/undo`: revert the last turn's changes, after asking.
 
+use kael_shared::domain::kbd::{text, word};
 use crate::render::Notice;
 use kael_changes::domain::undo_report::UndoError;
 use crate::render as uifmt;
@@ -13,7 +14,7 @@ impl Repl {
             if self.engine.look_at_running_turn().await {
                 self.hands_over("/undo");
             } else {
-                let before = if self.engine.last_changes().is_some() { ". To take back what came before it, stop it with Esc first" } else { ", and goes on" };
+                let before = if self.engine.last_changes().is_some() { text!(". To take back what came before it, stop it with ", word::ESC, " first") } else { ", and goes on" };
                 self.console.out(&format!("  {}", style.dim(&format!("Nothing to undo yet: what runs now changed no files so far{before}."))));
             }
             return;

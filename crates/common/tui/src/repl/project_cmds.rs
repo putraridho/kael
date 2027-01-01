@@ -3,6 +3,7 @@
 //! The rules live in [`kael_orchestration::infrastructure::project_kind`], [`kael_session::infrastructure::repository_map`], [`kael_session::infrastructure::project_memory`] and
 //! [`kael_session::domain::context_intelligence`]; this maps them onto the screen.
 
+use kael_shared::domain::kbd::{cap, text};
 use crate::repl::session::{Flow, Io, Repl};
 use crate::repl::session_cmds::Compacted;
 use kael_session::domain::context_intelligence as ctxintel;
@@ -138,7 +139,7 @@ impl Repl {
         self.check_card(check, command, fix).iter().for_each(|r| self.console.out(r));
         for round in 1..=FIX_ROUNDS {
             if self.console.is_beside() {
-                self.console.out(&format!("  {}", lk.faint("it runs beside the answer; ctrl-c stops both, esc the answer alone")));
+                self.console.out(&format!("  {}", lk.faint(text!("it runs beside the answer; ", cap::CTRL_C, " stops both, ", cap::ESC, " the answer alone"))));
             }
             self.console.out(&format!("  {}  {}", lk.faint("→ run"), lk.secondary(&format!("{}{}", crate::render::clean(command), if round > 1 { format!("   attempt {round} of {FIX_ROUNDS}") } else { String::new() }))));
             let run = self.run_stoppable(command, move |line| format!("    {}", lk.faint(&crate::render::clean(line))), io).await;

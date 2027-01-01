@@ -8,6 +8,7 @@
 //!
 //! Only facts the app already has are shown; a section with nothing to say is left out.
 
+use kael_shared::domain::kbd::{cap, text};
 use std::time::Instant;
 
 use crate::app::screen_state::{App, Need};
@@ -294,8 +295,8 @@ fn needs_rows(needs: &[Need<'_>], shared: &[crate::views::agent_workers::conflic
         }
         if i == 0 {
             let how = match need {
-                Need::Asks(..) => "ctrl t, then y or n",
-                Need::Away(..) => "ctrl t to see it",
+                Need::Asks(..) => text!(cap::CTRL_T, ", then y or n"),
+                Need::Away(..) => text!(cap::CTRL_T, " to see it"),
             };
             rows.push(indent(&lk.faint(how)));
         }
@@ -785,7 +786,7 @@ pub(super) fn team_strip(app: &App, now: Instant, w: usize, lk: &Look) -> Vec<St
         (format!("{mark} {}", lk.ink(&words)), does, answers_in(need))
     });
     let keyed = |does: &str, when: Option<&str>, left: &dyn Fn(usize) -> String| {
-        let cap = if when.is_none() && first.is_none() { "←" } else { "ctrl t" };
+        let cap = if when.is_none() && first.is_none() { cap::LEFT } else { cap::CTRL_T };
         let key = crate::render::look::keys(&[(cap, does)], w, lk);
         let right = match when {
             Some(t) => format!("{} {key}", lk.alert(t)),

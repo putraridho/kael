@@ -36,7 +36,7 @@ fn approve_card_lists_the_plan_and_the_four_choices_as_keycaps() {
     let rows: Vec<&str> = c.lines().collect();
     assert!(rows[0].starts_with("       PLAN ─") && rows[0].ends_with(" 3 parts"), "{c}");
     assert!(c.contains("▶ 2  lexer") && c.contains("◆ waiting for you · approve this plan before workers start"), "{c}");
-    assert_eq!(rows[rows.len() - 1], "       [⏎] start team   [e] edit plan   [x] skip a step   [esc] cancel");
+    assert_eq!(rows[rows.len() - 1], "       [enter] start team   [e] edit plan   [x] skip a step   [esc] cancel");
     for l in approve_plan_card(&plan(), 30, ON).lines() {
         assert!(display_width(l) <= 30, "{l:?}");
     }

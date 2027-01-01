@@ -4,6 +4,7 @@
 //! Each field is a label in faint spaced capitals over a `›` input line on an underline: the
 //! underline is ink while the field is being typed in, the empty colour otherwise.
 
+use kael_shared::domain::kbd::{cap, text};
 use super::squeeze::{tightest, Tight};
 use super::{approval::choice, theme::Theme, CARD_INPUT_ROWS};
 use crate::render::look::decide_rule;
@@ -85,7 +86,7 @@ fn card_in(e: &Elicitation, width: usize, t: Tight, th: &Theme, lk: &Look) -> (V
     let first = e.scroll.min(body.len().saturating_sub(window));
     for line in body.iter().skip(first).take(window) { rows.push(truncate_to_width(line, width)); }
     if body.len() > window {
-        rows.push(truncate_to_width(&lk.faint("pgup/pgdn to read the rest"), width));
+        rows.push(truncate_to_width(&lk.faint(text!(cap::PAGE_UP, "/", cap::PAGE_DOWN, " to read the rest")), width));
     }
     let mut cursor = None;
     if t.spaced {
@@ -108,7 +109,7 @@ fn card_in(e: &Elicitation, width: usize, t: Tight, th: &Theme, lk: &Look) -> (V
             rows.extend(t.aside(list, width));
         }
         let hint = match &field.kind {
-            FieldKind::Boolean | FieldKind::Choice(_) | FieldKind::LabeledChoice(_) => "↑↓ or a number to choose".into(),
+            FieldKind::Boolean | FieldKind::Choice(_) | FieldKind::LabeledChoice(_) => text!(cap::UP_DOWN, " or a number to choose").into(),
             FieldKind::MultiChoice { choices, .. } => format!("{} · enter numbers separated by spaces", choices.iter().enumerate().map(|(i, c)| format!("{}: {}", i + 1, visible(&c.label))).collect::<Vec<_>>().join(" / ")),
             FieldKind::Number => "Enter a number".into(), FieldKind::Integer => "Enter a whole number".into(),
             FieldKind::Text => String::new(),
@@ -120,10 +121,10 @@ fn card_in(e: &Elicitation, width: usize, t: Tight, th: &Theme, lk: &Look) -> (V
         let shown: Vec<String> = text.iter().skip(start).take(3).map(|l| visible(l)).collect();
         rows.extend(input_rows(&shown, width, true, lk));
         if let Some(error) = &e.error { rows.push(truncate_to_width(&lk.alert(error), width)); }
-        if t.keys { rows.push(keys(&[("enter", "next"), ("shift tab", "back"), ("esc", "cancel")], width, lk)); }
+        if t.keys { rows.push(keys(&[(cap::ENTER, "next"), (cap::SHIFT_TAB, "back"), (cap::ESC, "cancel")], width, lk)); }
     } else {
         for (i, l) in e.choices().iter().enumerate() { rows.push(choice(l, i == e.selected, width, th)); }
-        if t.keys { rows.push(keys(&[("↑↓", "move"), ("enter", "confirm"), ("shift tab", "edit"), ("esc", "cancel")], width, lk)); }
+        if t.keys { rows.push(keys(&[(cap::UP_DOWN, "move"), (cap::ENTER, "confirm"), (cap::SHIFT_TAB, "edit"), (cap::ESC, "cancel")], width, lk)); }
     }
     (rows, cursor)
 }

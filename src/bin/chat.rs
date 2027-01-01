@@ -4,6 +4,7 @@
 //!
 //!   kael-chat   (installed by scripts/install.sh; Claude runs via Claude Code)
 
+use kael::shared::domain::kbd::{text, word};
 use std::io::{self, Write};
 
 use anyhow::Result;
@@ -12,14 +13,14 @@ use kael::judgment::application::judge::Router;
 use kael::chat::domain::transcript::Transcript;
 use kael::judgment::infrastructure::typesafe_http::TypeSafe;
 
-const HELP: &str = "kael-chat: Q&A chat with per-turn model routing (Haiku for simple, Sonnet by default, Opus for hard or security questions)
+const HELP: &str = text!("kael-chat: Q&A chat with per-turn model routing (Haiku for simple, Sonnet by default, Opus for hard or security questions)
 
 USAGE:
   kael-chat
 
 IN SESSION:
   /new          clear the conversation
-  /quit         exit (or Ctrl-D)
+  /quit         exit (or ", word::CTRL_D, ")
 
 ENVIRONMENT:
   Jev key            TYPESAFE_API_KEY or JEV_API_KEY, else ~/.kael.env
@@ -28,7 +29,7 @@ ENVIRONMENT:
   CLAUDE_BIN         path to the claude binary (default: claude on PATH)
 
 Runs through Claude Code (claude -p) on your Claude subscription. No file or tool
-access: for work in a project, use Kael.";
+access: for work in a project, use Kael.");
 
 const SYSTEM: &str =
     "You are a concise engineering assistant. Keep continuity across the conversation.";

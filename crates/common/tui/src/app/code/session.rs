@@ -1,5 +1,6 @@
 //! Owns an interactive or piped session: its startup, the banner and the choice of loop.
 
+use kael_shared::domain::kbd::{text, word};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use crate::cli_args::Args;
@@ -61,7 +62,7 @@ pub(super) async fn session(args: &Args, dir: &Path, term: &Term, console: Conso
     let mut sigint = match SigInt::install() {
         Ok(s) => s,
         Err(e) => {
-            console.err(&format!("kael: cannot listen for Ctrl-C: {e}"));
+            console.err(&format!("kael: cannot listen for {ctrl_c}: {e}", ctrl_c = word::CTRL_C));
             return 1;
         }
     };
@@ -129,7 +130,7 @@ pub(super) fn startup(repl: &mut Repl, args: &Args, term: &Term, console: &Conso
     }
     if term.interactive() {
         if repl.console.front().is_none() {
-            console.out(&uifmt::truncate_to_width(&style.dim("Type what you want done  ·  /help commands  ·  Shift+Tab mode"), width));
+            console.out(&uifmt::truncate_to_width(&style.dim(text!("Type what you want done  ·  /help commands  ·  ", word::SHIFT_TAB, " mode")), width));
         }
         if let Some(hint) = views::startup::first_run_hint_once(&repl.engine.runtime.avail, state_dir) {
             for line in hint.lines() {

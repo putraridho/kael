@@ -2,6 +2,7 @@
 //! question, its numbered choices (with `[x]` boxes for a multiple choice) and an "Other" row
 //! that takes free text.
 
+use kael_shared::domain::kbd::cap;
 use super::elicitation::input_rows;
 use super::squeeze::{tightest, Tight};
 use super::{approval::choice, theme::Theme, CARD_INPUT_ROWS};
@@ -20,8 +21,8 @@ pub(super) fn card(a: &Asking, width: usize, budget: usize, th: &Theme) -> (Vec<
 
 /// The keys of a card only Enter answers.
 pub(super) fn desk_keys(a: &Asking, width: usize, lk: &Look) -> String {
-    let numbers = format!("1-{} ↑↓", a.question().options.len());
-    keys(&[(&numbers, "move"), ("enter", "choose"), ("a-z", "write a message")], width, lk)
+    let numbers = format!("1-{} {up_down}", a.question().options.len(), up_down = cap::UP_DOWN);
+    keys(&[(&numbers, "move"), (cap::ENTER, "choose"), ("a-z", "write a message")], width, lk)
 }
 
 /// The text of one row: its number, the box of a multiple choice and the label.
@@ -72,13 +73,13 @@ fn card_in(a: &Asking, width: usize, t: Tight, th: &Theme, lk: &Look) -> (Vec<St
         let shown: Vec<String> = text.iter().skip(start).take(3).map(|l| visible(l)).collect();
         rows.extend(input_rows(&shown, width, true, lk));
         if t.keys {
-            rows.push(keys(&[("enter", "use this text"), ("esc", "back")], width, lk));
+            rows.push(keys(&[(cap::ENTER, "use this text"), (cap::ESC, "back")], width, lk));
         }
     } else if t.keys && !a.enter_only {
         let pairs: &[(&str, &str)] = if q.multi_select {
-            &[("1-9", "toggle"), ("space", "toggle"), ("↑↓", "move"), ("enter", "send"), ("esc", "skip")]
+            &[("1-9", "toggle"), (cap::SPACE, "toggle"), (cap::UP_DOWN, "move"), (cap::ENTER, "send"), (cap::ESC, "skip")]
         } else {
-            &[("1-9", "choose"), ("↑↓", "move"), ("enter", "choose"), ("esc", "skip")]
+            &[("1-9", "choose"), (cap::UP_DOWN, "move"), (cap::ENTER, "choose"), (cap::ESC, "skip")]
         };
         rows.push(keys(pairs, width, lk));
     }

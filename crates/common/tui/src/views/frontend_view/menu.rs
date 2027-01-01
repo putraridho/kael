@@ -3,6 +3,7 @@
 //! the list keeps the table's order), the selected command's arguments and description under
 //! a dashed rule, and the keys.
 
+use kael_shared::domain::kbd::{cap, text};
 use super::squeeze::{tightest, Tight};
 use super::theme::Theme;
 use crate::input::menu::{Item, Menu, MENU_ROWS};
@@ -13,7 +14,7 @@ use crate::render::wrap::wrap_to_width;
 /// The most rows the selected item's description takes under the dashed rule.
 const DETAIL_ROWS: usize = 2;
 
-const KEYS: [(&str, &str); 3] = [("↑↓", "move"), ("⏎", "run"), ("esc", "close")];
+const KEYS: [(&str, &str); 3] = [(cap::UP_DOWN, "move"), (cap::ENTER, "run"), (cap::ESC, "close")];
 
 /// The widest a row's description runs: a few words, not the help sentence.
 const SHORT: usize = 40;
@@ -69,7 +70,7 @@ fn menu_rows_in(m: &Menu, w: usize, t: Tight, lk: &Look) -> Vec<String> {
     }
     let s = Sheet {
         title: &m.title,
-        right: if m.title.eq_ignore_ascii_case("commands") { "ctrl p · or / in the box".to_string() } else { String::new() },
+        right: if m.title.eq_ignore_ascii_case("commands") { text!(cap::CTRL_P, " · or / in the box").to_string() } else { String::new() },
         groups: grouped_rows(rows),
         detail: about,
         keys: if t.keys { KEYS.to_vec() } else { Vec::new() },

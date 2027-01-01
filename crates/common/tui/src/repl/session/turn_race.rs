@@ -2,6 +2,7 @@
 //! CLI and everything it started, and reports `Cancelled`), a second one while it is
 //! stopping gives up on waiting.
 
+use kael_shared::domain::kbd::word;
 use kael_orchestration::infrastructure::worker_tasks_file;
 use std::future::Future;
 use std::pin::Pin;
@@ -83,7 +84,7 @@ fn drop_queue(console: &Console) {
     let dropped = console.clear_queue();
     if dropped > 0 {
         let noun = if dropped == 1 { "message" } else { "messages" };
-        console.err(&format!("  {}", console.err_style().dim(&format!("dropped {dropped} queued {noun} (Ctrl-C); Esc stops and keeps them"))));
+        console.err(&format!("  {}", console.err_style().dim(&format!("dropped {dropped} queued {noun} ({ctrl_c}); {esc} stops and keeps them", ctrl_c = word::CTRL_C, esc = word::ESC))));
     }
 }
 

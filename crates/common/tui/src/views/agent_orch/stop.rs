@@ -3,6 +3,7 @@
 //! A planner's turn and its workers stop apart: the workers run in the delegate daemon and
 //! outlive the turn, unless the daemon is off. Stopping one worker is `s` in `/agents`.
 
+use kael_shared::domain::kbd::{cap, text};
 use crate::render::look::{dashed, list_row, menu_top, Look};
 use crate::render::width::pad_to_width;
 use crate::render::{display_width, truncate_to_width, Style};
@@ -28,7 +29,7 @@ pub fn choices(busy: bool, apart: bool) -> &'static [Choice] {
 
 /// The keys the menu answers.
 pub fn keys(busy: bool) -> [(&'static str, &'static str); 3] {
-    [("↑↓", "choose"), ("⏎", "pick"), ("esc", if busy { "esc again stops the turn" } else { "close" })]
+    [(cap::UP_DOWN, "choose"), (cap::ENTER, "pick"), (cap::ESC, if busy { text!(cap::ESC, " again stops the turn") } else { "close" })]
 }
 
 /// The menu's rows: `━━ STOP ─── opus working · 2 workers running` (only the workers when no

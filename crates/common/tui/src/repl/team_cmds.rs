@@ -2,6 +2,7 @@
 //! `/health`, `/replay`) and the hooks the turn loop calls for them (audit lines, the in-flight
 //! marker, shared team rules).
 
+use kael_shared::domain::kbd::{cap, text, word};
 use crate::render::Notice;
 use crate::render::provider_health;
 use kael_turn::domain::provider_day;
@@ -48,12 +49,12 @@ fn mode_picker(current: Mode, cap: Option<Profile>) -> pickers::Picker {
         .collect();
     pickers::Picker {
         title: "mode".into(),
-        right: "/mode · shift-tab: ask, plan, auto".into(),
+        right: text!("/mode · ", word::SHIFT_TAB, ": ask, plan, auto").into(),
         choices,
         enter: "use".into(),
         esc: "keep".into(),
         numbers: true,
-        printed_keys: pickers::keys(&[("/mode <name>", "switch"), ("shift-tab", "cycle")]),
+        printed_keys: pickers::keys(&[("/mode <name>", "switch"), (cap::SHIFT_TAB, "cycle")]),
         ..pickers::Picker::default()
     }
 }
@@ -458,14 +459,14 @@ mod tests {
         use kael_approval::domain::profile::Profile;
         let text = super::mode_sheet(Mode::Edit, Some(Profile::Standard), 72, &plain());
         let expected = "\
-━━ MODE ───────────────────────────── /mode · shift-tab: ask, plan, auto
+━━ MODE ───────────────────────────── /mode · Shift-Tab: ask, plan, auto
 
   ask   asks before every edit and command
 ▸ edit  changes files freely, asks before some commands
   plan  plans only, changes nothing
   auto  above this repo's limit
 
-/mode <name> switch   [shift-tab] cycle";
+/mode <name> switch   [shift+tab] cycle";
         assert_eq!(text, expected);
         let lk = crate::render::look::Look::with(crate::render::Style::on(), crate::render::ColorDepth::TrueColor, crate::render::look::DARK);
         let painted = super::mode_sheet(Mode::Ask, None, 72, &lk);

@@ -1,5 +1,6 @@
 //! Turning a plugin on and off in the AIs that have it.
 
+use kael_shared::domain::kbd::{cap, text};
 use kael_backend::infrastructure::mcp_list::Provider;
 use kael_backend::infrastructure::plugin_add::{is_on, stays_as_it_is};
 use kael_backend::infrastructure::plugin_list::Listed;
@@ -39,7 +40,7 @@ impl Switching {
         let head = vec![menu_top(&format!("turn on or off {}", title(shelf, plugin)), "", width, lk)];
         let wanted = self.wanted(plugin, &shelf.plugins);
         let yes = said_of(&wanted);
-        let hints = [(!wanted.is_empty()).then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "on or off")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
+        let hints = [(!wanted.is_empty()).then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some((text!(cap::LEFT_RIGHT, " ", cap::SPACE), "on or off")), Some((cap::UP_DOWN, "scroll")), Some((cap::ESC, "back"))];
         let keys = Keys::new(hints, width, lk);
         let (room, said) = said.beside(height.saturating_sub(head.len() + 2 + keys.rows), &self.reader);
         let shown = self.reader.shown(|| self.page(shelf, &wanted, width, lk), width, room, (!wanted.is_empty()).then_some("change it"), lk);

@@ -12,10 +12,25 @@ use serde_json::Value;
 pub fn state_dir() -> Option<PathBuf> {
     use crate::application::kael_paths::moved_folder;
     use crate::domain::kael_names::{state_base, OLD_STATE_FOLDER, STATE_FOLDER};
-    let base = state_base(std::env::var("XDG_STATE_HOME").ok(), std::env::var("HOME").ok())?;
+    let (xdg, home) = (std::env::var("XDG_STATE_HOME").ok(), std::env::var("HOME").ok());
+    #[cfg(any(test, feature = "testing"))]
+    let xdg = xdg.filter(|dir| !dir.is_empty()).or_else(|| of_this_test(home.as_deref()));
+    let base = state_base(xdg, home)?;
     let dir = moved_folder(&base, OLD_STATE_FOLDER, STATE_FOLDER);
     make_private_dir(&dir).ok()?;
     Some(dir)
+}
+
+/// A state folder for this test process alone, so a test neither reads nor fills the person's own.
+/// None for a test that was given a home in the temp folder, and for a `kael` that a test built:
+/// cargo keeps the tests themselves in `deps`.
+#[cfg(any(test, feature = "testing"))]
+fn of_this_test(home: Option<&str>) -> Option<String> {
+    let temp = std::env::temp_dir();
+    let exe = std::env::current_exe().ok()?;
+    let is_a_test = exe.parent().and_then(std::path::Path::file_name).is_some_and(|folder| folder == "deps");
+    let has_its_own = home.is_some_and(|home| std::path::Path::new(home).starts_with(&temp));
+    (is_a_test && !has_its_own).then(|| temp.join(format!("kael-test-state-{}", std::process::id())).to_string_lossy().into_owned())
 }
 
 /// Create `dir` (and missing parents) readable by the owner only. The folder holds prompts,

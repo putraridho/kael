@@ -3,6 +3,7 @@
 //! collect them. The delegate server keeps count ([`worker_tasks_file`]); the loop looks here
 //! between turns.
 
+use kael_shared::domain::kbd::{text, word};
 use std::path::Path;
 use std::time::Instant;
 
@@ -373,7 +374,7 @@ pub(super) fn held(ended: usize, why: &CallBackBlocked) -> String {
             }
             return format!("{text} Kael goes on by itself once a model can.");
         }
-        CallBackBlocked::PlanMode => "Nothing merges in plan mode: Kael collects the work once you leave it (shift-tab).",
+        CallBackBlocked::PlanMode => text!("Nothing merges in plan mode: Kael collects the work once you leave it (", word::SHIFT_TAB, ")."),
         CallBackBlocked::RoutingOff => "Kael collects the work once routing is on again (/provider auto).",
         CallBackBlocked::Uncensored => "Kael collects the work once your messages no longer go to an uncensored model.",
         CallBackBlocked::NoTool => "Kael cannot collect the work: kael-delegate-mcp is missing beside it. Reinstall Kael, then it does.",
@@ -659,7 +660,7 @@ mod tests {
         assert_eq!(next(&mut app, Some(&state), None), call(&app, 2));
         assert!(goes_on_later(&app, Ended::Held) && !goes_on_later(&app, Ended::Stopped), "Esc is the person's word");
         let said = call_ended(&mut app, Some(&state), Ended::Held, plan.clone());
-        assert_eq!(said.as_deref(), Some("2 workers finished. Nothing merges in plan mode: Kael collects the work once you leave it (shift-tab)."));
+        assert_eq!(said.as_deref(), Some("2 workers finished. Nothing merges in plan mode: Kael collects the work once you leave it (Shift-Tab)."));
         assert_eq!(next(&mut app, Some(&state), plan), Next::Nothing, "it was said");
         assert_eq!(next(&mut app, Some(&state), None), call(&app, 2));
         assert_eq!(call_ended(&mut app, Some(&state), Ended::Held, None), None, "they had left plan mode before the turn stopped");

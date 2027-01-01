@@ -1,6 +1,8 @@
 //! Whole screens: `/help`, `/status` and the `doctor` report, in the jev look.
 
-use crate::command_table::{Group, COMMANDS, KEYS, usage};
+use kael_shared::domain::kbd::{text, word};
+use crate::command_table::{Group, COMMANDS, usage};
+use kael_shared::domain::kbd::shortcuts::KEYS;
 use crate::render::look::{caps, section, Look, Role};
 use crate::render::style::Style;
 use crate::render::summary::{turn_summary, SummaryFacts};
@@ -22,7 +24,7 @@ pub fn help_text(style: Style, width: usize) -> String {
 fn help_text_in(lk: &Look, width: usize) -> String {
     let width = width.max(crate::render::MIN_WIDTH);
     let mut lines: Vec<String> = vec![section("commands & shortcuts", &plural(COMMANDS.len(), "command", "commands"), width, lk)];
-    lines.extend(crate::render::wrap_to_width("Type / to pick a command from a menu; Tab completes, Enter runs.", width).iter().map(|l| lk.faint(l)));
+    lines.extend(crate::render::wrap_to_width(text!("Type / to pick a command from a menu; ", word::TAB, " completes, ", word::ENTER, " runs."), width).iter().map(|l| lk.faint(l)));
     lines.push(String::new());
     let command_col = (COMMANDS.iter().map(|c| display_width(&usage(c))).max().unwrap_or(0) + 2).min(COMMAND_COL_MAX);
     let key_col = KEYS.iter().map(|(k, _)| display_width(k)).max().unwrap_or(0) + 2;
@@ -235,13 +237,13 @@ fn fix_kind(fix: &str) -> FixKind {
 
 fn fix_lead(kind: FixKind, lk: &Look) -> String {
     match kind {
-        FixKind::Slash => lk.faint("⏎"),
+        FixKind::Slash => lk.faint("type"),
         FixKind::Shell => lk.decide("$"),
         FixKind::Prose => lk.faint("·"),
     }
 }
 
-/// A single-line fix when it fits without wrapping or truncating: `⏎ /terminal-setup install`
+/// A single-line fix when it fits without wrapping or truncating: `type /terminal-setup install`
 /// for a slash command, `$ codex login` for a shell command, `· ...` for prose.
 fn fix_inline(fix: &str, lk: &Look) -> (String, usize) {
     let fix = one_line(fix);
@@ -270,7 +272,7 @@ fn fix_wrapped(fix: &str, width: usize, lk: &Look) -> Vec<String> {
 
 /// The doctor's findings in the order given (callers put problems first): a mark and title
 /// per item, the first fix on the same row after it when it fits (`✗ Shift-Enter sends …
-/// ⏎ /terminal-setup install`), the detail faint and wrapped under it, and any other fix on
+/// type /terminal-setup install`), the detail faint and wrapped under it, and any other fix on
 /// its own indented, wrapped rows. Nothing wider than `width`.
 pub fn doctor_report(items: &[DoctorItem], style: Style, width: usize) -> String {
     doctor_report_in(items, &Look::new(style), width)
@@ -467,7 +469,7 @@ mod tests {
         ];
         assert_eq!(
             doctor_report(&items, OFF, 80),
-            "✗ codex is not logged in   $ codex login\n  The probe could not see a login.\n  ⏎ /providers refresh\n◆ No Jev key\n○ Workers are off   ⏎ /agents on\n✓ claude ready"
+            "✗ codex is not logged in   $ codex login\n  The probe could not see a login.\n  type /providers refresh\n◆ No Jev key\n○ Workers are off   type /agents on\n✓ claude ready"
         );
         assert_eq!(doctor_report(&[], OFF, 80), "");
         let lk = truecolor();
@@ -475,12 +477,12 @@ mod tests {
         assert!(styled.contains(&lk.alert("✗")) && styled.contains(&lk.alert("codex is not logged in")), "to fix is in alert");
         assert!(styled.contains(&lk.decide("◆")) && styled.contains(&lk.faint("○")) && styled.contains(&lk.secondary("✓")));
         assert!(styled.contains(&format!("{} {}", lk.decide("$"), lk.secondary("codex login"))), "shell input's amber $");
-        assert!(styled.contains(&format!("{} {}", lk.faint("⏎"), lk.secondary("/providers refresh"))));
+        assert!(styled.contains(&format!("{} {}", lk.faint("type"), lk.secondary("/providers refresh"))));
         assert!(styled.contains(&lk.faint("The probe could not see a login.")));
         assert_eq!(strip_ansi(&styled), doctor_report(&items, OFF, 80));
         assert_eq!(strip_ansi(&doctor_report(&items, ON, 80)), doctor_report(&items, OFF, 80));
         let narrow = doctor_report(&items[..1], OFF, 30);
-        assert_eq!(narrow, "✗ codex is not logged in\n  The probe could not see a login.\n  $ codex login\n  ⏎ /providers refresh".replace("The probe could not see a login.", "The probe could not see a\n  login."));
+        assert_eq!(narrow, "✗ codex is not logged in\n  The probe could not see a login.\n  $ codex login\n  type /providers refresh".replace("The probe could not see a login.", "The probe could not see a\n  login."));
     }
 
     #[test]

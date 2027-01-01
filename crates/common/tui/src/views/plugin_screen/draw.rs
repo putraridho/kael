@@ -1,5 +1,6 @@
 //! How the pages of `/plugins` look.
 
+use kael_shared::domain::kbd::cap;
 use std::borrow::Cow;
 
 use kael_approval::domain::visible_text::visible;
@@ -81,11 +82,11 @@ impl<'a> Keys<'a> {
     pub fn shown(self, at_work: Option<AtWork>, is_read: bool, is_cut: bool, width: usize, lk: &Look) -> Vec<String> {
         let does = |key: &str| match key {
             "y" => is_read,
-            "↑↓" => is_cut,
+            cap::UP_DOWN => is_cut,
             _ => true,
         };
         let hints: Vec<_> = match at_work {
-            Some(AtWork::CanStop) => vec![("ctrl-c", "stop")],
+            Some(AtWork::CanStop) => vec![(cap::CTRL_C, "stop")],
             Some(_) => Vec::new(),
             None => self.hints.into_iter().filter(|(key, _)| does(key)).collect(),
         };
@@ -287,7 +288,7 @@ fn list(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Parts 
     let typed = clean(screen.filter.text().trim());
     let esc = if typed.is_empty() { "close" } else { "clear" };
     if shown.is_empty() {
-        let hints = [on_a_door.then_some(("⏎", "add")), Some(("esc", esc))];
+        let hints = [on_a_door.then_some((cap::ENTER, "add")), Some((cap::ESC, esc))];
         return Parts { head, body: nothing(shelf, &typed, width, lk), foot, keys: vec![keys(&hints.into_iter().flatten().collect::<Vec<_>>(), width, lk)], in_head, ..Parts::default() };
     }
     let table = Table::new(shelf, width);
@@ -305,7 +306,7 @@ fn list(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Parts 
     if cut {
         body.push(lk.faint(&format!("  {} of {}", row + 1, shown.len())));
     }
-    Parts { head, body, foot, keys: vec![keys(&[("↑↓", "move"), ("⏎", if on_a_door { "add" } else { "open" }), ("esc", esc)], width, lk)], in_head, ..Parts::default() }
+    Parts { head, body, foot, keys: vec![keys(&[(cap::UP_DOWN, "move"), (cap::ENTER, if on_a_door { "add" } else { "open" }), (cap::ESC, esc)], width, lk)], in_head, ..Parts::default() }
 }
 
 pub(super) fn typed_there(shelf: &Shelf, text: &str) -> String {
@@ -350,8 +351,8 @@ fn opened(screen: &PluginScreen, plugin: &Listed, width: usize, height: usize, l
         screen.can_update().then_some(("u", "update")),
         screen.can_switch().then_some(("o", "on or off")),
         screen.can_delete().then_some(("d", "delete")),
-        Some(("↑↓", "scroll")),
-        Some(("esc", "back")),
+        Some((cap::UP_DOWN, "scroll")),
+        Some((cap::ESC, "back")),
     ];
     let keys = Keys::new(hints, width, lk);
     let (room, said) = said.beside(height.saturating_sub(head.len() + 2 + keys.rows), &screen.reader);

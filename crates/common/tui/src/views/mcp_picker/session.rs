@@ -1,3 +1,4 @@
+use kael_shared::domain::kbd::{cap, text};
 use std::io::Write;
 use std::sync::mpsc::TryRecvError;
 
@@ -157,7 +158,7 @@ fn under_way(change: &Change, asked: bool, width: usize, style: Style) -> String
         }
         Change::Remove { name, .. } => format!("Deleting {}…", super::clean(name)),
     };
-    let how = if asked { "stopping…" } else { "ctrl-c stops it" };
+    let how = if asked { "stopping…" } else { text!(cap::CTRL_C, " stops it") };
     crate::render::truncate_to_width(&crate::render::look::Look::new(style).faint(&format!("{text}   {how}")), width)
 }
 

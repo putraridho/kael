@@ -166,6 +166,14 @@ mod tests {
 
     #[test]
     fn a_plugin_is_shown_and_nothing_is_done_without_a_yes() {
+        let home = Dir::new();
+        let done = in_a_home("shows_and_does_nothing", home.path());
+        assert!(done.status.success(), "{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    }
+
+    #[test]
+    #[ignore = "run by a_plugin_is_shown_and_nothing_is_done_without_a_yes"]
+    fn shows_and_does_nothing() {
         let shop = Dir::new();
         write(&shop.path().join("shop/.claude-plugin/marketplace.json"), r#"{"name":"shop","plugins":[{"name":"demo","source":"./demo"}]}"#);
         write(&shop.path().join("shop/demo/.mcp.json"), r#"{"mcpServers":{"srv":{"command":"srv --all"}}}"#);
@@ -506,7 +514,7 @@ mod tests {
         let home = Dir::new();
         let name = "repl::plugin_shell::tests::updates_what_no_ai_can_take";
         let mut test = std::process::Command::new(std::env::current_exe().unwrap());
-        test.args(["--ignored", "--exact", name]).env("HOME", home.path()).env("CLAUDE_BIN", "/nowhere/claude").env("KAEL_CONFIG_DIR", home.path().join("kael")).env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME").env_remove("XDG_CONFIG_HOME");
+        test.args(["--ignored", "--exact", name]).env("HOME", home.path()).envs(["CLAUDE_BIN", "CODEX_BIN", "GROK_BIN", "AGY_BIN"].map(|name| (name, "/nowhere/cli"))).env("KAEL_CONFIG_DIR", home.path().join("kael")).env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME").env_remove("XDG_CONFIG_HOME");
         let done = test.output().unwrap();
         assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
     }

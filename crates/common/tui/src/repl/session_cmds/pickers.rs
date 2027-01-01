@@ -3,8 +3,9 @@
 //! ([`look::menu_top`]), lists the choices in groups with the current one marked
 //! ([`look::list_row`]), puts its detail below a dashed rule and ends with the commands
 //! that change it, written as text (they are typed, not pressed). Each is a [`Picker`]: on the
-//! full screen the person chooses with ↑↓ and ⏎, which runs the same command typed.
+//! full screen the person chooses with ↑↓ and enter, which runs the same command typed.
 
+use kael_shared::domain::kbd::{cap, text, word};
 use crate::render::look::{self, Look, Role};
 use crate::render::display_width;
 use crate::repl::session::Repl;
@@ -103,7 +104,7 @@ pub(in crate::repl) fn model_picker(pin: &Pin, providers: &[ProviderFacts], lk: 
             };
             let to = Pin::Model(p.provider, m.spec.id.to_string());
             let toggle = format!("/model {}:{} {}", p.provider, m.spec.id, if m.off { "on" } else { "off" });
-            let toggle_detail = if m.off { "Turned off for routing; tab turns it back on." } else { "Tab turns it off for routing." };
+            let toggle_detail = if m.off { text!("Turned off for routing; ", cap::TAB, " turns it back on.") } else { text!(word::TAB, " turns it off for routing.") };
             let mut row = choice(to, m.spec.id, about)
                 .group(label.clone())
                 .tone(if m.usable && !m.off { Tone::Plain } else { Tone::Off })

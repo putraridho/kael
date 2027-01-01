@@ -712,7 +712,7 @@ fn a_picker_opens_over_the_full_screen_and_enter_applies_the_choice(w: &World) -
     p.settle(0.4)?;
     let mark = p.raw.len();
     p.send("/mode\r")?;
-    p.expect("shift-tab: ask", 10, "the mode picker")?;
+    p.expect("Shift-Tab: ask", 10, "the mode picker")?;
     if !wait_until(&mut p, |p| re(r"esc\]? +keep").is_match(&p.printed_since(mark)), 5)? {
         fail!("the mode picker should offer esc keep:\n{}", p.tail());
     }
@@ -722,7 +722,7 @@ fn a_picker_opens_over_the_full_screen_and_enter_applies_the_choice(w: &World) -
     wait_until(&mut p, |p| p.printed_since(mark).contains("ask anything"), 5)?;
     p.settle(0.3)?;
     let after = p.printed_since(mark);
-    if !after.contains("ask anything") || after.contains("shift-tab cycles") {
+    if !after.contains("ask anything") || after.contains("Shift-Tab cycles") {
         fail!("Esc should close the picker and draw the box again:\n{}", tail_chars(&after, 1500));
     }
     if after.contains("mode: ") {

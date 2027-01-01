@@ -5,6 +5,7 @@
 //! The state, the key decoding and the drawing are plain functions of their input so they
 //! are tested; only [`run`] touches the terminal.
 
+use kael_shared::domain::kbd::cap;
 use kael_session::domain::saved_session::SessionEntry;
 use kael_session::infrastructure::session_import::Source;
 use kael_shared::ProviderId;
@@ -143,7 +144,7 @@ impl Picker {
         let mut out = self.list_rows(now_ms, width, &Look::new(style), &|_| String::new());
         out.push(String::new());
         let theirs = self.selected().is_some_and(|i| self.entries()[i].app.is_some());
-        out.push(keys(&[("↑↓", "move"), ("⏎", if theirs { "read" } else { "continue" }), ("esc", "close")], width.max(20), &Look::new(style)));
+        out.push(keys(&[(cap::UP_DOWN, "move"), (cap::ENTER, if theirs { "read" } else { "continue" }), (cap::ESC, "close")], width.max(20), &Look::new(style)));
         out
     }
 
@@ -417,7 +418,7 @@ mod tests {
         assert!(lines[7].starts_with("  add a settings page ") && lines[7].ends_with("1 turn · claude sonnet · 2h ago"), "{text}");
         assert_eq!(lines[9], "PREVIOUS 7 DAYS");
         assert!(lines[10].ends_with("2d ago"), "{text}");
-        assert_eq!(lines.last().unwrap(), "[↑↓] move   [⏎] continue   [esc] close");
+        assert_eq!(lines.last().unwrap(), "[↑↓] move   [enter] continue   [esc] close");
         assert!(lines.iter().all(|l| display_width(l) <= 70), "{text}");
     }
 

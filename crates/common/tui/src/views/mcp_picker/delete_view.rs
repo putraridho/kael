@@ -1,3 +1,4 @@
+use kael_shared::domain::kbd::cap;
 use super::{cell, clean, detail_view::title, fit, McpPicker, Part};
 use crate::render::look::{dashed, key_rows, marker, menu_top, Look, Role};
 use crate::render::{display_width, truncate_to_width, wrap_to_width, Style};
@@ -34,7 +35,7 @@ impl McpPicker {
         let said = self.what_goes(width, &lk);
         let gone = self.doomed.iter().filter(|doomed| !doomed.spared).count();
         let yes = if gone > 1 { format!("delete from {gone}") } else { "delete".into() };
-        let mut pairs = vec![("y", yes.as_str()), ("space", "leave one out"), ("n", "keep it")];
+        let mut pairs = vec![("y", yes.as_str()), (cap::SPACE, "leave one out"), ("n", "keep it")];
         if self.doomed.len() < 2 {
             pairs.remove(1);
         }

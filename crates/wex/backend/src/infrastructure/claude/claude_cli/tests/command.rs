@@ -312,7 +312,7 @@ fn a_session_runs_with_stream_json_input_a_host_prompt_tool_and_the_note() {
 #[test]
 fn the_note_is_short_stable_and_steers_away_from_claude_code_ui() {
     assert!(SESSION_NOTE.len() < 900, "{}", SESSION_NOTE.len());
-    assert!(SESSION_NOTE.contains("Kael") && SESSION_NOTE.contains("/permissions") && SESSION_NOTE.contains("Shift+Tab"));
+    assert!(SESSION_NOTE.contains("Kael") && SESSION_NOTE.contains("/permissions") && SESSION_NOTE.contains("Shift-Tab"));
     assert!(!SESSION_NOTE.contains('\n'), "no stray line breaks from the source layout");
     let a = args(&session().command(&req(Some("abc"))));
     let b = args(&session().command(&req(None)));

@@ -9,6 +9,7 @@
 //!   …dimmed chat…  [esc] close                         …dimmed…
 //! ```
 
+use kael_shared::domain::kbd::cap;
 use crate::app::screen_state::OpenSheet;
 use crate::render::motion::{Edge, Reveal};
 use crate::render::look::{self, Look};
@@ -67,7 +68,7 @@ fn dim(plain: &str, open: &Reveal, lk: &Look) -> String {
 
 /// Draw `sheet` over `rows` (the whole screen, each row at most `width` columns).
 pub fn draw(rows: &mut [String], sheet: &OpenSheet, width: usize, open: &Reveal, lk: &Look) {
-    draw_keyed(rows, sheet, &[("esc", "close")], width, open, lk);
+    draw_keyed(rows, sheet, &[(cap::ESC, "close")], width, open, lk);
 }
 
 /// [`draw`] with the sheet's own keys on its last row instead of `esc close` (a menu whose
@@ -79,7 +80,7 @@ pub fn draw_keyed(rows: &mut [String], sheet: &OpenSheet, own: &[(&str, &str)], 
     let taller = sheet.rows.len() > shown;
     let mut keys = own.to_vec();
     if taller {
-        keys.push(("↑↓", "scroll"));
+        keys.push((cap::UP_DOWN, "scroll"));
     }
     let at = if taller { lk.faint(&format!("{}-{} of {}", scroll + 1, scroll + shown, sheet.rows.len())) } else { String::new() };
     let keys_w = display_width(&look::keys(&keys, usize::MAX, lk)) + if at.is_empty() { 0 } else { display_width(&at) + 2 };

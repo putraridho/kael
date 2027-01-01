@@ -1,12 +1,13 @@
 //! The "Ctrl-C twice to exit" rule.
 
+use kael_shared::domain::kbd::{text, word};
 use std::time::{Duration, Instant};
 
 /// A second Ctrl-C within this long of the first exits.
 pub const INTERRUPT_WINDOW: Duration = Duration::from_secs(2);
 
 /// What the first Ctrl-C at the prompt says.
-pub const EXIT_HINT: &str = "(press Ctrl-C again or Ctrl-D to exit)";
+pub const EXIT_HINT: &str = text!("(press ", word::CTRL_C, " again or ", word::CTRL_D, " to exit)");
 
 /// What a Ctrl-C at the prompt should do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

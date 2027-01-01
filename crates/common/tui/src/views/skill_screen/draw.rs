@@ -1,5 +1,6 @@
 //! How the pages of `/skill` look.
 
+use kael_shared::domain::kbd::{cap, text, word};
 use std::borrow::Cow;
 
 use kael_approval::application::extension_library::SkillTarget;
@@ -121,7 +122,7 @@ fn home(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
         body.push(row(i + DOORS == selected, &visible(short_name(s)), name_w, &visible(&s.description), from, width, lk));
     }
     let esc = if typed.is_empty() { "close" } else { "clear" };
-    Parts { head, body, keys: vec![keys(&[("↑↓", "move"), ("⏎", "open"), ("esc", esc)], width, lk)], in_head, ..Parts::default() }
+    Parts { head, body, keys: vec![keys(&[(cap::UP_DOWN, "move"), (cap::ENTER, "open"), (cap::ESC, esc)], width, lk)], in_head, ..Parts::default() }
 }
 
 fn find(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
@@ -129,7 +130,7 @@ fn find(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
     let mut head = vec![menu_top("find a skill", "skills.sh", width, lk)];
     if let Some(why) = screen.host.closed() {
         head.extend(wrapped(&why, width, |l| lk.secondary(l)));
-        return Parts { head, keys: vec![keys(&[("esc", "back")], width, lk)], ..Parts::default() };
+        return Parts { head, keys: vec![keys(&[(cap::ESC, "back")], width, lk)], ..Parts::default() };
     }
     head.extend(wrapped("Skills that other people made and shared. What you type here goes to skills.sh.", width, |l| lk.secondary(l)));
     head.extend(said(screen, width, lk));
@@ -165,7 +166,7 @@ fn find(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
         }
     }
     let enter = if f.error.is_some() { "try again" } else { "read it" };
-    let hints: &[(&str, &str)] = if f.error.is_none() && (busy || f.found.is_empty()) { &[("esc", "back")] } else { &[("↑↓", "move"), ("⏎", enter), ("esc", "back")] };
+    let hints: &[(&str, &str)] = if f.error.is_none() && (busy || f.found.is_empty()) { &[(cap::ESC, "back")] } else { &[(cap::UP_DOWN, "move"), (cap::ENTER, enter), (cap::ESC, "back")] };
     Parts { head, body, keys: vec![keys(hints, width, lk)], in_head, ..Parts::default() }
 }
 
@@ -238,10 +239,10 @@ fn enter(screen: &SkillScreen) -> Option<String> {
 fn page_keys(screen: &SkillScreen, width: usize, lk: &Look) -> String {
     let all = screen.buttons();
     let does = enter(screen);
-    let mut hints: Vec<(&str, &str)> = does.iter().map(|does| ("⏎", does.as_str())).collect();
-    hints.extend([("esc", "back"), ("↑↓", "scroll")]);
+    let mut hints: Vec<(&str, &str)> = does.iter().map(|does| (cap::ENTER, does.as_str())).collect();
+    hints.extend([(cap::ESC, "back"), (cap::UP_DOWN, "scroll")]);
     if all.len() > 1 {
-        hints.push(("←→", "choose"));
+        hints.push((cap::LEFT_RIGHT, "choose"));
     }
     keys(&hints, width, lk)
 }
@@ -269,7 +270,7 @@ fn own(screen: &SkillScreen, s: &SkillItem, width: usize, height: usize, lk: &Lo
     foot.extend(buttons(screen, true, width, lk));
     if screen.buttons().get(screen.button) == Some(&Act::Edit) {
         let program = screen.host.editor();
-        let leave = if program.ends_with("vi") || program.ends_with("vim") { " To save and leave it, press Esc, then type :wq and Enter." } else { "" };
+        let leave = if program.ends_with("vi") || program.ends_with("vim") { text!(" To save and leave it, press ", word::ESC, ", then type :wq and ", word::ENTER, ".") } else { "" };
         foot.extend(wrapped(&format!("Edit opens the file in {program}.{leave}"), width, |l| lk.faint(l)));
     } else if !s.off && s.broken.is_none() {
         foot.push(lk.faint(&format!("Next time you can type /{} in the chat.", s.name)));
@@ -289,11 +290,11 @@ fn offer(screen: &SkillScreen, skill: &Skill, width: usize, height: usize, lk: &
     let bare = |head: Vec<String>, body: Vec<String>, hints: &[(&str, &str)]| Parts { head, body, keys: vec![keys(hints, width, lk)], ..Parts::default() };
     if let Some(e) = &screen.read_error {
         head.push(String::new());
-        return bare(head, wrapped(&format!("✗ {}", visible(e)), width, |l| lk.alert(l)), &[("⏎", "try again"), ("esc", "back")]);
+        return bare(head, wrapped(&format!("✗ {}", visible(e)), width, |l| lk.alert(l)), &[(cap::ENTER, "try again"), (cap::ESC, "back")]);
     }
     let Some(offered) = offered else {
         head.push(String::new());
-        return bare(head, vec![lk.faint("reading it from GitHub…")], &[("esc", "back")]);
+        return bare(head, vec![lk.faint("reading it from GitHub…")], &[(cap::ESC, "back")]);
     };
     head.splice(1..1, about(doc.map_or("", |d| &d.meta.description), width, lk));
     head.push(String::new());
@@ -324,7 +325,7 @@ fn delete(screen: &SkillScreen, file: &std::path::Path, width: usize, lk: &Look)
     head.push(String::new());
     head.extend(buttons(screen, true, width, lk));
     let does = enter(screen).unwrap_or_default();
-    Parts { head, keys: vec![keys(&[("⏎", &does), ("←→", "choose"), ("esc", "back")], width, lk)], ..Parts::default() }
+    Parts { head, keys: vec![keys(&[(cap::ENTER, &does), (cap::LEFT_RIGHT, "choose"), (cap::ESC, "back")], width, lk)], ..Parts::default() }
 }
 
 fn write(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
@@ -356,8 +357,8 @@ fn write(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts 
     head.push(String::new());
     head.extend(foot);
     let does = if screen.field == 2 { "save" } else { "next" };
-    let choose: &[(&str, &str)] = if screen.field == 2 { &[("←→", "choose")] } else { &[] };
-    let line: &[(&str, &str)] = if screen.field == 1 { &[("alt ⏎", "new line")] } else { &[] };
-    let hints = [&[("⏎", does), ("esc", "back")], choose, line, &[("↑↓", "move")]].concat();
+    let choose: &[(&str, &str)] = if screen.field == 2 { &[(cap::LEFT_RIGHT, "choose")] } else { &[] };
+    let line: &[(&str, &str)] = if screen.field == 1 { &[(cap::ALT_ENTER, "new line")] } else { &[] };
+    let hints = [&[(cap::ENTER, does), (cap::ESC, "back")], choose, line, &[(cap::UP_DOWN, "move")]].concat();
     Parts { head, keys: vec![keys(&hints, width, lk)], in_head, ..Parts::default() }
 }

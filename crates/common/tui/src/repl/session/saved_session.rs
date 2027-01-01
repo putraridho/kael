@@ -1,5 +1,6 @@
 //! Commands on the session itself: `/rename <name>` and `/resume`.
 
+use kael_shared::domain::kbd::word;
 use crate::render::Notice;
 use kael_session::domain::saved_session::ResumeError;
 use crate::render as uifmt;
@@ -170,7 +171,7 @@ impl Repl {
             return false;
         }
         let style = self.out_style();
-        self.console.out(&format!("  {}", style.dim(&format!("back in {mode} mode, {why} (Shift+Tab or /mode changes it)"))));
+        self.console.out(&format!("  {}", style.dim(&format!("back in {mode} mode, {why} ({shift_tab} or /mode changes it)", shift_tab = word::SHIFT_TAB))));
         true
     }
 

@@ -1,6 +1,7 @@
 //! `/agents` on the full screen: the list of workers, and beside it (under it on a narrow
 //! terminal) what the selected one does. Pure rows, like the rest of the frame.
 
+use kael_shared::domain::kbd::{cap, text};
 use std::time::Instant;
 
 use super::{desk_waits, question_waits, side_panel, theme::Theme, worker_view};
@@ -25,7 +26,7 @@ const LIST_MIN: usize = 5;
 fn details(app: &App, view: &State, row: Option<&Row>, width: usize, height: usize, style: crate::render::Style) -> Vec<String> {
     let lk = Look::new(style);
     match (&view.at, &view.peek) {
-        (At::Nothing, _) if view.find.is_empty() => vec![lk.faint("↑↓ choose a worker.")],
+        (At::Nothing, _) if view.find.is_empty() => vec![lk.faint(text!(cap::UP_DOWN, " choose a worker."))],
         (At::Switch, _) => agent_view::switch_rows(app.orchestrate, app.team_rule.as_ref(), width, &lk).into_iter().take(height).collect(),
         (At::Worker(id), Some(peek)) if peek.id == *id => worker_view::peek_rows(app, peek, row, width, height, style),
         _ => Vec::new(),

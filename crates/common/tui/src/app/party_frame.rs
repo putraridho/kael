@@ -2,6 +2,7 @@
 //! has, the header and footer bars, the question card, dialogs over a dimmed screen, and the
 //! painter that writes only the rows that changed.
 
+use kael_shared::domain::kbd::{cap, shortcuts, text, word};
 use std::io::Write;
 
 use super::party::{Drawer, OpenQuestion};
@@ -40,7 +41,7 @@ impl Frame {
 pub(super) fn too_small(width: usize, height: usize) -> Option<Frame> {
     (width < MIN_COLS || height < MIN_ROWS).then(|| {
         let said = format!("Too small: need {MIN_COLS}×{MIN_ROWS}");
-        Frame { rows: vec![truncate_to_width(&said, width), truncate_to_width("Ctrl-C leaves", width)], cursor: None }.fit(height)
+        Frame { rows: vec![truncate_to_width(&said, width), truncate_to_width(text!(word::CTRL_C, " leaves"), width)], cursor: None }.fit(height)
     })
 }
 
@@ -264,77 +265,42 @@ pub(super) fn new_task_dialog(text: &Editor, dir: &str, mode: &str, width: usize
     if roomy {
         rows.push(String::new());
     }
-    let keys = [key_hint("Enter", "start", lk), key_hint("Alt-Enter", "new line", lk)].join("  ");
-    rows.push(spread(&keys, &key_hint("Esc", "close", lk), inner));
+    let keys = [key_hint(word::ENTER, "start", lk), key_hint(word::ALT_ENTER, "new line", lk)].join("  ");
+    rows.push(spread(&keys, &key_hint(word::ESC, "close", lk), inner));
     (boxed(&rows, wide, Role::Faint, lk), (first + row + 1, 2 + 2 + col))
 }
 
-const BOARD_KEYS: &[(&str, &str)] = &[
-    ("↑↓ j k", "move"),
-    ("[ ] h l", "switch tab"),
-    ("/", "filter tasks"),
-    ("Enter", "open the task"),
-    ("i", "reply to task"),
-    ("1-9", "answer question"),
-    ("n", "new task"),
-    ("e", "Everything coordinator"),
-    ("a", "accept a suggestion"),
-    ("x x", "dismiss or delete resolved"),
-    ("r", "resolve or reopen"),
-    ("Shift-Tab", "mode for new tasks"),
-    ("w", "watch in a browser"),
-    ("Ctrl-B Alt-B", "back to the task"),
-    ("q", "leave, tasks keep running"),
-];
-
-const TASK_KEYS: &[(&str, &str)] = &[
-    ("Ctrl-B Alt-B", "board (or /board)"),
-    ("/everything", "coordinator chat"),
-    ("Alt-A", "inspect sub-agents"),
-    ("Alt-↑↓", "switch task"),
-    ("1-9", "answer the question"),
-    ("/answer", "answer in your words"),
-    ("Shift-Tab", "change this task's mode"),
-    ("/mode", "ask, edit, plan or auto"),
-    ("/skipped", "calls skipped in auto"),
-    ("Esc", "stop the turn"),
-    ("Ctrl-V", "paste text or image"),
-    ("/copy", "copy last answer"),
-    ("Alt-Enter", "new line"),
-    ("↑", "your last messages"),
-    ("PgUp PgDn", "scroll"),
-    ("/new /open", "another task"),
-    ("/rename", "rename this task"),
-    ("/resolve", "mark it done"),
-    ("/delete", "delete a resolved task"),
-    ("/quit", "leave, it keeps running"),
-];
+/// The column of a key table that the keys are in: as wide as the longest of both tables.
+fn key_column() -> usize {
+    shortcuts::BOARD.iter().chain(shortcuts::TASK).map(|(k, _)| display_width(k)).max().unwrap_or(0).max(13)
+}
 
 fn key_table(title: &str, keys: &[(&str, &str)], width: usize, lk: &Look) -> Vec<String> {
+    let col = key_column();
     let mut rows = vec![look::section(title, "", width, lk)];
-    rows.extend(keys.iter().map(|(k, does)| truncate_to_width(&format!("{} {}", lk.strong(&format!("{k:<13}")), lk.secondary(does)), width)));
+    rows.extend(keys.iter().map(|(k, does)| truncate_to_width(&format!("{} {}", lk.strong(&format!("{k:<col$}")), lk.secondary(does)), width)));
     rows
 }
 
 /// The keys of both screens side by side, or of the one that is open where there is no room.
 pub(super) fn help_dialog(on_board: bool, width: usize, height: usize, lk: &Look) -> Vec<String> {
     let both = width >= 84;
-    let wide = if both { 88.min(width - 2) } else { width.saturating_sub(2).min(52) };
+    let wide = if both { (62 + 2 * key_column()).min(width - 2) } else { width.saturating_sub(2).min(52) };
     let inner = wide - 4;
-    let mut rows = vec![spread(&lk.strong("Keys"), &key_hint("Esc", "close", lk), inner)];
+    let mut rows = vec![spread(&lk.strong("Keys"), &key_hint(word::ESC, "close", lk), inner)];
     if height >= ROOMY_ROWS + 4 {
         rows.push(String::new());
     }
     if both {
         let col = (inner - 3) / 2;
-        let (left, right) = (key_table("board", BOARD_KEYS, col, lk), key_table("task", TASK_KEYS, col, lk));
+        let (left, right) = (key_table("board", shortcuts::BOARD, col, lk), key_table("task", shortcuts::TASK, col, lk));
         rows.extend((0..left.len().max(right.len())).map(|i| {
             let l = left.get(i).map_or("", String::as_str);
             let pad = " ".repeat(col + 3 - display_width(l));
             format!("{l}{pad}{}", right.get(i).map_or("", String::as_str))
         }));
     } else {
-        rows.extend(if on_board { key_table("board", BOARD_KEYS, inner, lk) } else { key_table("task", TASK_KEYS, inner, lk) });
+        rows.extend(if on_board { key_table("board", shortcuts::BOARD, inner, lk) } else { key_table("task", shortcuts::TASK, inner, lk) });
     }
     rows.truncate(height.saturating_sub(2));
     boxed(&rows, wide, Role::Faint, lk)
@@ -363,7 +329,7 @@ pub(super) fn agents_dialog(drawer: &Drawer, width: usize, height: usize, lk: &L
     } else {
         format!("Sub-agents · {total} total")
     };
-    let keys = [key_hint("↑↓", "select", lk), key_hint("Esc", "close", lk)].join("  ");
+    let keys = [key_hint(cap::UP_DOWN, "select", lk), key_hint(word::ESC, "close", lk)].join("  ");
     let mut rows = vec![spread(&lk.strong(&heading), &keys, inner)];
     rows.push(lk.rule_ink(&look::rule(inner)));
 
