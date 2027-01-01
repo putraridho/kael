@@ -409,3 +409,100 @@ fn stale_call_id_after_flush_never_hijacks_another_held_call() {
     assert!(!e.contains("$ cargo test -p b"), "c3 succeeded and must not be marked failed by c1's result: {e}");
     assert!(e.contains("✗ a failed"), "c1's failure prints as its own result: {e}");
 }
+
+#[test]
+fn parallel_detail_calls_pair_each_header_with_its_own_result() {
+    let (c, _, _) = console(false, Style::off(), true);
+    let (front, mut heard) = Front::channel();
+    let mut c = c.with_front(front);
+    c.set_show_tools(true);
+    c.begin_turn();
+
+    c.event(&Event::Call("c1".into()));
+    c.event(&Event::Tool("Read src/a.rs".into()));
+    c.event(&Event::Call("c2".into()));
+    c.event(&Event::Tool("Read src/b.rs".into()));
+    c.event(&Event::Call("c3".into()));
+    c.event(&Event::Tool("Bash rg -n foo".into()));
+
+    let mut live_rows = Vec::new();
+    while let Ok(msg) = heard.try_recv() {
+        if let FrontMsg::Run(rows) = msg {
+            live_rows = rows;
+        }
+    }
+    assert_eq!(live_rows.len(), 3, "in-flight detail calls show in live run: {live_rows:?}");
+
+    c.event(&Event::Call("c2".into()));
+    c.event(&Event::ToolResult { ok: true, text: "b1\nb2".into(), exit: None });
+    c.event(&Event::Call("c1".into()));
+    c.event(&Event::ToolResult { ok: true, text: "a1".into(), exit: None });
+    c.event(&Event::Call("c3".into()));
+    c.event(&Event::ToolResult { ok: true, text: "42: fn foo()".into(), exit: Some(0) });
+    c.end_turn();
+
+    let e = printed(&mut heard);
+    let lines: Vec<&str> = e.lines().collect();
+    let expected = [
+        ("→ read   src/b.rs", "2 lines"),
+        ("→ read   src/a.rs", "1 line"),
+        ("→ bash   rg -n foo", "42: fn foo()"),
+    ];
+    for (header, result) in expected {
+        let idx = lines.iter().position(|l| l.contains(header)).unwrap_or_else(|| panic!("missing {header}: {e}"));
+        assert!(lines.get(idx + 1).is_some_and(|l| l.contains(result)), "expected {result} right after {header}:\n{e}");
+    }
+}
+
+#[test]
+fn parallel_detail_edits_pair_each_header_with_its_own_diff() {
+    let (c, _, _) = console(false, Style::off(), true);
+    let (front, mut heard) = Front::channel();
+    let mut c = c.with_front(front);
+    c.set_show_tools(true);
+    c.begin_turn();
+
+    c.event(&Event::Call("e1".into()));
+    c.event(&Event::Tool("Edit src/a.rs".into()));
+    c.event(&Event::Call("e2".into()));
+    c.event(&Event::Tool("Edit src/b.rs".into()));
+    c.event(&Event::Edit { path: "src/a.rs".into(), removed: vec!["old_a".into()], added: vec!["new_a".into()] });
+    c.event(&Event::Edit { path: "src/b.rs".into(), removed: vec!["old_b".into()], added: vec!["new_b".into()] });
+    c.event(&Event::Call("e1".into()));
+    c.event(&Event::ToolResult { ok: true, text: "updated".into(), exit: None });
+    c.event(&Event::Call("e2".into()));
+    c.event(&Event::ToolResult { ok: true, text: "updated".into(), exit: None });
+    c.end_turn();
+
+    let e = printed(&mut heard);
+    let a_hdr = e.find("→ edit   src/a.rs").expect(&e);
+    let a_diff = e.find("+ new_a").expect(&e);
+    let b_hdr = e.find("→ edit   src/b.rs").expect(&e);
+    let b_diff = e.find("+ new_b").expect(&e);
+    assert!(a_hdr < a_diff && a_diff < b_hdr && b_hdr < b_diff, "each edit header precedes its own diff before the next edit:\n{e}");
+}
+
+#[test]
+fn parallel_minimal_calls_keep_turn_tool_log_paired_for_tools_show() {
+    let (c, _, _) = console(false, Style::off(), true);
+    let (front, _heard) = Front::channel();
+    let mut c = c.with_front(front);
+    c.set_show_tools(false);
+    c.begin_turn();
+
+    c.event(&Event::Call("m1".into()));
+    c.event(&Event::Tool("Read src/a.rs".into()));
+    c.event(&Event::Call("m2".into()));
+    c.event(&Event::Tool("Read src/b.rs".into()));
+    c.event(&Event::Call("m2".into()));
+    c.event(&Event::ToolResult { ok: true, text: "b1\nb2".into(), exit: None });
+    c.event(&Event::Call("m1".into()));
+    c.event(&Event::ToolResult { ok: true, text: "a1".into(), exit: None });
+    c.end_turn();
+
+    let log: Vec<String> = c.turn_tool_log().into_iter().map(|l| uifmt::strip_ansi(&l)).collect();
+    let b_idx = log.iter().position(|l| l.contains("→ read   src/b.rs")).unwrap_or_else(|| panic!("{log:?}"));
+    assert!(log.get(b_idx + 1).is_some_and(|l| l.contains("2 lines")), "b's result follows b's header: {log:?}");
+    let a_idx = log.iter().position(|l| l.contains("→ read   src/a.rs")).unwrap_or_else(|| panic!("{log:?}"));
+    assert!(log.get(a_idx + 1).is_some_and(|l| l.contains("1 line")), "a's result follows a's header: {log:?}");
+}
