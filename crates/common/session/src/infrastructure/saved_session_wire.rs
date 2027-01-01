@@ -60,7 +60,7 @@ fn files_wire(files: &FilesSeen) -> FilesWire<'_> {
 
 /// Why nobody can see the files of a turn that a Kael before this one saved: it guessed them from
 /// commands, or kept no list.
-const OF_AN_OLDER_KAEL: &str = "(an older Kael saved it)";
+const OF_AN_OLDER_KAEL: &str = "(an older Kael, which kept no list of them)";
 
 /// `None` for what is no such list.
 fn files_from_json(v: &Value) -> Option<FilesSeen> {

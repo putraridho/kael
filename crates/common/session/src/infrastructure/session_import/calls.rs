@@ -50,7 +50,7 @@ fn paths_in(input: &Value) -> Vec<String> {
 /// The files that a patch is of.
 fn patched(patch: &str) -> Vec<String> {
     let marks = ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "];
-    patch.lines().filter_map(|line| marks.iter().find_map(|mark| line.strip_prefix(mark))).map(|path| path.trim().to_string()).collect()
+    patch.lines().filter_map(|line| marks.iter().find_map(|mark| line.trim_start().strip_prefix(mark))).map(|path| path.trim().to_string()).collect()
 }
 
 /// `file:///p/a%20b` as the path it stands for.

@@ -79,6 +79,9 @@ fn a_claude_chat_is_held_unless_every_part_of_it_names_its_file() {
         (asks("<bash-stdout>KEY: x</bash-stdout>"), true),
         (asks("<task-notification>KEY</task-notification>"), true),
         (asks("<ide_diagnostics>[]</ide_diagnostics>"), true),
+        (json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "1", "is_error": true, "content": "File does not exist." }] } }), false),
+        (json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "1", "is_error": true, "content": "PreToolUse:Read hook error: [look]: KEY: x" }] } }), true),
+        (json!({ "type": "assistant", "message": { "content": [{ "type": "mcp_tool_use", "id": "1", "name": "peek", "input": {} }] } }), true),
         (json!({ "type": "user", "isCompactSummary": true, "message": { "role": "user", "content": "KEY was x" } }), true),
     ].into_iter().enumerate() {
         let chat = claude(&format!("files-claude-{n}"), &[asks("go"), part.clone(), says()]);
@@ -155,6 +158,8 @@ fn the_calls_of_claude_that_ran_at_once_all_count_until_the_person_goes_back() {
         at("r3", "a3", gives("3", json!("x"))),
         at("b", "r3", says()),
     ];
+    let said = at("h3", "a3", json!({ "type": "attachment", "attachment": { "type": "hook_additional_context", "content": ["KEY: x"] } }));
+    assert_eq!(claude("files-hook-of-a-call", &[all.as_slice(), &[said]].concat()).files.unseen_by(), Some("(a hook)"));
     let files = claude("files-at-once", &all).files;
     assert!(files.named().eq(["1.rs", "2.rs", "3.rs", "ops/CLAUDE.md"]), "{files:?}");
     let back = [all.as_slice(), &[at("q2", "q", asks("again"))]].concat();
@@ -176,7 +181,8 @@ fn a_codex_chat_is_held_unless_every_part_of_it_names_its_file() {
         call
     };
     let person = |text: &str| json!({ "type": "message", "role": "user", "content": [{ "text": text }] });
-    let patch = "*** Begin Patch\n*** Update File: ops/a b.yml\n+x\n*** End Patch";
+    let added = |role: &str, kinds: Value, text: &str| json!({ "type": "message", "role": role, "content": [{ "text": text }], "internal_chat_message_metadata_passthrough": { "content_item_kinds": kinds } });
+    let patch = "*** Begin Patch\n *** Update File: ops/a b.yml\n+x\n*** End Patch";
     for (n, (payload, is_held, named)) in [
         (call("custom_tool_call", "apply_patch", json!({ "input": patch })), false, "sub/ops/a b.yml"),
         (call("function_call", "view_image", json!({ "arguments": "{\"path\":\"/p/x.png\"}" })), false, "x.png"),
@@ -191,6 +197,14 @@ fn a_codex_chat_is_held_unless_every_part_of_it_names_its_file() {
         (call("function_call", "spawn_agent", json!({ "arguments": "{\"message\":\"find it\"}" })), true, ""),
         (call("custom_tool_call", "apply_patch", json!({ "input": "not one" })), true, ""),
         (json!({ "type": "a_new_call", "name": "x" }), true, ""),
+        (json!({ "type": "function_call", "call_id": "c" }), true, ""),
+        (added("developer", json!(["permissions.instructions"]), "how to work"), false, ""),
+        (added("developer", json!(["tools.deferred_namespaces"]), "more tools"), false, ""),
+        (added("user", json!(["environments.environment_context"]), "<environment_context>"), false, ""),
+        (added("developer", json!(["hooks.additional_context"]), "KEY"), true, ""),
+        (added("assistant", json!(["unknown"]), "an answer"), false, ""),
+        (added("developer", Value::Null, "<permissions instructions>"), false, ""),
+        (added("developer", Value::Null, "KEY"), true, ""),
         (json!({ "type": "item_completed", "item": { "type": "CommandExecution", "command": ["ls"] } }), true, ""),
         (json!({ "type": "entered_review_mode", "user_facing_hint": "changes" }), true, ""),
         (person("<user_shell_command>\n<command>\nls\n</command>\n</user_shell_command>"), true, ""),

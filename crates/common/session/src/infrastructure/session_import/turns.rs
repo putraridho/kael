@@ -46,8 +46,7 @@ pub(super) const UNREADABLE: &str = "(a step of the chat that Kael can't read)";
 /// plain text here: nothing in it can move a terminal's cursor or pose as a note of Kael's.
 pub(super) struct TurnBuilder {
     /// What tools had to do with and what the app showed the model, also of turns that were taken
-    /// back: Grok still gives the model some of it, and a rule that stops too much is
-    /// better than one that lets a protected file through.
+    /// back: a rule that stops too much is better than one that lets a protected file through.
     files: FilesSeen,
     /// The same of what came before the first turn, or after one that does not count: the next
     /// answer can have it.

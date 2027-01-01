@@ -241,6 +241,10 @@ fn scripted_command(script: &str) -> Option<String> {
     serde_json::Deserializer::from_str(&after[(after.len() - text.len()).checked_sub(1)?..]).into_iter::<String>().next()?.ok()
 }
 
+/// How the kinds end of the texts that Codex itself adds to a chat: how to work, which tools there
+/// are, which folder it is in.
+const KINDS_OF_CODEX: [&str; 3] = ["instructions", ".deferred_namespaces", ".environment_context"];
+
 /// How the editors that Codex runs in begin a message, and what stands before the person's words.
 const IN_AN_EDITOR: &str = "# Context from my IDE setup:";
 const THEIR_WORDS: [&str; 2] = ["## My request for Codex:", "## My request:"];
@@ -282,6 +286,16 @@ impl CodexPayload {
     fn beside_the_message(&self) -> impl Iterator<Item = &str> {
         let is_theirs = self.role.as_deref() == Some("user");
         self.content.iter().flatten().filter(move |_| is_theirs).filter_map(|p| Some(p.text.as_deref()?.trim_start()))
+    }
+
+    /// Whether something else than Codex itself put a text into the chat with this line, such as a
+    /// hook. Older versions don't say what a text is, but theirs begin with a tag.
+    fn has_a_text_of_others(&self) -> bool {
+        let is_codexs = |kind: &String| kind.starts_with("user.") || KINDS_OF_CODEX.iter().any(|end| kind.ends_with(end));
+        match self.about.as_ref().and_then(|about| about.content_item_kinds.as_ref()).filter(|_| self.role.as_deref() != Some("assistant")) {
+            Some(kinds) => !kinds.iter().all(is_codexs),
+            None => self.role.as_deref() == Some("developer") && self.content.iter().flatten().filter_map(|part| part.text.as_deref()).any(|text| !text.trim_start().starts_with('<')),
+        }
     }
 
     /// The command the person ran themselves (`!ls`).
@@ -381,6 +395,9 @@ struct Chat {
 impl Chat {
     fn add(&mut self, payload: &CodexPayload) {
         self.add_shown(payload);
+        if payload.has_a_text_of_others() {
+            self.turns.cannot_see("(a hook or another added text)");
+        }
         for text in payload.beside_the_message() {
             if text.starts_with(IN_AN_EDITOR) {
                 files_in_an_editor(text).into_iter().for_each(|path| self.turns.showed_file(path));
@@ -416,12 +433,13 @@ impl Chat {
         }
         match (payload.kind.as_deref(), payload.role.as_deref()) {
             (Some("message"), Some("assistant")) => turns.answer(&payload.text(), Some(&self.model)),
-            (Some("function_call" | "custom_tool_call" | "local_shell_call"), _) => {
-                if let Some(summary) = payload.tool_summary() {
+            (Some("function_call" | "custom_tool_call" | "local_shell_call"), _) => match payload.tool_summary() {
+                Some(summary) => {
                     let name = payload.name.as_deref().unwrap_or("local_shell");
                     turns.tool(summary, &Call { name, input: &payload.tool_input(), folder: self.folder.as_deref() });
                 }
-            }
+                None => turns.cannot_see(UNREADABLE),
+            },
             (Some(kind), _) if kind.ends_with("_call") && !["web_search_call", "image_generation_call"].contains(&kind) => turns.cannot_see(kind),
             (Some("thread_rolled_back"), _) => turns.take_back(payload.num_turns.unwrap_or(0)),
             (Some("task_started"), _) => (self.works, self.asked) = (true, false),

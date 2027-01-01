@@ -115,8 +115,11 @@ enum ClaudeBlock {
     Text { text: String },
     #[serde(rename = "tool_use")]
     ToolUse { name: String, #[serde(default)] input: Value },
+    /// A server's tool that the model's own side called.
+    #[serde(rename = "mcp_tool_use")]
+    ServerToolUse,
     #[serde(rename = "tool_result")]
-    ToolResult,
+    ToolResult { #[serde(default)] content: Value, #[serde(default)] is_error: bool },
     #[serde(rename = "image")]
     Image,
     #[serde(other)]
@@ -141,6 +144,10 @@ const OF_THE_APP: &[&str] = &["Caveat: ", "<local-command-", "<command-", "[Imag
 /// How it says what an editor has open or selected, and the file of it.
 const IN_AN_EDITOR: &str = "<ide_";
 
+/// How the answer to a call reads that a hook refused, with the hook's reason after it:
+/// `PreToolUse:Read hook error: no`.
+const REFUSED_BY_A_HOOK: &str = " hook error: ";
+
 /// What a call is about, of the arguments it got.
 fn tool_arg(input: &Value) -> Option<&str> {
     ["file_path", "notebook_path", "path", "command", "pattern"].iter().find_map(|key| input.get(key)?.as_str())
@@ -156,6 +163,10 @@ impl ClaudeContent {
                 words.filter(|text| !text.trim_start().starts_with("<ide_")).collect::<Vec<_>>().join("\n")
             }
         }
+    }
+
+    fn has_a_hooks_reason(&self) -> bool {
+        matches!(self, Self::Blocks(blocks) if blocks.iter().any(|b| matches!(b, ClaudeBlock::ToolResult { content, is_error: true } if content.to_string().contains(REFUSED_BY_A_HOOK))))
     }
 
     fn has_a_picture(&self) -> bool {
@@ -222,11 +233,14 @@ impl ClaudeLine {
             let says = SAID.iter().filter_map(|key| attached.rest.get(*key)).any(|said| !matches!(said, Value::Null) && said.as_str().is_none_or(|text| !text.trim().is_empty()));
             let is_a_task = kind == "queued_command" && attached.command_mode.as_deref().is_some_and(|mode| mode != "prompt");
             if is_a_task || says && SAID_BY_OTHERS.iter().any(|other| kind.contains(other)) {
-                turns.cannot_see(&format!("({})", kind.replace('_', " ")));
+                turns.cannot_see(&if kind.contains("hook") { "(a hook)".to_string() } else { format!("({})", kind.replace('_', " ")) });
             }
             add_shown(turns, &attached.rest);
         }
         let Some(content) = self.message.as_ref().filter(|_| self.is("user")).and_then(|m| m.content.as_ref()) else { return };
+        if content.has_a_hooks_reason() {
+            turns.cannot_see("(a hook)");
+        }
         let texts: Vec<&str> = match content {
             ClaudeContent::Text(text) => vec![text],
             ClaudeContent::Blocks(blocks) => blocks.iter().filter_map(|b| if let ClaudeBlock::Text { text } = b { Some(text.trim_start()) } else { None }).collect(),
@@ -265,7 +279,7 @@ impl ClaudeLine {
     /// Whether it has what a call gave back.
     fn has_a_result(&self) -> bool {
         let content = self.message.as_ref().filter(|_| self.is("user")).and_then(|m| m.content.as_ref());
-        matches!(content, Some(ClaudeContent::Blocks(blocks)) if blocks.iter().any(|b| matches!(b, ClaudeBlock::ToolResult)))
+        matches!(content, Some(ClaudeContent::Blocks(blocks)) if blocks.iter().any(|b| matches!(b, ClaudeBlock::ToolResult { .. })))
     }
 
     /// What says the same message of the model on several lines.
@@ -323,7 +337,8 @@ fn add_answer(turns: &mut TurnBuilder, line: ClaudeLine) {
         match block {
             ClaudeBlock::Text { text } => turns.answer(&text, model.as_deref()),
             ClaudeBlock::ToolUse { name, input } => turns.tool(tool_summary(&name, tool_arg(&input)), &Call { name: &name, input: &input, folder: folder.as_deref() }),
-            ClaudeBlock::ToolResult | ClaudeBlock::Image | ClaudeBlock::Other => {}
+            ClaudeBlock::ServerToolUse => turns.cannot_see("(a server's tool)"),
+            ClaudeBlock::ToolResult { .. } | ClaudeBlock::Image | ClaudeBlock::Other => {}
         }
     }
 }
@@ -341,7 +356,7 @@ fn file_in_an_editor(text: &str) -> Option<&str> {
 /// `whole` takes the one before it, so a damaged line costs itself and not everything before it; in
 /// the end of a file its parent is further up, and what stands between may be taken back. Calls
 /// that ran at once hang beside each other, and so do their results, so every line of a message of
-/// the model counts when one does, and so does what its calls gave back.
+/// the model counts when one does, and so does what its calls gave back and what hooks said of them.
 fn lines_that_count(lines: &[ClaudeLine], whole: bool) -> Vec<bool> {
     let at: HashMap<&str, usize> = lines.iter().enumerate().filter_map(|(i, l)| Some((l.uuid.as_deref()?, i))).collect();
     let mut counts = vec![false; lines.len()];
@@ -361,11 +376,11 @@ fn lines_that_count(lines: &[ClaudeLine], whole: bool) -> Vec<bool> {
     for (line, counts) in lines.iter().zip(&mut counts) {
         *counts |= line.message_id().is_some_and(|id| messages.contains(id));
     }
-    let mut hangs_off_a_result = vec![false; lines.len()];
+    let mut is_of_a_call = vec![false; lines.len()];
     for (i, line) in lines.iter().enumerate() {
         let Some(parent) = line.parent_uuid.as_deref().and_then(|parent| at.get(parent)).copied().filter(|parent| counts[*parent]) else { continue };
-        hangs_off_a_result[i] = line.has_a_result() || (line.is("attachment") && line.typed().is_none() && hangs_off_a_result[parent]);
-        counts[i] |= hangs_off_a_result[i];
+        is_of_a_call[i] = line.has_a_result() || (line.is("attachment") && line.typed().is_none() && (is_of_a_call[parent] || lines[parent].is("assistant")));
+        counts[i] |= is_of_a_call[i];
     }
     counts
 }
