@@ -87,6 +87,8 @@ fn a_worker_stays_inside_its_worktree() {
         "cat src/../../x",
         "ls /",
         "grep -r key /home",
+        "kael-grep key /home",
+        "kael-grep /etc/passwd -e key",
         "git diff --no-index /etc/hosts a",
         "grep --file=/etc/x y",
         "git -C/tmp status",
