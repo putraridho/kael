@@ -25,6 +25,8 @@ const MOST_READINGS: usize = 16;
 /// So many steps are made to read `{a,b}{c,d}`, and a longer word of a variable can be any path.
 const MOST_CHOICES: usize = 128;
 const LONGEST_VALUE: usize = 4096;
+/// So much is kept of what one value or one file was made of.
+const MOST_KEPT: usize = 32;
 /// How many words like `then` and `do` can stand before a command.
 const MOST_WORDS_BEFORE: usize = 8;
 /// How much of a command is kept to say which one it was.
@@ -141,10 +143,16 @@ pub struct Shell {
     open: Vec<usize>,
     /// What is in a value that a command gave, and not told yet: `X=$(cat $F)`.
     held: HashMap<String, Vec<Unknown>>,
-    /// The same of the files that the commands before wrote.
-    pub(super) wrote: Vec<(String, Vec<Unknown>)>,
+    /// The same of the files that the commands before wrote, and of those that they copied.
+    wrote: HashMap<String, Vec<Unknown>>,
+    pub(super) copied: Vec<Unknown>,
+    /// Whether it packed files, which it can unpack under other names.
+    pub(super) has_packed: bool,
+    /// The files whose variables the shell has.
+    pub(super) sourced: Vec<Unknown>,
     /// The texts that were written into files, which a later command can run.
     pub(super) scripts: Vec<(String, String)>,
+    pub(super) scripts_run: usize,
     /// Folders that single commands ran in.
     pub(super) visited: Vec<String>,
     /// How much may still be read.
@@ -338,7 +346,7 @@ impl Shell {
                     stage.texts.push(text);
                 }
                 '<' | '>' => {
-                    let runs_it = ["source", ".", "bash", "sh", "zsh"].contains(&stage.first_word()) || ["bash", "sh", "zsh", "source", "."].contains(&word.so_far());
+                    let runs_it = ["source", ".", "bash", "sh", "zsh", "xargs"].contains(&stage.first_word()) || ["bash", "sh", "zsh", "source", "."].contains(&word.so_far());
                     if c == '<' && chars.get(at) == Some(&'(') && runs_it {
                         let inside: String = chars[at..].iter().take(COMMAND_KEPT).collect();
                         if !inside.contains("curl ") && !inside.contains("wget ") {
@@ -590,7 +598,7 @@ impl Shell {
             return self.unknown.extend(inner);
         }
         for name in names {
-            self.held.entry(name.to_string()).or_default().extend(inner.iter().cloned());
+            add_new(self.held.entry(name.to_string()).or_default(), &inner);
         }
     }
 
@@ -601,11 +609,11 @@ impl Shell {
             stage.given = std::mem::take(&mut stage.words).into_iter().map(|word| (word.readings.iter().flat_map(|reading| choices(reading)).collect(), word.role)).collect();
         }
         let passes: Vec<Passes> = line.iter().map(|stage| Passes::of(&stage.given)).collect();
-        let most = MOST_READINGS.saturating_sub(self.wrote.len());
-        let written: Vec<(usize, Vec<String>)> = line.iter().map(|stage| files_written(&stage.given)).enumerate().filter(|(_, files)| !files.is_empty()).take(most).collect();
+        let written: Vec<(usize, Vec<String>)> = line.iter().map(|stage| files_written(&stage.given)).enumerate().filter(|(_, files)| !files.is_empty()).collect();
         for at in 0..line.len() {
             let text: String = chars[line[at].from.min(line[at].to)..line[at].to].iter().collect();
-            let mut inner = std::mem::take(&mut line[at].inner);
+            let mut inner = Vec::new();
+            add_new(&mut inner, &std::mem::take(&mut line[at].inner));
             if matches!(line[at].given.first().and_then(|(readings, _)| readings.first()).map(String::as_str), Some("for" | "select" | "while" | "until" | "case" | "done")) {
                 inner.iter_mut().for_each(|unknown| unknown.told = Told::Never);
             }
@@ -635,7 +643,12 @@ impl Shell {
             let as_passed = |left: &[Unknown], passes: &[Passes]| -> Vec<Unknown> { left.iter().filter_map(|unknown| Some(Unknown { told: passes.iter().try_fold(unknown.told, |told, passes| passes.leaves(told))?, ..unknown.clone() })).collect() };
             for (later, files) in written.iter().filter(|(later, _)| *later >= at && !left.is_empty()) {
                 let of_this = as_passed(&left, &passes[at + 1..later + 1]);
-                self.wrote.extend(files.iter().map(|file| (file.clone(), of_this.clone())));
+                for file in files {
+                    match self.wrote.len() < MOST_READINGS || self.wrote.contains_key(file) {
+                        true => add_new(self.wrote.entry(file.clone()).or_default(), &of_this),
+                        false => add_new(&mut self.copied, &of_this),
+                    }
+                }
             }
             self.unknown.extend(as_passed(&left, &passes[at + 1..]));
         }
@@ -643,8 +656,12 @@ impl Shell {
 
     /// What a command before wrote into a file is in what this one prints of it.
     fn read_what_was_written(&mut self, given: &[Given], passes: Passes, by: &str) {
-        let is_read = |file: &str| given.iter().any(|(readings, role)| *role != Role::Output && readings.iter().any(|word| word == file));
-        let read: Vec<Unknown> = self.wrote.iter().filter(|(file, _)| is_read(file)).flat_map(|(_, unknown)| unknown.clone()).collect();
+        if self.wrote.is_empty() {
+            return;
+        }
+        let words = given.iter().filter(|(_, role)| *role != Role::Output).flat_map(|(readings, _)| readings);
+        let mut read = Vec::new();
+        words.filter_map(|word| self.wrote.get(word)).for_each(|unknown| add_new(&mut read, unknown));
         for unknown in read {
             if let Some(told) = passes.leaves(unknown.told) {
                 self.cannot_tell(&unknown.path, by, told);
@@ -839,6 +856,17 @@ pub(super) fn pattern(path: &str) -> String {
             let path = numbered(path).replace(PATH, ANY_PATH).replace(NAME, "*").replace(ONE, "?");
             if path.chars().all(|c| matches!(c, '*' | '/')) && path.starts_with(ANY_PATH) { ANY_PATH.into() } else { path }
         }
+    }
+}
+
+/// Adds to `known` what it does not have yet; with too much of it, any file may be meant.
+pub(super) fn add_new(known: &mut Vec<Unknown>, more: &[Unknown]) {
+    for unknown in more {
+        let is_any = |known: &Unknown| known.path == ANY_PATH && known.told == Told::Never;
+        if known.contains(unknown) || known.len() > MOST_KEPT && known.iter().any(is_any) {
+            continue;
+        }
+        known.push(if known.len() < MOST_KEPT { unknown.clone() } else { Unknown { path: ANY_PATH.into(), told: Told::Never, by: unknown.by.clone() } });
     }
 }
 

@@ -2,16 +2,18 @@
 //! what they print says which file it is of.
 
 use super::files_seen::{join, ANY_PATH};
-use super::shell::{is_plain, numbered, pattern, Given, Role, Shell, Stage, Told, DEEPEST, NAME, NUMBER, ONE, PATH};
+use super::shell::{add_new, is_plain, numbered, pattern, Given, Role, Shell, Stage, Told, Unknown, DEEPEST, NAME, NUMBER, ONE, PATH};
 
 /// A command that prints or changes no text of the files it is given. What it is given that can't
 /// be told is no reason to hold back what the chat says.
 const TELLS_NOTHING: &[&str] = &[
-    "[", "[[", "adb", "alias", "apt", "apt-get", "basename", "brew", "cargo", "case", "cd", "chmod", "chown", "cksum", "cmake", "command", "cp", "createdb", "curl", "date", "declare", "df", "diffstat", "dirname", "dotnet", "dropdb", "du", "echo", "esac", "eslint", "exit", "export", "false", "flutter", "fly", "flyctl", "for", "function", "gh", "go", "gradle", "gradlew", "gzip",
+    "[", "[[", "adb", "alias", "apt", "apt-get", "basename", "brew", "cargo", "case", "cd", "chmod", "chown", "cksum", "cmake", "command", "cp", "createdb", "curl", "date", "declare", "df", "diffstat", "dirname", "dotnet", "dropdb", "du", "echo", "esac", "eslint", "exit", "export", "false", "flutter", "fly", "flyctl", "for", "function", "gh", "go", "gradle", "gradlew",
     "hash", "helm", "heroku", "in", "jobs", "kill", "kubectl", "let", "local", "ls", "lsof", "make", "ln", "md5sum", "mkdir", "mktemp", "mongosh", "mv", "mvn", "mysql", "netlify", "ninja", "npm", "pgrep", "pip", "pip3", "pkill", "pnpm", "popd", "printf", "ps", "psql", "pushd", "pwd", "read", "readlink", "readonly", "realpath", "redis-cli",
     "return", "rm", "rmdir", "rsync", "scp", "source", ".", "find", "rustc", "rustup", "select", "seq", "set", "sha1sum", "sha256sum", "shasum", "shift", "sleep", "stat", "swift", "systemctl", "terraform", "test", "touch", "trap", "tree", "true", "type", "ulimit", "umask", "unset", "wait", "wc",
     "vercel", "which", "xcodebuild", "xcrun", "yarn", "tsc", "zip",
 ];
+/// What makes one of these print what is in a file all the same.
+const SHOWS: &[(&str, &[&str])] = &[("date", &["-f", "--file"]), ("kubectl", &["--dry-run", "diff", "kustomize"]), ("terraform", &["show"]), ("tsc", &["--showConfig"])];
 /// Words in front of the command that runs.
 const BEFORE: &[&str] = &["then", "do", "else", "if", "elif", "while", "until", "!", "{", "}", "sudo", "env", "time", "nohup", "nice", "exec", "builtin", "command", "stdbuf", "setsid", "timeout", "xargs", "npx", "bunx", "pnpx"];
 /// Options of any program whose value is the word after them, and no file.
@@ -29,6 +31,11 @@ const READS: &[&str] = &["open(", "read", "File.", "slurp", "file_get"];
 /// Where the apps keep what tools printed. Its lines say which files they are of, unless a later
 /// command takes that away.
 const SAVED_RESULTS: &[&str] = &["/tool-results/", "/.system_generated/", "/terminal-output/"];
+/// A longer path in a container is followed no further.
+const COMMAND_SEEN: usize = 400;
+/// So often are the scripts that a command line wrote read where it runs them.
+const MOST_SCRIPTS_RUN: usize = 32;
+const COPIES: &[&str] = &["cp", "ln", "rsync", "ditto", "mv", "scp", "install"];
 /// So many copies that a command line makes are followed.
 const MOST_COPIES: usize = 16;
 /// Options whose value is the word after them, of what runs another command.
@@ -130,6 +137,7 @@ fn name_of(words: &[Given], at: usize) -> &str {
         "ggrep" | "zgrep" => "grep",
         "gsed" => "sed",
         "gcat" | "zcat" => "cat",
+        "colordiff" => "diff",
         name => name,
     }
 }
@@ -229,11 +237,11 @@ impl Search {
                 };
                 match option {
                     "recursive" | "dereference-recursive" => search.is_of_folders = true,
-                    "no-filename" => search.leaves_out_the_names = true,
+                    "no-filename" | "null-data" => search.leaves_out_the_names = true,
                     "only-matching" => search.only_matching = true,
                     "files-with-matches" | "files-without-match" | "count" | "count-matches" | "quiet" | "silent" | "type-list" => search.says_no_text = true,
                     "files" => (search.says_no_text, has_a_pattern) = (true, true),
-                    "json" | "heading" | "pretty" | "null" | "null-data" | "replace" | "passthru" | "label" => search.is_in_another_form = true,
+                    "json" | "heading" | "pretty" | "null" | "replace" | "passthru" | "label" => search.is_in_another_form = true,
                     "color" | "colour" => search.is_in_another_form |= value.unwrap_or_else(&mut next) == "always",
                     "regexp" | "file" => {
                         has_a_pattern = true;
@@ -254,6 +262,7 @@ impl Search {
                         'I' if is_rg => search.leaves_out_the_names = true,
                         'o' => search.only_matching = true,
                         'l' | 'L' | 'c' | 'q' if !(is_rg && c == 'L') => search.says_no_text = true,
+                        'z' if !is_rg => search.leaves_out_the_names = true,
                         'Z' | '0' | 'z' | 'p' if c != 'p' || is_rg => search.is_in_another_form = true,
                         _ => {}
                     }
@@ -352,6 +361,12 @@ impl Does {
             }
             "head" | "tail" => Self { told: Some(Told::Never), no_files: words.iter().enumerate().filter(|(_, word)| matches!(**word, "-n" | "-c")).map(|(at, _)| at + 1).collect() },
             "cargo" | "npm" | "pnpm" | "yarn" if matches!(words.first(), Some(&("run" | "exec" | "dlx" | "x"))) => Self { told: Some(Told::Never), no_files: (0..words.iter().position(|word| *word == "--").unwrap_or(words.len())).collect() },
+            "go" if words.first() == Some(&"run") => Self { told: Some(Told::Never), no_files: vec![0] },
+            "gzip" if !has_sign('c') && !has(&["--stdout", "--to-stdout"]) => Self::nothing(),
+            "psql" if has_sign('a') || has_sign('e') || has(&["--echo-all", "--echo-queries"]) => Self { told: Some(Told::Never), no_files: Vec::new() },
+            "jj" => Self { told: Some(Told::Never), no_files: (0..words.len()).collect() },
+            "gh" | "glab" | "hg" | "svn" if words.iter().take(2).any(|word| *word == "diff") => Self { told: Some(Told::Diff), no_files: (0..words.len()).collect() },
+            name if SHOWS.iter().any(|(program, shows)| *program == name && has(shows)) => Self { told: Some(Told::Never), no_files: Vec::new() },
             "make" => Self { told: Some(Told::Never), no_files: words.iter().enumerate().filter(|(_, word)| assigned(word).is_none()).map(|(at, _)| at).collect() },
             name if name.is_empty() || TELLS_NOTHING.contains(&name) && !words.iter().any(|word| word.starts_with("/dev/std") || word.starts_with("/dev/fd")) => Self::nothing(),
             name if INTERPRETERS.contains(&name) => Self { told: Some(Told::Never), no_files: Vec::new() },
@@ -360,13 +375,29 @@ impl Does {
     }
 }
 
+/// Whether a command that prints text has some of a file, and not only of what it is sent.
+fn reads_a_file(name: &str, given: &[Given], no_files: &[usize]) -> bool {
+    let is_one = |at: usize, (readings, role): &Given| match role {
+        Role::Given => !no_files.contains(&at) && !first(readings).starts_with('-'),
+        Role::Input => true,
+        Role::Output | Role::Text => false,
+    };
+    matches!(name, "git" | "rg") || matches!(name, "grep" | "egrep" | "fgrep") && Search::of(name, given).is_of_folders || given.iter().enumerate().any(|(at, word)| is_one(at, word))
+}
+
+/// Whether `diff` goes through two folders, and shows the lines.
+fn is_of_folders(given: &[Given]) -> bool {
+    let has = |sign: char, long: &str| given.iter().any(|(readings, _)| first(readings) == long || first(readings).starts_with('-') && !first(readings).starts_with("--") && first(readings).contains(sign));
+    has('r', "--recursive") && !has('q', "--brief")
+}
+
 /// Where the values stand of options that name no file: `--app "$X"`, `--port=$X`, `-DX="$X"`.
 fn values_of_options(words: &[&str]) -> Vec<usize> {
     let mut found = Vec::new();
     for (at, word) in words.iter().enumerate() {
         let Some(option) = word.strip_prefix('-') else { continue };
         match option.split_once('=') {
-            Some((name, _)) if is_plain(name) && !name.to_ascii_lowercase().split(['-', '.', '_']).any(|part| NAMES_A_FILE.contains(&part)) => found.push(at),
+            Some((name, _)) if is_plain(name) && (!word.starts_with("--") || NAMES_NO_FILE.contains(&name.trim_start_matches('-'))) && !name.to_ascii_lowercase().split(['-', '.', '_']).any(|part| NAMES_A_FILE.contains(&part)) => found.push(at),
             None if option.strip_prefix('-').is_some_and(|name| NAMES_NO_FILE.contains(&name)) => found.push(at + 1),
             _ => {}
         }
@@ -421,7 +452,13 @@ impl Shell {
             kept.push_str(text);
             kept.push('\n');
         });
-        let fed = if start.feeds_names { names_from(run.before, &self.folders) } else { Vec::new() };
+        let list = words[..start.at].windows(2).find(|two| matches!(first(&two[0].0), "-a" | "--arg-file")).filter(|_| start.feeds_names);
+        list.into_iter().flat_map(|two| &two[1].0).for_each(|list| if !is_plain(list) { self.cannot_tell(&pattern(list), run.text, Told::Never) });
+        let fed = match start.feeds_names {
+            true if list.is_some() => vec![PATH.to_string()],
+            true => names_from(run.before, &self.folders),
+            false => Vec::new(),
+        };
         if start.feeds_names && SHELLS.contains(&name.as_str()) {
             let mark = start.mark.as_deref().filter(|mark| !mark.is_empty());
             let arguments = std::mem::replace(&mut self.arguments, fed.clone());
@@ -448,6 +485,13 @@ impl Shell {
         } else if let Some(told) = told {
             fed.iter().for_each(|name| self.cannot_tell(&pattern(name), run.text, told));
         }
+        let has_read = match &*name {
+            _ if told.is_some() && reads_a_file(&name, given, &does.no_files) => self.copied.clone(),
+            "set" | "printenv" | "export" | "declare" if given.iter().all(|(readings, _)| first(readings).starts_with('-')) && !run.text.contains('=') => self.sourced.clone(),
+            "" if words.iter().any(|(readings, _)| first(readings) == "env") => self.sourced.clone(),
+            _ => Vec::new(),
+        };
+        has_read.iter().for_each(|read| self.cannot_tell(&read.path, &read.by, Told::Never));
         match name.as_str() {
             "find" => self.found(run, given),
             "git" => self.git(run, given, told),
@@ -458,7 +502,17 @@ impl Shell {
             }
             "tar" | "bsdtar" if given.iter().any(|(readings, _)| first(readings) == "--to-stdout" || (!first(readings).starts_with("--") && first(readings).contains('O') && !first(readings).contains('/'))) => self.cannot_tell(ANY_PATH, run.text, Told::Never),
             "unzip" if given.iter().any(|(readings, _)| first(readings).starts_with("-p")) => self.cannot_tell(ANY_PATH, run.text, Told::Never),
-            "cp" | "ln" | "rsync" | "ditto" | "mv" => {
+            "zip" => self.has_packed = true,
+            "tar" | "bsdtar" if given.first().is_some_and(|(readings, _)| first(readings).contains('c') && !first(readings).contains('/')) => self.has_packed = true,
+            "tar" | "bsdtar" | "unzip" if self.has_packed => add_new(&mut self.copied, &[Unknown { path: ANY_PATH.into(), by: run.text.to_string(), told: Told::Never }]),
+            "jj" if given.iter().take(2).any(|(readings, _)| matches!(first(readings), "diff" | "show")) => self.cannot_tell(ANY_PATH, run.text, Told::Never),
+            "diff" if is_of_folders(given) => self.cannot_tell_from_here(&[PATH.to_string()], run.text, Told::Diff),
+            "gh" | "glab" | "hg" | "svn" if told == Some(Told::Diff) => self.cannot_tell(ANY_PATH, run.text, Told::Diff),
+            "cp" | "ln" | "rsync" | "ditto" | "mv" | "scp" | "install" => {
+                let fed = if start.feeds_names && fed.is_empty() { vec![PATH.to_string()] } else { fed.clone() };
+                let words = given.iter().filter(|(_, role)| *role == Role::Given).flat_map(|(readings, _)| readings).chain(&fed);
+                let from: Vec<Unknown> = words.filter(|word| !word.starts_with('-') && !is_plain(word)).map(|word| Unknown { path: pattern(word), by: run.text.to_string(), told: Told::Never }).collect();
+                add_new(&mut self.copied, &from);
                 let places: Vec<String> = given.iter().filter(|(readings, role)| *role == Role::Given && !first(readings).starts_with('-')).map(|(readings, _)| first(readings).trim_end_matches('/').to_string()).collect();
                 if let Some((to, from)) = places.split_last().filter(|(to, _)| is_plain(to)) {
                     self.copies.extend(from.iter().take(MOST_COPIES).map(|from| (from.clone(), to.clone())));
@@ -486,6 +540,10 @@ impl Shell {
                 }
             }
             "make" | "gmake" | "ninja" => self.beside(given, "-C", run),
+            "source" | "." if given.first().is_some_and(|(readings, _)| !is_plain(first(readings))) => {
+                let from: Vec<Unknown> = given[0].0.iter().map(|word| Unknown { path: pattern(word), by: run.text.to_string(), told: Told::Never }).collect();
+                add_new(&mut self.sourced, &from);
+            }
             "source" | "." if given.iter().any(|(readings, _)| first(readings) == "/dev/stdin") => texts.iter().for_each(|text| self.read(text, run.depth + 1)),
             "trap" => given.iter().take(1).for_each(|(readings, _)| self.read(first(readings), run.depth + 1)),
             _ if !TELLS_NOTHING.contains(&name.as_str()) => {
@@ -542,6 +600,10 @@ impl Shell {
         let script = script.trim_start_matches("./");
         let texts: Vec<String> = self.scripts.iter().filter(|(file, _)| !script.is_empty() && (file == script || file.rsplit('/').next() == script.rsplit('/').next())).map(|(_, text)| text.clone()).collect();
         for text in texts {
+            self.scripts_run += 1;
+            if self.scripts_run > MOST_SCRIPTS_RUN {
+                return self.cannot_tell(ANY_PATH, run.text, Told::Never);
+            }
             let is_for_a_shell = SHELLS.contains(&name) || matches!(name, "source" | ".") || (!runs_one && !["python", "node", "ruby", "perl"].iter().any(|other| text.lines().next().is_some_and(|line| line.contains(other))));
             if is_for_a_shell {
                 self.read(&text, run.depth + 1);
@@ -634,9 +696,11 @@ impl Shell {
                 true
             }
             "docker" | "podman" | "docker-compose" | "kubectl" => {
-                let Some(at) = given.iter().take(4).position(|(readings, _)| matches!(first(readings), "exec" | "run")) else { return true };
+                let Some(at) = given.iter().take(4).position(|(readings, _)| matches!(first(readings), "exec" | "run")) else { return name != "kubectl" };
                 let at = skip_options(skip_options(at + 1, DOCKER_TAKES_A_WORD) + 1, DOCKER_TAKES_A_WORD);
                 if let Some(words) = given.get(at..).filter(|words| !words.is_empty()) {
+                    let inside = words.iter().flat_map(|(readings, _)| readings).filter(|word| word.starts_with('/') && word.len() < COMMAND_SEEN);
+                    self.named.extend(inside.flat_map(|word| word.match_indices('/').skip(1).map(|(at, _)| word[at + 1..].to_string())));
                     self.command(&Run { depth, ..*run }, words, texts);
                 }
                 true
@@ -781,6 +845,10 @@ impl Shell {
                 filled.iter().for_each(|script| self.read_with(script, arguments.clone(), run.depth + 1));
             }
             return;
+        }
+        if COPIES.contains(&name) {
+            let from: Vec<Unknown> = names.iter().map(|name| Unknown { path: pattern(name), by: run.text.to_string(), told: Told::Never }).collect();
+            add_new(&mut self.copied, &from);
         }
         let Some(told) = Does::of(name, own, false).told else { return };
         let told = match told {

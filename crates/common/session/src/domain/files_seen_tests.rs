@@ -84,7 +84,7 @@ fn a_list_from_before_secrets_were_blanked_is_exported_without_what_may_be_one()
     let mut files = old().as_kept(Kept::Whole);
     files.name("Makefile");
     files.leave_out_what_may_be_secret();
-    assert_eq!(files.named().collect::<Vec<_>>(), ["Makefile", "a.rs", "secrets/prod.yml", "x=ab/c1"]);
+    assert_eq!(files.named().collect::<Vec<_>>(), ["Makefile", "a.rs", "secrets/prod.yml"]);
 }
 
 #[test]
@@ -103,11 +103,25 @@ fn a_password_in_the_way_each_program_takes_it_is_in_no_exported_list() {
         format!("PGPASSWORD={word}$S psql < $F"),
         format!("psql postgres://u:{word}@db/$DB"),
         format!("mycli {word} $F"),
+        format!("psql -h db.local -c \"ALTER USER app WITH PASSWORD '{word}'; select 1 from a.b\""),
+        format!("mysql -e \"CREATE USER 'a'@'%' IDENTIFIED BY '{word}'; GRANT ALL ON app.* TO 'a'\""),
+        format!("python3 -c \"import psycopg2; psycopg2.connect('db', 'me', '{word}')\""),
+        format!("curl -X POST https://a.b/login -d 'user=me&pw={word}&next=/home'"),
+        format!("git clone https://{word}@git.example.com/a/b.git"),
+        format!("ssh me@h.local \"echo {word} | sudo -S systemctl restart app.service\""),
+        format!("pass={word} ./run a/b"),
+        format!("curl -H 'X-Auth: {word}' https://a.b/c"),
+        format!("python3 - <<'E'\nlogin('me', '{word}', 'https://a.b/c')\nE"),
+        format!("printf '%s\\n' '{word}, a/b.txt' > x.env"),
+        format!("./deploy.sh prod {word}:a/b"),
     ] {
         let mut files = seen(|files| _ = files.command(&format!("cd /tmp\n{command}"), &[]));
         files.leave_out_what_may_be_secret();
         assert!(!kept(&files).contains(word), "{command}: {files:?}");
     }
+    let mut files = seen(|files| _ = files.command("cat notes/a.txt src/b.rs && sed -n 's/a.b/c/p' ~/x/y.md && curl https://a.b/c", &[]));
+    files.leave_out_what_may_be_secret();
+    assert!(["notes/a.txt", "src/b.rs", "~/x/y.md"].iter().all(|path| files.named().any(|name| name == *path)) && files.untold().count() == 0, "{files:?}");
     let mut old = seen(|files| files.cannot_tell(&format!("postgres://u:{word}@db/**"), "psql")).as_kept(Kept::WithSecrets);
     old.leave_out_what_may_be_secret();
     assert!(!kept(&old).contains(word) && old.untold().any(|(path, _)| path == ANY_PATH), "{old:?}");

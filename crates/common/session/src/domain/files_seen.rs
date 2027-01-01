@@ -1,6 +1,7 @@
 //! Which files a turn's tools had to do with, as far as the chat says: what the privacy rules go
 //! by when the turn is passed on, for its answer can have what was in them.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use kael_shared::domain::redact::{redact, MASK};
@@ -255,22 +256,19 @@ impl FilesSeen {
         found.untold().for_each(|(path, by)| self.cannot_tell(&secrets.blanked(path), &secrets.blanked(by)));
     }
 
-    /// What is left for a copy that goes to someone else: a word without a `/` or a `.` may be a
-    /// password that nothing says is one. A list that was made before secrets were blanked in it
-    /// can also have them in its paths.
+    /// What is left for a copy that goes to someone else: what looks like a file. Another word may
+    /// be a password that nothing says is one.
     pub fn leave_out_what_may_be_secret(&mut self) {
         let is_old = self.kept == Kept::WithSecrets;
         self.kept = if is_old { Kept::Whole } else { self.kept };
-        let before = self.named.len();
-        let is_plain_name = |word: &str| word.contains(['/', '.']) || PLAIN_NAMES.contains(&word) || word.starts_with("id_");
+        let is_plain_name = |word: &str| looks_like_a_path(word) || PLAIN_NAMES.contains(&word) || word.starts_with("id_") && word.len() < 20 && looks_like_a_path(&format!("./{word}"));
         let may_be_one: HashSet<String> = self.named.iter().filter(|word| !is_plain_name(word)).cloned().collect();
         let in_a_folder = |path: &str| path.rsplit_once('/').filter(|(_, name)| may_be_one.contains(*name)).map(|(folder, _)| format!("{folder}/"));
         self.named = std::mem::take(&mut self.named).into_iter().map(|path| in_a_folder(&path).unwrap_or(path)).collect();
-        self.named.retain(|word| match is_old {
-            true => looks_like_a_path(word),
-            false => is_plain_name(word),
-        });
-        let is_shorter = is_old && self.named.len() < before;
+        let (left, out): (BTreeSet<String>, BTreeSet<String>) = std::mem::take(&mut self.named).into_iter().partition(|word| is_plain_name(word));
+        let was_a_path = |word: &String| word.contains(['/', '.']) && (is_old || !word.contains("://") && pieces_of(word).any(|piece| looks_like_a_path(piece) && !left.contains(piece)));
+        let is_shorter = out.iter().any(was_a_path);
+        self.named = left;
         for (path, by) in std::mem::take(&mut self.untold) {
             let path = if looks_like_a_path(&path) || path.chars().all(|c| matches!(c, '*' | '/')) { path } else { ANY_PATH.to_string() };
             let program = by.split_whitespace().find(|word| !word.contains('=')).unwrap_or_default();
@@ -293,9 +291,14 @@ fn is_a_path(word: &str) -> bool {
     word.trim_matches(|c: char| !(c.is_alphanumeric() || matches!(c, '/' | '.' | '~' | '_' | '*'))).trim_end_matches('/').contains('/')
 }
 
+/// The parts of a text between the signs that stand in no path.
+fn pieces_of(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '~' | '*')))
+}
+
 /// A word that no scan takes for a secret, and that names a place.
 fn looks_like_a_path(word: &str) -> bool {
-    word.contains(['/', '.']) && !word.contains(['=', '@', ':', '+']) && redact(word) == word && !word.split(['/', '.']).any(|name| name.len() > 20 && name.contains(|c: char| c.is_ascii_digit()) && name.contains(char::is_alphabetic))
+    word.contains(['/', '.']) && !word.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | ';' | '&' | '|' | ',' | '<' | '>' | '%' | '!' | '#' | '\\')) && !word.contains(['=', '@', ':', '+']) && redact(word) == word && !word.split(['/', '.']).any(|name| name.len() > 20 && name.contains(|c: char| c.is_ascii_digit()) && name.contains(char::is_alphabetic))
 }
 
 /// `keys/token1` after `--secret` can be a password and a file.
@@ -332,7 +335,10 @@ impl Secrets {
     fn blanked(&self, text: &str) -> String {
         let text = self.inside().fold(text.to_string(), |text, secret| if text.contains(secret.as_str()) { text.replace(secret.as_str(), MASK) } else { text });
         match self.all.len() > MOST_SECRETS_INSIDE {
-            true => text.split(BESIDE_A_SECRET).filter(|piece| self.words.contains(*piece)).fold(text.clone(), |text, piece| text.replace(piece, MASK)),
+            true => text.split_inclusive(BESIDE_A_SECRET).map(|piece| {
+                let word = piece.trim_end_matches(BESIDE_A_SECRET);
+                if self.words.contains(word) { Cow::Owned(format!("{MASK}{}", &piece[word.len()..])) } else { Cow::Borrowed(piece) }
+            }).collect(),
             false => text,
         }
     }
@@ -361,6 +367,7 @@ fn secrets_in(text: &str) -> Vec<String> {
                 _ => add(secret),
             }
         }
+        beside_a_name(part).for_each(&mut add);
         if part.contains(" -") || part.contains("aws configure") {
             let words: Vec<&str> = part.split_whitespace().collect();
             let short: Vec<&str> = SHORT_SECRET_OPTIONS.iter().filter(|(program, _)| part.contains(program)).flat_map(|(_, options)| options.iter().copied()).collect();
@@ -374,10 +381,11 @@ fn secrets_in(text: &str) -> Vec<String> {
                     }
                 }
             }
+            let is_of_mysql = words.iter().any(|program| program.ends_with("mysql") || program.ends_with("mysqldump"));
             for word in words.iter().filter(|word| word.starts_with('-')) {
                 let login = ["--user=", "-u"].iter().find_map(|option| word.strip_prefix(option)).filter(|login| login.len() > 1);
                 login.and_then(of_a_login).iter().for_each(|secret| add(secret));
-                if words.iter().any(|program| program.ends_with("mysql") || program.ends_with("mysqldump")) {
+                if is_of_mysql {
                     word.strip_prefix("-p").into_iter().for_each(&mut add);
                 }
             }
@@ -388,9 +396,23 @@ fn secrets_in(text: &str) -> Vec<String> {
     secrets
 }
 
+/// What stands after `pass=`, in the quotes after `PASSWORD`, and in front of the `@` of an
+/// address.
+fn beside_a_name(text: &str) -> impl Iterator<Item = &str> {
+    let lower = text.to_ascii_lowercase();
+    let after = |name: &'static str| lower.match_indices(name).map(|(at, _)| at).take(MOST_SECRETS_INSIDE).collect::<Vec<usize>>().into_iter().filter(|at| !text[..*at].ends_with(|c: char| c.is_alphanumeric())).map(move |at| at + name.len());
+    let until = |at: usize, ends: fn(char) -> bool| &text[at..text[at..].find(ends).map_or(text.len(), |end| at + end)];
+    let values = ["pass=", "pw=", "pwd=", "passwd=", "password=", "passphrase="].into_iter().flat_map(after).map(|at| until(at, |c| c.is_whitespace() || matches!(c, '&' | ';' | '"' | '\'')));
+    let quoted = ["password '", "password \"", "identified by '", "identified by \""].into_iter().flat_map(after).map(|at| until(at, |c| matches!(c, '"' | '\'')));
+    let logins = ["://"].into_iter().flat_map(|sign| lower.match_indices(sign).map(|(at, _)| at + sign.len()).take(MOST_SECRETS_INSIDE).collect::<Vec<usize>>());
+    let logins = logins.filter_map(|at| until(at, |c| c.is_whitespace() || matches!(c, '/' | '"' | '\'')).rsplit_once('@')).map(|(login, _)| login.split_once(':').map_or(login, |(_, secret)| secret)).filter(|login| *login != "git");
+    let found: Vec<&str> = values.filter(|value| !value.starts_with(['$', '/', '~', '.'])).chain(quoted).chain(logins).collect();
+    found.into_iter()
+}
+
 /// Whether `before` ends with a name like `TOKEN_FILE=`.
 fn says_it_is_a_file(before: &str) -> bool {
-    let name = before.trim_end_matches(['=', ':', ' ', '"', '\'']).to_ascii_lowercase();
+    let name = before.trim_end_matches(['=', ':', ' ', '"', '\'']).rsplit(char::is_whitespace).next().unwrap_or_default().to_ascii_lowercase();
     ["_file", "_path", "_dir", "file", "path"].iter().any(|end| name.ends_with(end))
 }
 

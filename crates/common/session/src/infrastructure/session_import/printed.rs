@@ -73,6 +73,8 @@ impl Found {
                 }
             } else if let Some(path) = ["diff --cc ", "diff --combined "].iter().find_map(|start| line.strip_prefix(start)) {
                 self.add(path);
+            } else if let Some(words) = line.strip_prefix("diff -") {
+                words.split_whitespace().for_each(|word| self.add(word));
             } else if let Some(path) = ["+++ ", "--- ", "rename from ", "rename to ", "copy from "].iter().find_map(|start| line.strip_prefix(start)) {
                 let path = path.split('\t').next().unwrap_or_default();
                 [path, without_a_side(path)].into_iter().for_each(|path| self.add(path));
