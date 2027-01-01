@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::domain::switches::Switches;
+use crate::domain::switches::{ModelSwitches, Switches};
 
 
 /// What is saved; a missing or unreadable file means every provider is on.
@@ -13,6 +13,16 @@ pub fn load(path: &Path) -> Switches {
 
 /// Write `switches`, replacing the file whole.
 pub fn save(path: &Path, switches: &Switches) -> std::io::Result<()> {
+    kael_shared::infrastructure::private_file::write_atomic(path, &switches.render())
+}
+
+/// What is saved; a missing or unreadable file means every model is on.
+pub fn load_models(path: &Path) -> ModelSwitches {
+    std::fs::read_to_string(path).map(|text| ModelSwitches::parse(&text)).unwrap_or_default()
+}
+
+/// Write `switches`, replacing the file whole.
+pub fn save_models(path: &Path, switches: &ModelSwitches) -> std::io::Result<()> {
     kael_shared::infrastructure::private_file::write_atomic(path, &switches.render())
 }
 

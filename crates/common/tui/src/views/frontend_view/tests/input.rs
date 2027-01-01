@@ -54,7 +54,7 @@ fn typing_a_slash_opens_the_menu_above_the_box_with_names_and_descriptions() {
     let f = render(&a, 80, Instant::now(), OFF);
     let s = f.rows.join("\n");
     let box_top = f.rows.iter().rposition(|r| r.starts_with("› /")).unwrap_or(0);
-    let selected = f.rows.iter().position(|r| r.starts_with("▸ Pin a model or provider") && r.ends_with(" /model")).unwrap_or(usize::MAX);
+    let selected = f.rows.iter().position(|r| r.starts_with("▸ Pin or toggle a model") && r.ends_with(" /model")).unwrap_or(usize::MAX);
     assert!(selected < box_top, "the menu sits above the box, the first command selected: {s}");
     assert!(f.rows[1].starts_with("━━ COMMANDS ─") && f.rows[1].ends_with(" ctrl p · or / in the box"), "the title set into a bright rule: {}", f.rows[1]);
     assert_eq!(f.rows[2], "MODEL & ROUTING", "rows sit under their group, no second filter row (the input shows what was typed): {s}");
@@ -63,7 +63,7 @@ fn typing_a_slash_opens_the_menu_above_the_box_with_names_and_descriptions() {
     let dashed = f.rows.iter().position(|r| r.starts_with('┄')).expect("a dashed rule before the detail");
     assert_eq!(f.rows[2..dashed].iter().filter(|r| r.starts_with("▸ ") || r.starts_with("  ")).count(), MENU_ROWS);
     assert_eq!(f.rows[dashed + 1], "/model [target]", "the detail names the selected command with its arguments: {s}");
-    assert_eq!(f.rows[dashed + 2], "Pin a model or provider, or auto to let the router choose", "the whole sentence, without backticks");
+    assert_eq!(f.rows[dashed + 2..dashed + 4].join(" "), "Pin a model or provider, auto to let the router choose, or <provider>:<model> on|off to enable or disable a model in routing", "the whole sentence over two rows, without backticks");
     assert!(f.rows[box_top - 1].starts_with("[↑↓] move   [⏎] run   [esc] close") && f.rows[box_top - 1].ends_with(&format!(" {} commands", crate::render::COMMANDS.len())), "keycaps and the count close the menu: {s}");
     assert!(f.rows[2..dashed].iter().all(|r| !r.contains('`') && display_width(r) <= 79), "short rows, no backticks: {s}");
     a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), Instant::now());

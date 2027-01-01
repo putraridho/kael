@@ -118,6 +118,10 @@ pub struct Runtime {
     switch_watch: Mutex<switching::SwitchWatch>,
     /// Where the switches are saved; `None` in tests and without a state directory.
     switches_path: Option<PathBuf>,
+    /// The models the person turned off, as last read from `model_switches_path`.
+    model_switch_watch: Mutex<switching::ModelSwitchWatch>,
+    /// Where the model switches are saved; `None` in tests and without a state directory.
+    model_switches_path: Option<PathBuf>,
     /// The machine: probes, probe cache, saved plan readings, Codex's plan, prepaid balances.
     host: Arc<dyn ProviderHost>,
 }
@@ -212,6 +216,8 @@ impl Runtime {
             late: None,
             switch_watch: Mutex::default(),
             switches_path: None,
+            model_switch_watch: Mutex::default(),
+            model_switches_path: None,
             host,
         }
     }

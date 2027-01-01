@@ -31,15 +31,17 @@ use crate::render::{display_width, strip_ansi, truncate_to_width};
 pub enum PickKey {
     Enter,
     Backspace,
+    Tab,
     Char(char),
 }
 
 impl PickKey {
-    /// How its keycap reads: `⏎`, `⌫`, `r`.
+    /// How its keycap reads: `⏎`, `⌫`, `tab`, `r`.
     pub fn cap(self) -> String {
         match self {
             PickKey::Enter => "⏎".into(),
             PickKey::Backspace => "⌫".into(),
+            PickKey::Tab => "tab".into(),
             PickKey::Char(c) => c.to_string(),
         }
     }

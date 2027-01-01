@@ -16,7 +16,7 @@ use kael_shared::ProviderId;
 use kael_turn::domain::effort::EffortSetting;
 use kael_turn::domain::team_choice::Grilling;
 
-pub(in crate::repl) use crate::render::picker::{Choice, Picker};
+pub(in crate::repl) use crate::render::picker::{Binding, Choice, PickAction, PickKey, Picker};
 pub(in crate::repl) use crate::render::sheet::{sheet_width, Group, Sheet, SheetRow as Row, Tone};
 use crate::render::width::pad_to_width as pad;
 
@@ -37,6 +37,7 @@ fn plan_meter(pct: u8, window: Option<&str>, lk: &Look) -> String {
 pub(in crate::repl) struct ModelFacts {
     pub spec: &'static catalog::ModelSpec,
     pub usable: bool,
+    pub off: bool,
 }
 
 /// One provider's models and how much of its plan is used.
@@ -68,6 +69,7 @@ fn pin_detail(pin: &Pin, providers: &[ProviderFacts]) -> String {
         Pin::Auto => "Each turn goes to the model that suits it, from the plans you can use.".to_string(),
         Pin::Provider(p) => format!("Any {p} model: the best one for each turn is chosen."),
         Pin::Model(p, id) => match providers.iter().flat_map(|f| &f.models).find(|m| m.spec.provider == *p && m.spec.id == id) {
+            Some(m) if m.off => format!("Every turn goes to {id} ({p}); it is turned off for routing."),
             Some(m) if m.usable => format!("Every turn goes to {id} ({p}), context up to {}.", human_count(m.spec.context_tokens)),
             Some(_) => format!("Every turn goes to {id} ({p}); it is not usable right now."),
             None => format!("Every turn goes to {id} ({p})."),
@@ -77,7 +79,7 @@ fn pin_detail(pin: &Pin, providers: &[ProviderFacts]) -> String {
 
 /// `/model`: auto, then each provider's models under its name, the plan meter on the
 /// group's first row, the pin's meaning below the dashed rule. Choosing one runs
-/// `/model <provider>:<model>`.
+/// `/model <provider>:<model>`, and `tab` turns a model on or off in routing.
 pub(in crate::repl) fn model_picker(pin: &Pin, providers: &[ProviderFacts], lk: &Look) -> Picker {
     let about_w = providers.iter().flat_map(|p| &p.models).map(|m| display_width(&model_about(m.spec))).max().unwrap_or(0) + 2;
     let choice = |to: Pin, name: &str, about: String| {
@@ -100,7 +102,20 @@ pub(in crate::repl) fn model_picker(pin: &Pin, providers: &[ProviderFacts], lk: 
                 None => about,
             };
             let to = Pin::Model(p.provider, m.spec.id.to_string());
-            choices.push(choice(to, m.spec.id, about).group(label.clone()).tone(if m.usable { Tone::Plain } else { Tone::Off }));
+            let toggle = format!("/model {}:{} {}", p.provider, m.spec.id, if m.off { "on" } else { "off" });
+            let toggle_detail = if m.off { "Turned off for routing; tab turns it back on." } else { "Tab turns it off for routing." };
+            let mut row = choice(to, m.spec.id, about)
+                .group(label.clone())
+                .tone(if m.usable && !m.off { Tone::Plain } else { Tone::Off })
+                .on(PickKey::Tab, PickAction::Run(toggle))
+                .detail(vec![
+                    pin_detail(&Pin::Model(p.provider, m.spec.id.to_string()), providers),
+                    toggle_detail.to_string(),
+                ]);
+            if m.off {
+                row = row.right("off");
+            }
+            choices.push(row);
         }
     }
     Picker {
@@ -110,9 +125,15 @@ pub(in crate::repl) fn model_picker(pin: &Pin, providers: &[ProviderFacts], lk: 
         choices,
         empty: "no model matches".into(),
         detail: vec![pin_detail(pin, providers)],
+        bindings: vec![Binding::hint(PickKey::Tab, "on/off")],
         enter: "use".into(),
         esc: "close".into(),
-        printed_keys: keys(&[("/model auto", "router picks"), ("/model <provider>", "any of its models"), ("/model <provider>:<model>", "this one")]),
+        printed_keys: keys(&[
+            ("/model auto", "router picks"),
+            ("/model <provider>", "any of its models"),
+            ("/model <provider>:<model>", "this one"),
+            ("/model <provider>:<model> on|off", "enable or disable"),
+        ]),
         ..Picker::default()
     }
 }
@@ -252,6 +273,7 @@ impl Repl {
     /// `/model` with no argument.
     pub(in crate::repl) fn show_model(&self) {
         let usable = self.engine.runtime.usable(self.now());
+        let model_switches = self.engine.runtime.model_switches();
         let providers: Vec<ProviderFacts> = kael_shared::ALL_PROVIDERS
             .into_iter()
             .map(|p| ProviderFacts {
@@ -259,7 +281,11 @@ impl Repl {
                 plan_used: self.engine.runtime.plan_utilization(p),
                 plan_window: self.engine.runtime.plan_usage(p).map(|u| crate::render::summary::window_name(&u.window)),
                 plan: self.engine.runtime.avail.iter().find(|a| a.provider == p).and_then(|a| a.plan.clone()).filter(|t| !t.trim().is_empty()),
-                models: catalog::models().iter().filter(|m| m.provider == p).map(|m| ModelFacts { spec: m, usable: usable.contains(m) }).collect(),
+                models: catalog::models()
+                    .iter()
+                    .filter(|m| m.provider == p)
+                    .map(|m| ModelFacts { spec: m, usable: usable.contains(m), off: model_switches.is_off(m.provider, m.id) })
+                    .collect(),
             })
             .collect();
         self.offer(model_picker(self.engine.pin(), &providers, &self.sheet_look()));
@@ -312,9 +338,18 @@ mod tests {
                 plan_used: Some(0.42),
                 plan_window: Some("5h".into()),
                 plan: Some("max 5x".into()),
-                models: vec![ModelFacts { spec: spec("claude-opus-5-5"), usable: true }, ModelFacts { spec: spec("claude-sonnet-5-5"), usable: true }],
+                models: vec![
+                    ModelFacts { spec: spec("claude-opus-5-5"), usable: true, off: false },
+                    ModelFacts { spec: spec("claude-sonnet-5-5"), usable: true, off: false },
+                ],
             },
-            ProviderFacts { provider: ProviderId::DeepSeek, plan_used: None, plan_window: None, plan: None, models: vec![ModelFacts { spec: spec("deepseek-v4-pro"), usable: false }] },
+            ProviderFacts {
+                provider: ProviderId::DeepSeek,
+                plan_used: None,
+                plan_window: None,
+                plan: None,
+                models: vec![ModelFacts { spec: spec("deepseek-v4-pro"), usable: false, off: false }],
+            },
         ];
         let pin = Pin::Model(ProviderId::Claude, "claude-opus-5-5".into());
         let text = model_sheet(&pin, &providers, 90, &plain());
@@ -339,19 +374,38 @@ Every turn goes to claude-opus-5-5 (claude), context up to 1M.
 
     #[test]
     fn choosing_a_model_runs_the_command_typing_it_would_and_says_what_it_means() {
-        use crate::render::picker::{PickAction, PickKey};
-        let providers = vec![ProviderFacts { provider: ProviderId::Claude, plan_used: None, plan_window: None, plan: None, models: vec![ModelFacts { spec: spec("claude-opus-5-5"), usable: true }] }];
+        let providers = vec![ProviderFacts {
+            provider: ProviderId::Claude,
+            plan_used: None,
+            plan_window: None,
+            plan: None,
+            models: vec![
+                ModelFacts { spec: spec("claude-opus-5-5"), usable: true, off: false },
+                ModelFacts { spec: spec("claude-haiku-5-5"), usable: false, off: true },
+            ],
+        }];
         let p = model_picker(&Pin::Auto, &providers, &plain());
         assert!(p.choices[0].current && p.placeholder.is_some(), "auto is now, and the long list filters");
+        assert_eq!(p.choices[0].action(PickKey::Tab), None, "auto has no on/off toggle");
         assert_eq!(p.choices[1].action(PickKey::Enter), Some(&PickAction::Run("/model claude:claude-opus-5-5".into())));
-        assert_eq!(p.choices[1].detail, ["Every turn goes to claude-opus-5-5 (claude), context up to 1M."]);
+        assert_eq!(p.choices[1].action(PickKey::Tab), Some(&PickAction::Run("/model claude:claude-opus-5-5 off".into())));
+        assert_eq!(p.choices[1].detail, ["Every turn goes to claude-opus-5-5 (claude), context up to 1M.", "Tab turns it off for routing."]);
         assert_eq!(p.choices[1].group.as_deref(), Some("claude"));
+        assert_eq!(p.choices[2].action(PickKey::Tab), Some(&PickAction::Run("/model claude:claude-haiku-5-5 on".into())));
+        assert_eq!(p.choices[2].right, "off");
+        assert_eq!(p.choices[2].tone, Tone::Off);
     }
 
     #[test]
     fn model_sheet_paints_the_meter_and_fades_what_cannot_run() {
         let lk = Look::with(Style::on(), ColorDepth::TrueColor, crate::render::look::DARK);
-        let providers = vec![ProviderFacts { provider: ProviderId::Codex, plan_used: Some(0.18), plan_window: None, plan: None, models: vec![ModelFacts { spec: spec("gpt-6.1-sol"), usable: false }] }];
+        let providers = vec![ProviderFacts {
+            provider: ProviderId::Codex,
+            plan_used: Some(0.18),
+            plan_window: None,
+            plan: None,
+            models: vec![ModelFacts { spec: spec("gpt-6.1-sol"), usable: false, off: false }],
+        }];
         let text = model_sheet(&Pin::Auto, &providers, 80, &lk);
         assert!(text.contains("\x1b[38;2;138;132;120m"), "faint row: {text:?}");
         assert!(strip_ansi(&text).contains("▸ auto"));

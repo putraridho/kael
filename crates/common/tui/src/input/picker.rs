@@ -97,7 +97,14 @@ impl PickerState {
             KeyCode::Esc => return Picked::Close,
             KeyCode::Char('c') if ctrl => return Picked::Close,
             KeyCode::Left => self.switch_tab(-1),
-            KeyCode::Right | KeyCode::Tab => self.switch_tab(1),
+            KeyCode::Right => self.switch_tab(1),
+            KeyCode::Tab => {
+                if self.picker.tabs.len() > 1 {
+                    self.switch_tab(1);
+                } else {
+                    return self.act(PickKey::Tab);
+                }
+            }
             KeyCode::BackTab => self.switch_tab(-1),
             KeyCode::Enter => return self.act(PickKey::Enter),
             KeyCode::Backspace if self.filters() && self.list.pop() => {}
@@ -235,5 +242,25 @@ mod tests {
         assert_eq!(s.on_key(&key(KeyCode::Char('n'))), Picked::Act(PickAction::Type("/permissions dir ".into())));
         s.on_key(&key(KeyCode::Right));
         assert_eq!(s.tab, 0, "the tabs go round");
+    }
+
+    #[test]
+    fn tab_toggles_when_there_are_no_tabs() {
+        let p = Picker {
+            choices: vec![
+                Choice::new("auto", "router", true).runs("/model auto"),
+                Choice::new("claude-opus-5-5", "top", false)
+                    .runs("/model claude:claude-opus-5-5")
+                    .on(PickKey::Tab, PickAction::Run("/model claude:claude-opus-5-5 off".into())),
+            ],
+            ..models()
+        };
+        let mut s = PickerState::new(p);
+        assert_eq!(s.on_key(&key(KeyCode::Tab)), Picked::Stay, "auto has no Tab action");
+        s.on_key(&key(KeyCode::Down));
+        assert_eq!(
+            s.on_key(&key(KeyCode::Tab)),
+            Picked::Act(PickAction::Run("/model claude:claude-opus-5-5 off".into()))
+        );
     }
 }

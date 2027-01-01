@@ -24,6 +24,19 @@ fn model_pins() {
     assert_eq!(parse("/model asks"), Command::ModelAsks { clear: false });
     assert_eq!(parse("/model asks clear"), Command::ModelAsks { clear: true });
     assert!(matches!(parse("/model asks everything"), Command::Invalid(m) if m.contains("/model asks [clear]")));
+    assert_eq!(
+        parse("/model codex:gpt-6.1-sol off"),
+        Command::SwitchModel { provider: ProviderId::Codex, model: "gpt-6.1-sol".into(), on: false }
+    );
+    assert_eq!(
+        parse("/model codex:gpt-6.1-sol ON"),
+        Command::SwitchModel { provider: ProviderId::Codex, model: "gpt-6.1-sol".into(), on: true }
+    );
+    assert_eq!(
+        parse("/model haiku off"),
+        Command::SwitchModel { provider: ProviderId::Claude, model: "claude-haiku-5-5".into(), on: false }
+    );
+    assert!(matches!(parse("/model codex off"), Command::Invalid(m) if m.contains("/providers codex off")));
 }
 
 #[test]
