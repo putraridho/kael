@@ -10,11 +10,13 @@ mod files;
 mod glob;
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use regex::{Regex, RegexBuilder};
+use regex::{bytes, Regex, RegexBuilder};
 
 pub const DEFAULT_MAX_PER_FILE: usize = 20;
 pub const DEFAULT_MAX_TOTAL: usize = 100;
@@ -99,7 +101,7 @@ OPTIONS:
     -V, --version             Print version
 
 Links, other git repositories and, outside git, hidden and build folders are not searched unless you
-name them. The search says which ones it left out.
+name them. Matches in binary files are not shown. Notes on stderr name what was left out.
 
 EXIT CODES: 0 matches, 1 no matches, 2 something could not be searched"
 }
@@ -209,12 +211,21 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
     Ok(CliAction::Run(opts))
 }
 
+fn source(opts: &GrepOptions, pattern: &str) -> String {
+    if opts.fixed_strings { regex::escape(pattern) } else { pattern.to_string() }
+}
+
 fn compile_regexes(opts: &GrepOptions) -> Result<Vec<Regex>, String> {
     let compile = |pattern: &String| {
-        let source = if opts.fixed_strings { regex::escape(pattern) } else { pattern.clone() };
-        RegexBuilder::new(&source).case_insensitive(opts.ignore_case).build().map_err(|e| format!("invalid pattern `{pattern}`: {e}"))
+        RegexBuilder::new(&source(opts, pattern)).case_insensitive(opts.ignore_case).build().map_err(|e| format!("invalid pattern `{pattern}`: {e}"))
     };
     opts.patterns.iter().map(compile).collect()
+}
+
+/// The patterns for a binary file as a whole, which only has to be known to hold a match.
+fn compile_for_binary(opts: &GrepOptions) -> Option<bytes::RegexSet> {
+    let sources = opts.patterns.iter().map(|pattern| source(opts, pattern));
+    bytes::RegexSetBuilder::new(sources).case_insensitive(opts.ignore_case).multi_line(true).build().ok()
 }
 
 /// Whether `pattern` has `escaped` right behind a backslash that is not itself escaped.
@@ -230,18 +241,19 @@ fn has_escape(pattern: &str, escaped: char) -> bool {
 
 /// What to say when nothing matched and a pattern may not mean here what it means elsewhere.
 fn hints(opts: &GrepOptions) -> Vec<String> {
-    let has = |escaped| !opts.fixed_strings && opts.patterns.iter().any(|pattern| has_escape(pattern, escaped));
     let mut hints = Vec::new();
-    if has('|') {
+    if !opts.fixed_strings && opts.patterns.iter().any(|pattern| has_escape(pattern, '|')) {
         hints.push(r"`\|` looks for the character `|`; write `|` to match either side".to_string());
     }
-    if has('n') || opts.patterns.iter().any(|pattern| pattern.contains('\n')) {
+    let breaks = |pattern: &String| has_escape(&pattern.replace(r"[^\n", ""), 'n');
+    if (!opts.fixed_strings && opts.patterns.iter().any(breaks)) || opts.patterns.iter().any(|pattern| pattern.contains('\n')) {
         hints.push("a match never spans two lines; give each line its own -e".to_string());
     }
     hints
 }
 
-/// The text of a file, or `None` when it is binary. Like `rg`, this reads UTF-16 that says it is.
+/// The text of a file, or `None` when it is binary. Like `rg`, this reads UTF-16 that says it is, and
+/// drops the mark that says so from the first line.
 fn text_of(bytes: &[u8]) -> Option<Cow<'_, str>> {
     let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| unit([pair[0], pair[1]])).collect();
@@ -250,6 +262,7 @@ fn text_of(bytes: &[u8]) -> Option<Cow<'_, str>> {
     match bytes {
         [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
         [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xEF, 0xBB, 0xBF, rest @ ..] if !rest[..rest.len().min(BINARY_PROBE_LEN)].contains(&0) => Some(String::from_utf8_lossy(rest)),
         _ if bytes[..bytes.len().min(BINARY_PROBE_LEN)].contains(&0) => None,
         _ => Some(String::from_utf8_lossy(bytes)),
     }
@@ -312,16 +325,18 @@ fn format_path(path: &Path) -> String {
 pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcome, String> {
     let regexes = compile_regexes(opts)?;
     let cwd = std::env::current_dir().unwrap_or_default();
-    let files::Listing { files, errors, notes } = files::collect_files(opts, &cwd)?;
-    let mut outcome = Outcome { found: false, errors, notes };
+    let mut listing = files::collect_files(opts, &cwd)?;
+    let mut outcome = Outcome { found: false, errors: std::mem::take(&mut listing.errors), notes: std::mem::take(&mut listing.notes) };
+    let for_binary = OnceCell::new();
+    let mut binary = BTreeSet::new();
 
     let mut total_shown = 0usize;
     let mut total_matches = 0usize;
     let mut matched_files = 0usize;
     let mut truncated = false;
 
-    for file in files {
-        let bytes = match fs::read(&file) {
+    for file in &listing.files {
+        let bytes = match fs::read(file) {
             Ok(bytes) => bytes,
             Err(e) => {
                 if e.kind() != io::ErrorKind::NotFound {
@@ -331,8 +346,9 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcom
             }
         };
         let Some(text) = text_of(&bytes) else {
-            if opts.paths.contains(&file) {
-                outcome.notes.push(format!("{}: not searched, it is a binary file", file.display()));
+            let regexes: &Option<bytes::RegexSet> = for_binary.get_or_init(|| compile_for_binary(opts));
+            if !opts.quiet && regexes.as_ref().is_some_and(|regexes| regexes.is_match(&bytes)) {
+                binary.insert(format_path(file));
             }
             continue;
         };
@@ -354,7 +370,7 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcom
             return Ok(outcome);
         }
 
-        let display_path = format_path(&file);
+        let display_path = format_path(file);
         if opts.files_with_matches {
             if opts.max_total > 0 && total_shown >= opts.max_total {
                 truncated = true;
@@ -439,6 +455,12 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcom
         .map_err(|e| e.to_string())?;
     }
 
+    if !binary.is_empty() {
+        outcome.notes.push(format!("matches in binary files are not shown: {}", files::some_of(&binary)));
+    }
+    if !opts.quiet {
+        outcome.notes.extend(listing.ignored(outcome.found));
+    }
     if !outcome.found {
         outcome.notes.extend(hints(opts));
     }

@@ -219,3 +219,13 @@ fn two_stars_within_a_name_exclude_no_more_than_in_rg() {
     assert!(allowed("", "src/sub/a.ts", &["src/**.ts"]), "one that includes looks further, so nothing is missed");
     assert!(!allowed("", "src/sub/a.ts", &["!src/**"]) && !allowed("", "src/sub/a.ts", &["!{lib,src/**}"]));
 }
+
+#[test]
+fn a_folder_may_hold_a_match_unless_its_globs_start_elsewhere() {
+    let may = |folder: &str, raw: &[&str]| globs(raw).may_fit_in("", folder);
+    assert!(may("gen", &[]) && may("gen", &["*.ts"]) && may("gen", &["**/x/*.ts"]) && may("gen", &["!src"]));
+    assert!(may("gen", &["gen/sub/*.ts"]) && may("gen/sub", &["gen/**"]) && may("gen", &["{gen,src}/*.ts"]));
+    assert!(!may("gen", &["src/**"]) && !may("gen", &["!gen"]) && !may("gen", &["!gen", "*.ts"]) && !may("gen", &["general/**"]));
+    assert!(globs(&["gen/**"]).ask_for("", "gen") && globs(&["a/gen/x.ts"]).ask_for("a", "gen"));
+    assert!(!globs(&["*.ts"]).ask_for("", "gen") && !globs(&["!gen/**"]).ask_for("", "gen") && !globs(&["general/**"]).ask_for("", "gen"));
+}

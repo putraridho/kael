@@ -1,6 +1,6 @@
 //! Which files a `kael-grep` search reads, and what it has to say about the ones it does not.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -12,11 +12,38 @@ use super::{format_path, GrepOptions};
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules"];
 
 /// The files to search. `errors` name what could not be looked at, and `notes` what was left out.
-#[derive(Debug, Default)]
 pub(super) struct Listing {
     pub(super) files: BTreeSet<PathBuf>,
     pub(super) errors: Vec<String>,
     pub(super) notes: Vec<String>,
+    globs: Globs,
+    /// The searched folders that git leaves ignored files out of, and where each is for the globs.
+    filtered: Vec<(PathBuf, String)>,
+}
+
+impl Listing {
+    /// Name what git ignores and the globs let in. A folder that is ignored whole is named when
+    /// nothing `matched`, and otherwise only when a glob asks for it.
+    pub(super) fn ignored(&self, matched: bool) -> Option<String> {
+        if matched && !self.globs.include_some() {
+            return None;
+        }
+        let mut names = BTreeSet::new();
+        for (root, base) in &self.filtered {
+            for (path, is_folder) in ignored_by_git(root) {
+                let inner = slashed(path.strip_prefix(root).unwrap_or(&path));
+                let fits = match is_folder {
+                    true if matched => self.globs.ask_for(base, &inner),
+                    true => self.globs.may_fit_in(base, &inner),
+                    false => self.globs.allow(base, &inner),
+                };
+                if fits {
+                    names.insert(format_path(&path));
+                }
+            }
+        }
+        (!names.is_empty()).then(|| format!("ignored, --no-ignore searches them too: {}", some_of(&names)))
+    }
 }
 
 /// What one searched folder holds. `links` are never followed: they can lead back to where they are, or
@@ -28,6 +55,8 @@ pub(super) struct Found {
     pub(super) links: Vec<PathBuf>,
     pub(super) closed: Vec<PathBuf>,
     pub(super) errors: Vec<String>,
+    /// Whether ignored files were left out by git.
+    pub(super) filtered: bool,
 }
 
 impl Found {
@@ -49,9 +78,9 @@ impl Found {
 /// when that is outside `cwd`.
 pub(super) fn collect_files(opts: &GrepOptions, cwd: &Path) -> Result<Listing, String> {
     let globs = Globs::parse(&opts.globs)?;
-    let mut listing = Listing::default();
+    let mut listing = Listing { files: BTreeSet::new(), errors: Vec::new(), notes: Vec::new(), globs, filtered: Vec::new() };
+    let globs = &listing.globs;
     let mut left_out = BTreeSet::new();
-    let mut ignored = BTreeSet::new();
     let mut ruled_out = false;
     for root in &opts.paths {
         let kind = match fs::metadata(root) {
@@ -83,22 +112,25 @@ pub(super) fn collect_files(opts: &GrepOptions, cwd: &Path) -> Result<Listing, S
         listing.errors.extend(found.errors);
         let base = slashed(&base);
         let inner = |path: &Path| slashed(path.strip_prefix(root).unwrap_or(path));
-        let held: BTreeSet<String> = found.files.iter().map(|file| inner(file)).collect();
-        ruled_out |= held.iter().any(|name| !globs.allow(&base, name));
-        listing.files.extend(found.files.into_iter().filter(|file| globs.allow(&base, &inner(file))));
-        let links = found.links.iter().filter(|link| leads_away(link, root, &held, &globs, &base, &inner(link)));
-        let closed = found.closed.iter().filter(|folder| !globs.excludes_folder(&base, &inner(folder)));
+        let mut held = BTreeSet::new();
+        for file in found.files {
+            let name = inner(&file);
+            if globs.allow(&base, &name) {
+                listing.files.insert(file);
+            } else {
+                ruled_out = true;
+            }
+            held.insert(name);
+        }
+        let links = found.links.iter().filter(|link| leads_away(link, root, &held, globs, &base, &inner(link)));
+        let closed = found.closed.iter().filter(|folder| globs.may_fit_in(&base, &inner(folder)) && !holds_some(&held, &inner(folder)));
         left_out.extend(links.chain(closed).map(|path| format_path(path)));
-        if globs.include_some() && !opts.no_ignore {
-            let fits = |file: &PathBuf| !held.contains(&inner(file)) && globs.allow(&base, &inner(file));
-            ignored.extend(ignored_files(root).into_iter().filter(fits).map(|file| format_path(&file)));
+        if found.filtered {
+            listing.filtered.push((root.clone(), base));
         }
     }
     if !left_out.is_empty() {
         listing.notes.push(format!("not searched, name one to search it: {}", some_of(&left_out)));
-    }
-    if !ignored.is_empty() {
-        listing.notes.push(format!("ignored, --no-ignore searches them too: {}", some_of(&ignored)));
     }
     if listing.files.is_empty() && listing.errors.is_empty() {
         let why = if ruled_out { ": no file fits the -g globs (one with a slash starts at the current folder, and ignored files need --no-ignore)" } else { "" };
@@ -107,7 +139,7 @@ pub(super) fn collect_files(opts: &GrepOptions, cwd: &Path) -> Result<Listing, S
     Ok(listing)
 }
 
-fn some_of(names: &BTreeSet<String>) -> String {
+pub(super) fn some_of(names: &BTreeSet<String>) -> String {
     const NAMED: usize = 3;
     let named: Vec<&str> = names.iter().take(NAMED).map(String::as_str).collect();
     let more = names.len().saturating_sub(NAMED);
@@ -115,20 +147,25 @@ fn some_of(names: &BTreeSet<String>) -> String {
     format!("{}{more}", named.join(", "))
 }
 
+/// Whether any of the files `held` is in `folder`.
+fn holds_some(held: &BTreeSet<String>, folder: &str) -> bool {
+    let start = if folder.is_empty() { String::new() } else { format!("{folder}/") };
+    held.range(start.clone()..).next().is_some_and(|name| name.starts_with(&start))
+}
+
 /// Whether the globs let the link `inner` in, and what it leads to is not among the files `held` in
 /// `root`, which are searched under their own names.
 fn leads_away(link: &Path, root: &Path, held: &BTreeSet<String>, globs: &Globs, base: &str, inner: &str) -> bool {
-    let Ok(kind) = fs::metadata(link) else { return false };
+    let kind = match fs::metadata(link) {
+        Ok(kind) => kind,
+        Err(e) => return e.kind() != io::ErrorKind::NotFound && globs.allow(base, inner),
+    };
     let target = match (fs::canonicalize(link), fs::canonicalize(root)) {
         (Ok(target), Ok(root)) => target.strip_prefix(root).map(slashed).ok(),
         _ => None,
     };
     if kind.is_dir() {
-        let holds_some = |folder: String| {
-            let start = if folder.is_empty() { folder } else { format!("{folder}/") };
-            held.range(start.clone()..).next().is_some_and(|name| name.starts_with(&start))
-        };
-        return !globs.excludes_folder(base, inner) && !target.is_some_and(holds_some);
+        return globs.may_fit_in(base, inner) && !target.is_some_and(|folder| holds_some(held, &folder));
     }
     kind.is_file() && globs.allow(base, inner) && !target.is_some_and(|file| held.contains(&file) && globs.allow(base, &file))
 }
@@ -165,13 +202,24 @@ fn tidy(path: &Path) -> PathBuf {
 /// that fetches what it lacks, so neither is used.
 fn git(dir: &Path, args: &[&str]) -> Option<Output> {
     let mut command = Command::new("git");
-    command.args(["-c", "core.fsmonitor=false", "-C"]).arg(dir).args(args).env("GIT_NO_LAZY_FETCH", "1").env("LC_ALL", "C");
+    command.args(["-c", "core.fsmonitor=false", "-C"]).arg(dir).args(args).env("LC_ALL", "C");
+    command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
     command.output().ok().filter(|out| out.status.success())
 }
 
+/// The paths that git printed, without those that would lead out of `dir`: git's index can name a
+/// file behind a folder that is a link by now, or, in a repository made to do harm, a step up.
 fn listed(dir: &Path, out: &Output) -> Vec<PathBuf> {
-    let full = |name: PathBuf| if dir == Path::new(".") { name } else { dir.join(name) };
-    out.stdout.split(|b| *b == 0).filter(|entry| !entry.is_empty()).map(|entry| full(path_from_bytes(entry))).collect()
+    let full = |name: &Path| if dir == Path::new(".") { name.to_path_buf() } else { dir.join(name) };
+    let mut links: HashMap<PathBuf, bool> = HashMap::new();
+    let mut stays_in = |name: &Path| {
+        name.components().all(|part| matches!(part, Component::Normal(_)))
+            && name.ancestors().skip(1).filter(|folder| !folder.as_os_str().is_empty()).all(|folder| {
+                !*links.entry(folder.to_path_buf()).or_insert_with(|| full(folder).is_symlink())
+            })
+    };
+    let names = out.stdout.split(|b| *b == 0).filter(|entry| !entry.is_empty()).map(path_from_bytes);
+    names.filter(|name| stays_in(name)).map(|name| full(&name)).collect()
 }
 
 /// The files that git tracks or would track under `dir`, or `None` outside a repository. In a folder
@@ -185,7 +233,7 @@ pub(super) fn git_ls_files(dir: &Path) -> Option<Found> {
         args.push("--exclude-standard");
     }
     let out = git(dir, &args)?;
-    let mut found = Found::default();
+    let mut found = Found { filtered: !ignored, ..Found::default() };
     let warnings = String::from_utf8_lossy(&out.stderr);
     found.errors.extend(warnings.lines().filter(|line| line.contains("could not open directory")).map(|line| format!("git: {line}")));
     for path in listed(dir, &out) {
@@ -195,10 +243,12 @@ pub(super) fn git_ls_files(dir: &Path) -> Option<Found> {
     Some(found)
 }
 
-/// The files under `dir` that git ignores one by one, without the folders that are ignored whole.
-fn ignored_files(dir: &Path) -> Vec<PathBuf> {
+/// What git ignores under `dir`, and whether each is a folder: one that is ignored whole stands for
+/// all that is in it.
+fn ignored_by_git(dir: &Path) -> Vec<(PathBuf, bool)> {
     let out = git(dir, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]);
-    out.map(|out| listed(dir, &out)).unwrap_or_default().into_iter().filter(|path| path.is_file() && !path.is_symlink()).collect()
+    let paths = out.map(|out| listed(dir, &out)).unwrap_or_default();
+    paths.into_iter().filter(|path| !path.is_symlink()).map(|path| (path.is_dir(), path)).map(|(is_folder, path)| (path, is_folder)).collect()
 }
 
 #[cfg(unix)]

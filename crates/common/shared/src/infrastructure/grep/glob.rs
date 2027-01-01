@@ -13,6 +13,8 @@ struct Rule {
     folders_only: bool,
     /// A glob without a slash looks at the name alone, at any depth.
     name_only: bool,
+    /// What every path it matches starts with.
+    start: String,
     regex: Regex,
 }
 
@@ -28,7 +30,8 @@ impl Rule {
         }
         let source = regex_source(glob, exclude).map_err(invalid)?;
         let regex = Regex::new(&source).map_err(|e| invalid(e.to_string()))?;
-        Ok(Self { exclude, folders_only, name_only, regex })
+        let start = glob.chars().take_while(|c| !r"*?[{\".contains(*c)).collect();
+        Ok(Self { exclude, folders_only, name_only, start, regex })
     }
 
     fn matches(&self, path: &str, is_folder: bool) -> bool {
@@ -57,9 +60,17 @@ impl Globs {
         self.decides(&join(base, inner), false).map_or(!self.includes, |rule| !rule.exclude)
     }
 
-    /// Whether a glob rules out the folder `inner` of `base`, or a folder on the way to it.
-    pub(super) fn excludes_folder(&self, base: &str, inner: &str) -> bool {
-        self.excludes_a_folder(base, &format!("{inner}/"))
+    /// Whether the folder `inner` of `base` may hold a file to search.
+    pub(super) fn may_fit_in(&self, base: &str, inner: &str) -> bool {
+        let folder = format!("{}/", join(base, inner));
+        let fits = |rule: &Rule| rule.name_only || rule.start.starts_with(&folder) || folder.starts_with(&rule.start);
+        !self.excludes_a_folder(base, &format!("{inner}/")) && (!self.includes || self.rules.iter().any(|rule| !rule.exclude && fits(rule)))
+    }
+
+    /// Whether a glob names the folder `inner` of `base`, or a place in it.
+    pub(super) fn ask_for(&self, base: &str, inner: &str) -> bool {
+        let folder = format!("{}/", join(base, inner));
+        self.rules.iter().any(|rule| !rule.exclude && !rule.name_only && rule.start.starts_with(&folder))
     }
 
     fn excludes_a_folder(&self, base: &str, inner: &str) -> bool {
