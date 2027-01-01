@@ -1,6 +1,7 @@
 //! The command line both `kael check` and the repository's `cargo xtask` run.
 
 pub mod comment_policy_cli;
+pub mod diff_slop_cli;
 pub mod feature_map_cli;
 
 /// What a check printed and the exit code it ends with.
@@ -44,6 +45,7 @@ impl Builtin {
                 [dir] if !dir.starts_with('-') => feature_map_cli::run(std::path::Path::new(dir)),
                 _ => Outcome::usage(format!("usage: {program} feature-map [dir]\n")),
             },
+            Builtin::DiffSlop => diff_slop_cli::run(args, project, &format!("{program} diff-slop")),
         }
     }
 }
