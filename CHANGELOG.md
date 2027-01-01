@@ -8,6 +8,14 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 - **A turn no longer hangs when the background process of its workers dies.** The planner now learns at once that no answer comes, where it waited until its time ran out.
 
+- **`kael-grep` no longer says "no matches" about files it never searched.** An AI takes that answer at its word, so a search that could not look somewhere now says so on stderr and exits 2; 1 means that it looked and found nothing.
+  - **Errors instead of silence:** a path that doesn't exist, a file or directory that can't be read, a `-g` glob that can't be read, and a search that comes to no files at all. A search without a match also says what it skips by design.
+  - **Files and `-g` globs now work as in `rg`,** through the same library: `*.{ts,tsx}` and `*.[ch]` match, a glob with a slash such as `src/**` starts at the current directory, the last glob that matches decides, and `!vendor` leaves out the whole directory.
+  - **Every pattern and path counts:** `-e foo -e bar` finds either, `kael-grep src -e foo` searches `src`, and a directory that `.gitignore` names, such as `gen/`, is searched when you name it. Git repositories inside the searched directory are searched too.
+  - **`--no-ignore` no longer hangs on directories that link back to themselves.** Links are not followed, so a search also stays inside the directory it was given.
+  - **Changed with the library:** a file that git tracks although `.gitignore` names it is now skipped, unless a `-g` glob fits it or you pass `--no-ignore`.
+  - A search no longer runs git, so a repository's own settings can't make it run a program. A byte-order mark no longer hides the start of a file from `^`, and grep's `foo\|bar` gets a hint when it finds nothing.
+
 - **Added mid-turn steering and queued-turn visibility in `kael party`, and gave `Everything` a dedicated non-blocking coordinator prompt.** Messages sent while a turn is running now steer steerable backends (Claude Code, Codex) immediately instead of waiting for the previous turn to finish; non-steerable turns display `· N queued` on the working line while follow-ups wait. `Everything` now uses a Chief-of-Staff prompt that dispatches long work to other party chats instead of blocking or running `[swarm]`/`[grill]` worktree workers inside itself, and `party_read` preserves up to 4,000 characters per message.
 
 - **Included Kael orchestration workers in `kael party`'s Sub-agents inspector (`/agents`, `Alt-A`) and made sidebar worker rows clickable to inspect them.** Workers now appear alongside native CLI sub-agents (labeled `worker · <model> · id <id>` with live activity and grilling/merged/failed status badges) and advertise `Alt-A agents` in the chat footer even when no native sub-agents ran.

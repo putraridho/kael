@@ -167,6 +167,7 @@ fn a_secret_is_not_shown_however_it_is_spelled() {
         "timeout 5 cat ~/.ssh/id_rsa",
         "cat < ~/.ssh/id_rsa",
         "grep -r x ~/.ssh/id_rsa",
+        "kael-grep ~/.ssh/id_rsa -e x",
         "grep -f$HOME/.netrc x",
         "base64 ~/.codex/auth.json",
         "cat ~/.codex/*",

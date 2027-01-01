@@ -15,7 +15,7 @@ fn run(items: &[&str]) -> GrepOptions {
 }
 
 fn with_pattern(pattern: &str) -> GrepOptions {
-    GrepOptions { pattern: pattern.to_string(), ..GrepOptions::default() }
+    GrepOptions { patterns: vec![pattern.to_string()], ..GrepOptions::default() }
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn default_limits_match_the_documented_constants() {
 #[test]
 fn every_positional_after_the_pattern_is_a_path() {
     let o = run(&["needle", "src", "tests", "docs/a.md"]);
-    assert_eq!(o.pattern, "needle");
+    assert_eq!(o.patterns, ["needle"]);
     assert_eq!(o.paths, vec![PathBuf::from("src"), PathBuf::from("tests"), PathBuf::from("docs/a.md")]);
 }
 
@@ -137,33 +137,33 @@ fn compatibility_flags_are_accepted_and_change_nothing() {
 #[test]
 fn dash_e_supplies_the_pattern_so_the_positional_becomes_a_path() {
     let o = run(&["-e", "foo", "src"]);
-    assert_eq!(o.pattern, "foo");
+    assert_eq!(o.patterns, ["foo"]);
     assert_eq!(o.paths, vec![PathBuf::from("src")]);
 }
 
 #[test]
 fn dash_e_allows_a_pattern_that_looks_like_a_flag() {
-    assert_eq!(run(&["-e", "-x"]).pattern, "-x");
-    assert_eq!(run(&["-e", "--flag"]).pattern, "--flag");
+    assert_eq!(run(&["-e", "-x"]).patterns, ["-x"]);
+    assert_eq!(run(&["-e", "--flag"]).patterns, ["--flag"]);
 }
 
 #[test]
 fn double_dash_ends_option_parsing() {
     let o = run(&["--", "-x", "dir"]);
-    assert_eq!(o.pattern, "-x");
+    assert_eq!(o.patterns, ["-x"]);
     assert_eq!(o.paths, vec![PathBuf::from("dir")]);
 }
 
 #[test]
 fn double_dash_after_the_pattern_makes_dashed_paths_literal() {
     let o = run(&["pat", "--", "-weird", "--also"]);
-    assert_eq!(o.pattern, "pat");
+    assert_eq!(o.patterns, ["pat"]);
     assert_eq!(o.paths, vec![PathBuf::from("-weird"), PathBuf::from("--also")]);
 }
 
 #[test]
 fn a_lone_dash_is_an_ordinary_pattern() {
-    assert_eq!(run(&["-"]).pattern, "-");
+    assert_eq!(run(&["-"]).patterns, ["-"]);
 }
 
 #[test]
@@ -235,14 +235,14 @@ fn a_cluster_may_end_in_a_detached_number() {
     let o = run(&["-iA", "3", "p"]);
     assert!(o.ignore_case);
     assert_eq!(o.after, 3);
-    assert_eq!(o.pattern, "p");
+    assert_eq!(o.patterns, ["p"]);
 }
 
 #[test]
 fn flags_and_positionals_can_interleave() {
     let o = run(&["pat", "-i", "src", "-g", "*.rs", "tests"]);
     assert!(o.ignore_case);
-    assert_eq!(o.pattern, "pat");
+    assert_eq!(o.patterns, ["pat"]);
     assert_eq!(o.paths, vec![PathBuf::from("src"), PathBuf::from("tests")]);
     assert_eq!(o.globs, vec!["*.rs"]);
 }
@@ -262,4 +262,18 @@ fn help_text_documents_every_flag() {
     ] {
         assert!(help.contains(needle), "help is missing {needle}");
     }
+}
+
+#[test]
+fn every_dash_e_counts_and_leaves_the_positionals_as_paths() {
+    let o = run(&["-e", "foo", "-e", "bar", "src"]);
+    assert_eq!(o.patterns, ["foo", "bar"]);
+    assert_eq!(o.paths, vec![PathBuf::from("src")]);
+}
+
+#[test]
+fn a_path_may_come_before_dash_e() {
+    let o = run(&["src", "-e", "foo", "--", "-odd"]);
+    assert_eq!(o.patterns, ["foo"]);
+    assert_eq!(o.paths, vec![PathBuf::from("src"), PathBuf::from("-odd")]);
 }

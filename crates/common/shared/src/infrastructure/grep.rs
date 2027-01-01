@@ -1,27 +1,30 @@
 //! `kael-grep`: fast, gitignore-aware, token-capped code search for models and humans.
 //!
-//! Respects `.gitignore` (via `git ls-files` inside a git repo, or skipping `.git`, `target`,
-//! `node_modules`, and hidden directories outside one), skips binary files, caps matches per
-//! file and overall, and truncates long lines so minified files never flood a model's context.
+//! Finds files with `rg`'s own library, so `.gitignore` and `-g` mean what they do there. Outside a git
+//! repository it skips `target`, `node_modules` and hidden directories. It also skips links and binary
+//! files, caps matches per file and overall, and truncates long lines so minified files never flood a
+//! model's context. A search that could not look somewhere never passes for "no matches" ([`Outcome`]).
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
+use ignore::overrides::{Override, OverrideBuilder};
+use ignore::WalkBuilder;
 use regex::{Regex, RegexBuilder};
 
 pub const DEFAULT_MAX_PER_FILE: usize = 20;
 pub const DEFAULT_MAX_TOTAL: usize = 100;
 pub const DEFAULT_MAX_LINE_CHARS: usize = 240;
 
-const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules"];
+const SKIP_DIRS: &[&str] = &["target", "node_modules"];
 const BINARY_PROBE_LEN: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrepOptions {
-    pub pattern: String,
+    /// A line matches when any of these does.
+    pub patterns: Vec<String>,
     pub paths: Vec<PathBuf>,
     pub ignore_case: bool,
     pub fixed_strings: bool,
@@ -40,7 +43,7 @@ pub struct GrepOptions {
 impl Default for GrepOptions {
     fn default() -> Self {
         Self {
-            pattern: String::new(),
+            patterns: Vec::new(),
             paths: vec![PathBuf::from(".")],
             ignore_case: false,
             fixed_strings: false,
@@ -77,8 +80,9 @@ OPTIONS:
     -F, --fixed-strings       Treat PATTERN as a literal substring
     -l, --files-with-matches  Print only paths of files with matches
     -c, --count               Print match count per file
-    -q, --quiet               Suppress output; exit 0 on match, 1 otherwise
-    -g, --glob <GLOB>         Include or exclude (!glob) files
+    -q, --quiet               Suppress output; exit 0 on any match
+    -g, --glob <GLOB>         Include or exclude (!glob) files, as in rg: *.{ts,tsx}, src/**;
+                              one with a slash starts at the current folder
     -A <N>                    Print N lines after each match
     -B <N>                    Print N lines before each match
     -C <N>                    Print N lines before and after each match
@@ -86,11 +90,17 @@ OPTIONS:
         --max-total <N>       Max total matches (default: 100, 0 = unlimited)
         --max-line <N>        Max chars per output line (default: 240, 0 = unlimited)
         --no-ignore           Include .gitignored and hidden directories
-    -e <PATTERN>              Explicit pattern (useful when starting with '-')
+    -e <PATTERN>              Explicit pattern (useful when starting with '-'); repeat it to
+                              match any of several
     -n, --line-number         Show line numbers (default, accepted for compatibility)
     -r, -R, --recursive       Search recursively (default, accepted for compatibility)
     -h, --help                Print help
-    -V, --version             Print version"
+    -V, --version             Print version
+
+Binary files are not searched, nor are links inside a directory. Outside a git repository, neither
+are hidden directories, target and node_modules, unless you name them or pass --no-ignore.
+
+EXIT CODES: 0 matches, 1 no matches, 2 something could not be searched"
 }
 
 fn next_val<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, String> {
@@ -105,19 +115,14 @@ fn parse_usize(val: &str, flag: &str) -> Result<usize, String> {
 /// Parse CLI arguments (without argv[0]).
 pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
     let mut opts = GrepOptions::default();
-    let mut pattern: Option<String> = None;
-    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut positionals: Vec<String> = Vec::new();
     let mut after_double_dash = false;
     let mut i = 0;
 
     while i < args.len() {
         let arg = &args[i];
         if after_double_dash {
-            if pattern.is_none() {
-                pattern = Some(arg.clone());
-            } else {
-                paths.push(PathBuf::from(arg));
-            }
+            positionals.push(arg.clone());
             i += 1;
             continue;
         }
@@ -132,7 +137,7 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
             "-q" | "--quiet" => opts.quiet = true,
             "-n" | "--line-number" | "-r" | "-R" | "--recursive" => {}
             "--no-ignore" => opts.no_ignore = true,
-            "-e" => pattern = Some(next_val(args, &mut i, "-e")?.to_string()),
+            "-e" => opts.patterns.push(next_val(args, &mut i, "-e")?.to_string()),
             "-g" | "--glob" => opts.globs.push(next_val(args, &mut i, arg)?.to_string()),
             "-A" => opts.after = parse_usize(next_val(args, &mut i, "-A")?, "-A")?,
             "-B" => opts.before = parse_usize(next_val(args, &mut i, "-B")?, "-B")?,
@@ -185,195 +190,132 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
                 }
             }
             s if s.starts_with("--") => return Err(format!("unknown option: {s}")),
-            positional => {
-                if pattern.is_none() {
-                    pattern = Some(positional.to_string());
-                } else {
-                    paths.push(PathBuf::from(positional));
-                }
-            }
+            positional => positionals.push(positional.to_string()),
         }
         i += 1;
     }
 
-    let Some(pat) = pattern else {
+    let mut positionals = positionals.into_iter();
+    if opts.patterns.is_empty() {
+        opts.patterns.extend(positionals.next());
+    }
+    if opts.patterns.is_empty() {
         return Err("missing PATTERN (run with --help for usage)".to_string());
-    };
-    opts.pattern = pat;
-    if !paths.is_empty() {
-        opts.paths = paths;
+    }
+    if positionals.len() > 0 {
+        opts.paths = positionals.map(PathBuf::from).collect();
     }
     Ok(CliAction::Run(opts))
 }
 
-fn compile_regex(opts: &GrepOptions) -> Result<Regex, String> {
-    let source = if opts.fixed_strings {
-        regex::escape(&opts.pattern)
-    } else {
-        opts.pattern.clone()
+fn compile_regexes(opts: &GrepOptions) -> Result<Vec<Regex>, String> {
+    let compile = |pattern: &String| {
+        let source = if opts.fixed_strings { regex::escape(pattern) } else { pattern.clone() };
+        RegexBuilder::new(&source).case_insensitive(opts.ignore_case).build().map_err(|e| format!("invalid pattern `{pattern}`: {e}"))
     };
-    RegexBuilder::new(&source)
-        .case_insensitive(opts.ignore_case)
-        .build()
-        .map_err(|e| format!("invalid pattern `{}`: {e}", opts.pattern))
+    opts.patterns.iter().map(compile).collect()
 }
 
-fn glob_matches(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    glob_rec(&p, &t)
+fn without_dot(path: &Path) -> &Path {
+    path.strip_prefix(".").unwrap_or(path)
 }
 
-fn glob_rec(p: &[char], t: &[char]) -> bool {
-    if p.is_empty() {
-        return t.is_empty();
+/// The `-g` globs. One with a slash starts at `cwd`, or at `root` when that is outside `cwd`.
+fn overrides(globs: &[String], root: &Path, cwd: &Path) -> Result<Override, String> {
+    let outside = without_dot(root).starts_with("..") || (root.is_absolute() && !root.starts_with(cwd));
+    let mut builder = OverrideBuilder::new(if outside { root } else { cwd });
+    for glob in globs {
+        builder.add(glob).map_err(|e| format!("invalid glob `{glob}`: {e}"))?;
     }
-    if p.len() >= 2 && p[0] == '*' && p[1] == '*' {
-        let mut rest = &p[2..];
-        if rest.first() == Some(&'/') {
-            rest = &rest[1..];
-        }
-        for i in 0..=t.len() {
-            if glob_rec(rest, &t[i..]) {
-                return true;
-            }
-        }
-        return false;
-    }
-    match p[0] {
-        '*' => {
-            for i in 0..=t.len() {
-                if glob_rec(&p[1..], &t[i..]) {
-                    return true;
+    builder.build().map_err(|e| e.to_string())
+}
+
+fn in_repository(dir: &Path) -> bool {
+    let holds_git = |dir: &Path| dir.join(".git").is_file() || dir.join(".git/HEAD").is_file();
+    fs::canonicalize(dir).is_ok_and(|dir| dir.ancestors().any(holds_git))
+}
+
+/// The files to search, and an error for each place that could not be looked at. Links are not
+/// followed: they can lead back to where they are, or out of the directory that was named.
+fn collect_files(opts: &GrepOptions) -> Result<(BTreeSet<PathBuf>, Vec<String>), String> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let (mut files, mut errors) = (BTreeSet::new(), Vec::new());
+    for root in &opts.paths {
+        let globs = overrides(&opts.globs, root, &cwd)?;
+        match fs::metadata(root) {
+            Ok(kind) if kind.is_dir() => {}
+            Ok(kind) if kind.is_file() => {
+                if !globs.matched(root, false).is_ignore() {
+                    files.insert(without_dot(root).to_path_buf());
                 }
-                if i < t.len() && t[i] == '/' {
-                    break;
-                }
-            }
-            false
-        }
-        '?' => !t.is_empty() && t[0] != '/' && glob_rec(&p[1..], &t[1..]),
-        c => !t.is_empty() && t[0] == c && glob_rec(&p[1..], &t[1..]),
-    }
-}
-
-fn path_allowed_by_globs(root: &Path, path: &Path, globs: &[String]) -> bool {
-    if globs.is_empty() {
-        return true;
-    }
-    let rel_path = path.strip_prefix(root).unwrap_or(path);
-    let rel = rel_path.to_string_lossy().replace('\\', "/");
-    let rel = rel.strip_prefix("./").unwrap_or(&rel);
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-
-    let mut has_positive = false;
-    let mut matched_positive = false;
-    for raw in globs {
-        let (neg, pat) = match raw.strip_prefix('!') {
-            Some(p) => (true, p),
-            None => (false, raw.as_str()),
-        };
-        let target = if pat.contains('/') { rel } else { file_name };
-        let hit = glob_matches(pat, target);
-        if neg {
-            if hit {
-                return false;
-            }
-        } else {
-            has_positive = true;
-            if hit {
-                matched_positive = true;
-            }
-        }
-    }
-    !has_positive || matched_positive
-}
-
-fn git_ls_files(dir: &Path) -> Option<Vec<PathBuf>> {
-    let probe = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .output()
-        .ok()?;
-    if !probe.status.success() {
-        return None;
-    }
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let mut files = Vec::new();
-    for entry in out.stdout.split(|b| *b == 0) {
-        if entry.is_empty() {
-            continue;
-        }
-        let s = String::from_utf8_lossy(entry);
-        let full = if dir == Path::new(".") {
-            PathBuf::from(s.as_ref())
-        } else {
-            dir.join(s.as_ref())
-        };
-        if full.is_file() {
-            files.push(full);
-        }
-    }
-    Some(files)
-}
-
-fn walk_dir(dir: &Path, no_ignore: bool, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let mut children: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
-    children.sort();
-    for path in children {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if path.is_dir() {
-            if !no_ignore && (SKIP_DIRS.contains(&name) || name.starts_with('.')) {
                 continue;
             }
-            walk_dir(&path, no_ignore, out);
-        } else if path.is_file() {
-            out.push(path);
+            Ok(_) => {
+                if root != Path::new("/dev/null") {
+                    errors.push(format!("{}: not a file or a directory", root.display()));
+                }
+                continue;
+            }
+            Err(e) => {
+                errors.push(format!("{}: {e}", root.display()));
+                continue;
+            }
+        }
+        let mut walk = WalkBuilder::new(root);
+        walk.standard_filters(!opts.no_ignore).hidden(false).ignore(false).overrides(globs);
+        if !opts.no_ignore {
+            let in_repository = in_repository(root);
+            walk.filter_entry(move |entry| {
+                let name = entry.file_name().to_string_lossy();
+                let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+                let skipped = name == ".git" || (is_dir && !in_repository && (SKIP_DIRS.contains(&&*name) || name.starts_with('.')));
+                entry.depth() == 0 || !skipped
+            });
+        }
+        for entry in walk.build() {
+            match entry {
+                Ok(entry) if entry.file_type().is_some_and(|kind| kind.is_file()) => {
+                    files.insert(without_dot(entry.path()).to_path_buf());
+                }
+                Ok(_) => {}
+                Err(e) => errors.push(e.to_string()),
+            }
         }
     }
+    if files.is_empty() && errors.is_empty() {
+        errors.push("no files were searched: none fits the -g globs, or all are ignored (--no-ignore searches those too)".to_string());
+    }
+    Ok((files, errors))
 }
 
-fn collect_files(opts: &GrepOptions) -> Vec<PathBuf> {
-    let mut seen = BTreeSet::new();
-    for root in &opts.paths {
-        if root.is_file() {
-            let parent = root.parent().unwrap_or_else(|| Path::new(""));
-            if path_allowed_by_globs(parent, root, &opts.globs) {
-                seen.insert(root.clone());
-            }
-            continue;
-        }
-        if !root.is_dir() {
-            continue;
-        }
-        let files = if !opts.no_ignore {
-            git_ls_files(root).unwrap_or_else(|| {
-                let mut v = Vec::new();
-                walk_dir(root, false, &mut v);
-                v
-            })
-        } else {
-            let mut v = Vec::new();
-            walk_dir(root, true, &mut v);
-            v
-        };
-        for file in files {
-            if path_allowed_by_globs(root, &file, &opts.globs) {
-                seen.insert(file);
-            }
+/// What a search came to. `errors` name what could not be searched, so that the answer may be
+/// missing matches; `notes` help with an answer of none.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    pub found: bool,
+    pub errors: Vec<String>,
+    pub notes: Vec<&'static str>,
+}
+
+impl Outcome {
+    /// 0 for matches, 1 for none, 2 when something could not be searched. As with `rg`, a quiet
+    /// search that matched is a 0 all the same.
+    pub fn exit_code(&self, quiet: bool) -> u8 {
+        match (self.found, self.errors.is_empty()) {
+            (true, _) if quiet => 0,
+            (_, false) => 2,
+            (found, true) => u8::from(!found),
         }
     }
-    seen.into_iter().collect()
+
+    /// The lines for stderr, with ten errors at most.
+    pub fn messages(&self) -> Vec<String> {
+        const SHOWN: usize = 10;
+        let more = self.errors.len().saturating_sub(SHOWN);
+        let more = (more > 0).then(|| format!("{more} more could not be searched"));
+        let errors = self.errors.iter().take(SHOWN).cloned().chain(more);
+        errors.chain(self.notes.iter().map(|note| note.to_string())).collect()
+    }
 }
 
 fn truncate_line(line: &str, max_chars: usize) -> String {
@@ -395,10 +337,10 @@ fn format_path(path: &Path) -> String {
 }
 
 /// Run `opts`, writing formatted matches to `out`.
-/// Returns `Ok(true)` if at least one match was found, `Ok(false)` if none.
-pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<bool, String> {
-    let re = compile_regex(opts)?;
-    let files = collect_files(opts);
+pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcome, String> {
+    let regexes = compile_regexes(opts)?;
+    let (files, errors) = collect_files(opts)?;
+    let mut outcome = Outcome { errors, ..Outcome::default() };
 
     let mut total_shown = 0usize;
     let mut total_matches = 0usize;
@@ -406,27 +348,37 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<bool, 
     let mut truncated = false;
 
     for file in files {
-        let Ok(bytes) = fs::read(&file) else { continue };
+        let bytes = match fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    outcome.errors.push(format!("{}: {e}", file.display()));
+                }
+                continue;
+            }
+        };
         let probe_len = bytes.len().min(BINARY_PROBE_LEN);
         if bytes[..probe_len].contains(&0) {
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let lines: Vec<&str> = text.lines().collect();
         let match_indices: Vec<usize> = lines
             .iter()
             .enumerate()
-            .filter_map(|(idx, line)| re.is_match(line).then_some(idx))
+            .filter_map(|(idx, line)| regexes.iter().any(|re| re.is_match(line)).then_some(idx))
             .collect();
 
         if match_indices.is_empty() {
             continue;
         }
+        outcome.found = true;
         matched_files += 1;
         total_matches += match_indices.len();
 
         if opts.quiet {
-            return Ok(true);
+            return Ok(outcome);
         }
 
         let display_path = format_path(&file);
@@ -483,7 +435,7 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<bool, 
             for &idx in chosen {
                 is_match[idx] = true;
                 let start = idx.saturating_sub(opts.before);
-                let end = (idx + opts.after + 1).min(lines.len());
+                let end = idx.saturating_add(opts.after).saturating_add(1).min(lines.len());
                 for flag in &mut printed[start..end] {
                     *flag = true;
                 }
@@ -514,7 +466,16 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<bool, 
         .map_err(|e| e.to_string())?;
     }
 
-    Ok(matched_files > 0)
+    if !outcome.found && outcome.errors.is_empty() && !opts.quiet {
+        outcome.notes.push(match opts.no_ignore {
+            true => "no match; links and binary files were not searched",
+            false => "no match; links, binary files and ignored files were not searched (--no-ignore adds the ignored ones)",
+        });
+        if !opts.fixed_strings && opts.patterns.iter().any(|pattern| pattern.contains(r"\|")) {
+            outcome.notes.push(r"`\|` looks for the character `|`; write `|` to match either side");
+        }
+    }
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -526,6 +487,7 @@ mod search_tests;
 mod tests {
     use super::*;
     use kael_testkit::scratch_dir::scratch_dir;
+    use std::process::Command;
 
     fn run_str(args: &[&str], dir: &Path) -> (bool, String) {
         let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -534,7 +496,7 @@ mod tests {
         };
         opts.paths = vec![dir.to_path_buf()];
         let mut buf = Vec::new();
-        let found = run_to_writer(&opts, &mut buf).unwrap();
+        let found = run_to_writer(&opts, &mut buf).unwrap().found;
         (found, String::from_utf8(buf).unwrap())
     }
 
@@ -550,7 +512,7 @@ mod tests {
         assert_eq!(opts.before, 2);
         assert_eq!(opts.after, 2);
         assert_eq!(opts.max_total, 50);
-        assert_eq!(opts.pattern, "fn main");
+        assert_eq!(opts.patterns, ["fn main"]);
         assert_eq!(opts.paths, vec![PathBuf::from("crates/")]);
     }
 
@@ -702,7 +664,7 @@ mod tests {
         assert!(parse(&["-g"]).unwrap_err().contains("missing value"));
         assert!(parse(&["-m", "abc", "x"]).unwrap_err().contains("invalid number"));
 
-        let opts = GrepOptions { pattern: "[unclosed".into(), ..GrepOptions::default() };
+        let opts = GrepOptions { patterns: vec!["[unclosed".into()], ..GrepOptions::default() };
         let mut buf = Vec::new();
         assert!(run_to_writer(&opts, &mut buf).unwrap_err().contains("invalid pattern"));
     }

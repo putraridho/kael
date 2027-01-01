@@ -25,13 +25,16 @@ fn main() -> ExitCode {
 
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
-    match run_to_writer(&opts, &mut out) {
-        Ok(found) => {
-            let _ = out.flush();
-            if found { ExitCode::SUCCESS } else { ExitCode::from(1) }
+    let result = run_to_writer(&opts, &mut out);
+    let _ = out.flush();
+    match result {
+        Ok(outcome) => {
+            for line in outcome.messages() {
+                eprintln!("kael-grep: {line}");
+            }
+            ExitCode::from(outcome.exit_code(opts.quiet))
         }
         Err(msg) => {
-            let _ = out.flush();
             eprintln!("kael-grep: {msg}");
             ExitCode::from(2)
         }
