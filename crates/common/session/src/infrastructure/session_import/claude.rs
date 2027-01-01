@@ -79,8 +79,9 @@ struct Attachment {
     rest: Value,
 }
 
-/// What an attachment calls a file whose text it has.
-const SHOWN_FILES: &[&str] = &["path", "filename", "filePath", "file_path", "planFilePath", "uri"];
+/// How the names end, in small letters, under which an attachment has the files that it shows:
+/// `filePath`, `planFilePath`, `inlinedImagePaths`.
+const SHOWN_FILES: &[&str] = &["path", "paths", "filename", "filenames", "uri", "uris"];
 /// Attachments with a text that no file is named for: what a hook, a server or a task in the
 /// background said.
 const SAID_BY_OTHERS: &[&str] = &["hook", "mcp_resource", "task_status", "mailbox"];
@@ -131,7 +132,9 @@ fn add_shown(turns: &mut TurnBuilder, shown: &Value) {
     match shown {
         Value::Array(all) => all.iter().for_each(|one| add_shown(turns, one)),
         Value::Object(all) => {
-            SHOWN_FILES.iter().filter_map(|key| all.get(*key)?.as_str()).for_each(|path| turns.showed_file(path));
+let names_files = |key: &str| SHOWN_FILES.iter().any(|end| key.to_ascii_lowercase().ends_with(end));
+            let shown = all.iter().filter(|(key, _)| names_files(key)).flat_map(|(_, one)| one.as_array().map_or(std::slice::from_ref(one), Vec::as_slice));
+            shown.filter_map(Value::as_str).for_each(|path| turns.showed_file(path));
             all.values().filter(|one| one.is_array() || one.is_object()).for_each(|one| add_shown(turns, one));
         }
         _ => {}
@@ -139,11 +142,11 @@ fn add_shown(turns: &mut TurnBuilder, shown: &Value) {
 }
 
 /// How the messages begin that the app writes in the person's place and that have nothing of a
-/// file: about commands of its own, what a picture is, to go on.
-const OF_THE_APP: &[&str] = &["Caveat: ", "<local-command-", "<command-", A_PICTURE, "Continue from where you left off"];
+/// file: about commands of its own, to go on.
+const OF_THE_APP: &[&str] = &["Caveat: ", "<local-command-", "<command-", "Continue from where you left off"];
 /// How it says what it did to a picture, and which file one is that was dropped into a message:
-/// `[Image: source: /p/a.png]`.
-const A_PICTURE: &str = "[Image: ";
+/// `[Image: source: /p/a.png]`, or `[Image source: /p/a.png]`.
+const A_PICTURE: [&str; 2] = ["[Image: ", "[Image source: "];
 /// How it says what an editor has open or selected, and the file of it.
 const IN_AN_EDITOR: &str = "<ide_";
 
@@ -262,7 +265,7 @@ impl ClaudeLine {
                 turns.cannot_see(SHELL_LINE);
             } else if text.starts_with("<task-notification>") {
                 turns.cannot_see("(a task in the background)");
-            } else if text.starts_with(A_PICTURE) {
+            } else if A_PICTURE.iter().any(|start| text.starts_with(start)) {
                 pictures(text).for_each(|path| turns.showed_file(path));
             } else if is_by_the_app && !OF_THE_APP.iter().any(|start| text.starts_with(start)) {
                 turns.cannot_see("(a skill, a hook or another agent)");
@@ -359,7 +362,7 @@ fn file_in_an_editor(text: &str) -> Option<&str> {
 
 /// The files of the pictures that a text of the app is about, one on each line.
 fn pictures(text: &str) -> impl Iterator<Item = &str> {
-    let sources = text.lines().filter_map(|line| line.trim().strip_prefix(A_PICTURE)?.strip_prefix("source: ")).map(|source| source.trim_end_matches(']'));
+    let sources = text.lines().filter_map(|line| line.trim().strip_prefix("[Image")?.split_once("source: ")).map(|(_, source)| source.trim_end_matches(']'));
     sources.flat_map(|source| [Some(source), source.split_once(", original ").map(|(path, _)| path)]).flatten()
 }
 

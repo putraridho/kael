@@ -107,9 +107,10 @@ fn what_claude_code_shows_the_model_itself_is_known_by_its_name() {
 #[test]
 fn a_picture_dropped_into_claude_code_is_known_by_its_name() {
     let dropped = |text: &str| json!({ "type": "user", "isMeta": true, "message": { "role": "user", "content": [{ "type": "text", "text": text }] } });
-    let parts = [dropped("[Image: source: /p/secrets/a b.png]"), dropped("[Image: source: /p/c.png, original 10x10, displayed at 5x5.]"), dropped("[Image: original 10x10, displayed at 5x5.]")];
-    let files = claude("files-dropped", &[vec![asks("what does it say")], parts.to_vec(), vec![says()]].concat()).files;
-    assert!(has(&files, "secrets/a b.png") && has(&files, "c.png") && files.unseen_by().is_none(), "{files:?}");
+    let parts = [dropped("[Image: source: /p/secrets/a b.png]"), dropped("[Image: source: /p/c.png, original 10x10, displayed at 5x5.]"), dropped("[Image: original 10x10, displayed at 5x5.]"), dropped("[Image source: /p/d.png]")];
+    let while_it_worked = json!({ "type": "attachment", "uuid": "q", "parentUuid": "a", "attachment": { "type": "queued_command", "commandMode": "prompt", "prompt": [{ "type": "text", "text": "[Image #1] and this" }, { "type": "image" }], "inlinedImagePaths": ["/p/secrets/e.png"] } });
+    let files = claude("files-dropped", &[vec![asks("what does it say")], parts.to_vec(), vec![while_it_worked, says()]].concat()).files;
+    assert!(has(&files, "secrets/a b.png") && ["c.png", "d.png", "secrets/e.png"].iter().all(|path| has(&files, path)) && files.unseen_by().is_none(), "{files:?}");
 }
 
 #[test]
