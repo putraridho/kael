@@ -33,8 +33,11 @@ fn a_glob_with_a_slash_starts_at_the_current_folder() {
     let whole = dir.join("src");
     let (code, out, _) = grep(&dir, &["-l", "-g", "src/**", "foo", &whole.to_string_lossy()]);
     assert_eq!((code, out.lines().count()), (0, 1), "{out}");
-    let (code, out, _) = grep(&dir.join("lib"), &["-l", "-g", "sub/**", "bar", "../src"]);
-    assert_eq!((code, out.as_str()), (0, "../src/sub/b.tsx\n"), "outside the current folder a glob starts at the searched one");
+    for root in ["../src", "./../src"] {
+        let (code, out, _) = grep(&dir.join("lib"), &["-l", "-g", "sub/**", "bar", root]);
+        assert_eq!((code, out.as_str()), (0, "../src/sub/b.tsx\n"), "outside the current folder a glob starts at the searched one");
+    }
+    assert_eq!(grep(&dir, &["-l", "foo", "./src/a.ts", "src"]).1, "src/a.ts\n", "one file, however it was named");
 }
 
 #[test]

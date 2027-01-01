@@ -80,7 +80,7 @@ OPTIONS:
     -F, --fixed-strings       Treat PATTERN as a literal substring
     -l, --files-with-matches  Print only paths of files with matches
     -c, --count               Print match count per file
-    -q, --quiet               Suppress output; exit 0 on match, 1 otherwise
+    -q, --quiet               Suppress output; exit 0 on any match
     -g, --glob <GLOB>         Include or exclude (!glob) files, as in rg: *.{ts,tsx}, src/**;
                               one with a slash starts at the current folder
     -A <N>                    Print N lines after each match
@@ -97,8 +97,8 @@ OPTIONS:
     -h, --help                Print help
     -V, --version             Print version
 
-Links and binary files inside a directory are not searched. Outside a git repository, neither are
-hidden directories, target and node_modules, unless you name them or pass --no-ignore.
+Binary files are not searched, nor are links inside a directory. Outside a git repository, neither
+are hidden directories, target and node_modules, unless you name them or pass --no-ignore.
 
 EXIT CODES: 0 matches, 1 no matches, 2 something could not be searched"
 }
@@ -216,9 +216,13 @@ fn compile_regexes(opts: &GrepOptions) -> Result<Vec<Regex>, String> {
     opts.patterns.iter().map(compile).collect()
 }
 
+fn without_dot(path: &Path) -> &Path {
+    path.strip_prefix(".").unwrap_or(path)
+}
+
 /// The `-g` globs. One with a slash starts at `cwd`, or at `root` when that is outside `cwd`.
 fn overrides(globs: &[String], root: &Path, cwd: &Path) -> Result<Override, String> {
-    let outside = root.starts_with("..") || (root.is_absolute() && !root.starts_with(cwd));
+    let outside = without_dot(root).starts_with("..") || (root.is_absolute() && !root.starts_with(cwd));
     let mut builder = OverrideBuilder::new(if outside { root } else { cwd });
     for glob in globs {
         builder.add(glob).map_err(|e| format!("invalid glob `{glob}`: {e}"))?;
@@ -242,7 +246,7 @@ fn collect_files(opts: &GrepOptions) -> Result<(BTreeSet<PathBuf>, Vec<String>),
             Ok(kind) if kind.is_dir() => {}
             Ok(kind) if kind.is_file() => {
                 if !globs.matched(root, false).is_ignore() {
-                    files.insert(root.clone());
+                    files.insert(without_dot(root).to_path_buf());
                 }
                 continue;
             }
@@ -271,7 +275,7 @@ fn collect_files(opts: &GrepOptions) -> Result<(BTreeSet<PathBuf>, Vec<String>),
         for entry in walk.build() {
             match entry {
                 Ok(entry) if entry.file_type().is_some_and(|kind| kind.is_file()) => {
-                    files.insert(entry.path().strip_prefix(".").unwrap_or(entry.path()).to_path_buf());
+                    files.insert(without_dot(entry.path()).to_path_buf());
                 }
                 Ok(_) => {}
                 Err(e) => errors.push(e.to_string()),

@@ -211,14 +211,15 @@ fn excluding_a_directory_excludes_what_is_in_it() {
 }
 
 #[test]
-fn walk_dir_skips_build_and_hidden_directories_but_not_hidden_files() {
+fn a_search_skips_build_and_hidden_directories_but_not_hidden_files() {
     let s = scratch_dir("grep", "walk");
     tree(&s);
     assert_eq!(listed(&["x"], &s), [".env", "a.txt", "sub/b.txt", "z.txt"]);
+    assert_eq!(listed(&["x", "-g", "**"], &s), [".env", "a.txt", "sub/b.txt", "z.txt"], "a glob opens no hidden directory");
 }
 
 #[test]
-fn walk_dir_with_no_ignore_visits_everything_in_sorted_order() {
+fn no_ignore_visits_everything_in_sorted_order() {
     let s = scratch_dir("grep", "walk_all");
     tree(&s);
     assert_eq!(
