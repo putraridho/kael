@@ -32,6 +32,13 @@ CREATE TABLE IF NOT EXISTS schedule_marks (
     id   TEXT PRIMARY KEY,
     slot INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_reports (
+    key  TEXT NOT NULL,
+    told TEXT NOT NULL,
+    due  TEXT,
+    said TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (key, told)
+);
 CREATE TABLE IF NOT EXISTS task_messages (
     id   INTEGER PRIMARY KEY AUTOINCREMENT,
     key  TEXT NOT NULL,
@@ -183,15 +190,76 @@ pub fn unfinished_messages(state_dir: &Path, key: &str) -> std::io::Result<Vec<(
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(std::io::Error::other)
 }
 
-/// Marks task `key` stopped if it still has `status`. `false` when it has another by now.
-pub fn mark_stopped(state_dir: &Path, key: &str, status: &str) -> std::io::Result<bool> {
+/// How a task is going, to be told in the chat that started it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub key: String,
+    pub title: String,
+    pub status: String,
+    pub said: String,
+}
+
+/// Chat `told` is told how task `key` goes, until [`unwatch`].
+pub fn watch(state_dir: &Path, key: &str, told: &str) -> std::io::Result<()> {
     let conn = session_db::open(state_dir)?;
-    conn.execute("UPDATE tasks SET status = 'stopped' WHERE key = ?1 AND status = ?2", params![key, status]).map(|n| n > 0).map_err(std::io::Error::other)
+    conn.execute("INSERT OR REPLACE INTO task_reports (key, told) VALUES (?1, ?2)", params![key, told]).map(|_| ()).map_err(std::io::Error::other)
+}
+
+pub fn unwatch(state_dir: &Path, key: &str) -> std::io::Result<()> {
+    let conn = session_db::open(state_dir)?;
+    conn.execute("DELETE FROM task_reports WHERE key = ?1", params![key]).map(|_| ()).map_err(std::io::Error::other)
+}
+
+/// Whether any chat is told how task `key` goes.
+pub fn watched(state_dir: &Path, key: &str) -> std::io::Result<bool> {
+    let conn = session_db::open(state_dir)?;
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM task_reports WHERE key = ?1)", params![key], |r| r.get(0)).map_err(std::io::Error::other)
+}
+
+/// What is to be told of task `key` next; `None` takes it back.
+pub fn set_due(state_dir: &Path, key: &str, status: Option<&str>, said: &str) -> std::io::Result<()> {
+    let conn = session_db::open(state_dir)?;
+    conn.execute("UPDATE task_reports SET due = ?2, said = ?3 WHERE key = ?1", params![key, status, said]).map(|_| ()).map_err(std::io::Error::other)
+}
+
+/// Takes what is to be told in chat `told`, in the order of the tasks' last changes, so that one process
+/// tells it once. A task may go on by itself, and is told again then; a resolved one is not.
+pub fn take_due(state_dir: &Path, told: &str) -> std::io::Result<Vec<Report>> {
+    let mut conn = session_db::open(state_dir)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(std::io::Error::other)?;
+    let due = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT r.key, t.title, r.due, r.said FROM task_reports r JOIN tasks t ON t.key = r.key
+                 WHERE r.told = ?1 AND r.due IS NOT NULL AND t.grp != 'resolved' ORDER BY t.updated_ms, r.key",
+            )
+            .map_err(std::io::Error::other)?;
+        let rows = stmt
+            .query_map(params![told], |r| Ok(Report { key: r.get(0)?, title: r.get(1)?, status: r.get(2)?, said: r.get(3)? }))
+            .map_err(std::io::Error::other)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(std::io::Error::other)?
+    };
+    tx.execute("UPDATE task_reports SET due = NULL WHERE told = ?1", params![told]).map_err(std::io::Error::other)?;
+    tx.commit().map_err(std::io::Error::other)?;
+    Ok(due)
+}
+
+/// Marks task `key` stopped if it still has `status`. `false` when it has another by now. An end that is
+/// still to be told stays as it is.
+pub fn mark_stopped(state_dir: &Path, key: &str, status: &str) -> std::io::Result<bool> {
+    let mut conn = session_db::open(state_dir)?;
+    let tx = conn.transaction().map_err(std::io::Error::other)?;
+    let marked = tx.execute("UPDATE tasks SET status = 'stopped' WHERE key = ?1 AND status = ?2", params![key, status]).map_err(std::io::Error::other)? > 0;
+    if marked {
+        tx.execute("UPDATE task_reports SET due = 'stopped', said = '' WHERE key = ?1 AND (due IS NULL OR due = 'waiting for you')", params![key]).map_err(std::io::Error::other)?;
+    }
+    tx.commit().map_err(std::io::Error::other)?;
+    Ok(marked)
 }
 
 /// Deletes what the other tables hold of task `key`.
 fn delete_rest(tx: &rusqlite::Transaction<'_>, key: &str) -> std::io::Result<()> {
-    for table in ["task_modes", "task_messages"] {
+    for table in ["task_modes", "task_messages", "task_reports"] {
         tx.execute(&format!("DELETE FROM {table} WHERE key = ?1"), params![key]).map_err(std::io::Error::other)?;
     }
     Ok(())

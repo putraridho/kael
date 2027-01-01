@@ -260,6 +260,8 @@ Orchestration lets a **planner** split large multi-part requests across parallel
 
 `Ctrl-B` (or `/board` when piped) shows the board: every task, grouped into Important, Suggested and Resolved. `Enter` opens a task, `n` starts one, `r` resolves or reopens it. Questions and tool approvals show in every terminal on the task, and any of them can answer. The daemon keeps a task's workers running with every terminal closed and tells you (desktop notification, or `ntfy` with `KAEL_NTFY_URL`) when a task needs you. With a terminal open, that terminal rings its bell instead, and a question that waits for a minute sends the notification too.
 
+`Everything` (`e` on the board) hands work out to other tasks. When one of those ends, fails or needs you, a line in `Everything` says so, unless you have that task open or went on with it, stopped or resolved it. The lines aren't part of the saved conversation: ask `Everything` about a task and it looks the task up.
+
 If the background process ends in the middle of a turn (a crash, a restart of the computer), the task reads `stopped`. Open it to see the messages that were not finished; `↑` gets one back to send it again.
 
 ### Browser view (watch-only)

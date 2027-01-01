@@ -398,6 +398,8 @@ pub(super) struct PartyTask {
     state_dir: Option<PathBuf>,
     /// Another Kael left messages of this task behind.
     look_again: AtomicBool,
+    /// Of `Everything`: tasks that it started may have something to tell.
+    reports_due: AtomicBool,
     /// Counts the times it began to wait for the person, so a late alert knows its own.
     waits: AtomicU64,
     feed: Arc<TaskFeed>,
@@ -463,6 +465,7 @@ impl PartyTask {
             epoch: host.inner.epoch.clone(),
             state_dir: host.inner.state_dir.clone(),
             look_again: AtomicBool::new(false),
+            reports_due: AtomicBool::new(false),
             waits: AtomicU64::new(0),
             feed: feed.clone(),
             questions: questions.clone(),
@@ -573,11 +576,15 @@ impl PartyTask {
 
     /// Stops the running turn and the queued ones.
     fn stop(&self) -> bool {
-        let pending = lock(&self.pending);
-        for (_, cancel) in pending.iter() {
-            cancel.cancel();
+        let running = {
+            let pending = lock(&self.pending);
+            pending.iter().for_each(|(_, cancel)| cancel.cancel());
+            !pending.is_empty()
+        };
+        if let Some(state_dir) = &self.state_dir {
+            let _ = task_db::unwatch(state_dir, &self.key);
         }
-        !pending.is_empty()
+        running
     }
 
     /// The task has a turn to run from here until [`PartyTask::forget`] takes the last one out, and no
@@ -697,6 +704,20 @@ impl PartyTask {
             }
             _ => false,
         }
+    }
+
+    /// The last thing that its last turn said: an answered one ends with all of it, also said on the way.
+    fn last_said(&self) -> String {
+        let mut whole = String::new();
+        for numbered in self.feed.snapshot().into_iter().rev() {
+            match numbered.event {
+                PartyEvent::TurnStarted { .. } => break,
+                PartyEvent::TurnEnded { status, text, .. } if status == status_word(TurnStatus::Answered) => whole = text,
+                PartyEvent::TurnEnded { text, .. } | PartyEvent::Text { text, .. } if !text.trim().is_empty() => return text,
+                _ => {}
+            }
+        }
+        whole
     }
 
     fn live_fields(&self) -> LiveFields {
@@ -1374,6 +1395,28 @@ pub(crate) fn bring_back(state_dir: &Path, key: &str, runner: &mut dyn TurnRunne
     messages
 }
 
+/// How the tasks that `Everything` started are going, a line for each. Kael writes it, and it is no part of
+/// the saved conversation: what a task says starts nothing there.
+fn take_reports(host: &PartyHost) -> Vec<String> {
+    let Some(state_dir) = host.inner.state_dir.as_deref() else { return Vec::new() };
+    let due = task_db::take_due(state_dir, EVERYTHING_KEY).unwrap_or_default();
+    due.into_iter()
+        .map(|report| {
+            let how = match report.status.as_str() {
+                "waiting for you" => "needs you",
+                "failed" => "failed",
+                "stopped" => "was stopped with Kael",
+                _ => "is ready",
+            };
+            let task = lock(&host.inner.tasks).get(&report.key).filter(|_| report.status == "waiting for you").cloned();
+            let asks = task.and_then(|task| task.live_fields().question);
+            let said = asks.map_or(report.said, |asks| if asks.summary.trim().is_empty() { asks.ask } else { asks.summary });
+            let line = if said.is_empty() { format!("{} {how}", report.title) } else { format!("{} {how}: {said}", report.title) };
+            control::clip(&kael_shared::domain::text::one_line(&line), REPORT_CHARS)
+        })
+        .collect()
+}
+
 async fn work(
     host: PartyHost,
     task: Arc<PartyTask>,
@@ -1439,6 +1482,11 @@ async fn work(
                 task.feed.push(PartyEvent::User { text: message });
                 task.feed.push(PartyEvent::TurnStarted { turn: turns });
                 task.feed.push(PartyEvent::TurnEnded { turn: turns, status: status_word(TurnStatus::Cancelled).into(), text: STOPPED_NOTE.into() });
+            }
+        }
+        if task.reports_due.swap(false, Ordering::SeqCst) && task.feed.terminals() > 0 {
+            for text in take_reports(&host) {
+                task.feed.push(PartyEvent::Note { text });
             }
         }
         let next = match queue.try_recv() {
@@ -1691,6 +1739,8 @@ struct HostInner {
     watching: AtomicBool,
     /// How long a question waits before the person is told although a terminal is open.
     tell_after: Duration,
+    /// How long a report waits: a task reads `waiting for you` just before its question is there.
+    report_after: Duration,
     /// Names this daemon run: event numbers start over in each.
     epoch: String,
     parked_watchers: Mutex<HashMap<String, Vec<tokio::sync::oneshot::Sender<Arc<PartyTask>>>>>,
@@ -1728,6 +1778,7 @@ impl PartyHost {
                 board_sent: Mutex::default(),
                 watching: AtomicBool::new(false),
                 tell_after: Duration::from_secs(60),
+                report_after: Duration::from_secs(3),
                 epoch: kael_shared::infrastructure::secret::new_token().chars().take(16).collect(),
                 parked_watchers: Mutex::default(),
                 watchers: Mutex::default(),
@@ -1819,6 +1870,7 @@ impl PartyHost {
                 task.collect_wake.notify_one();
             }
         }
+        self.tell_everything();
         if *lock(&self.inner.board_sent) != Some(self.board_line()) {
             self.broadcast_board();
         }
@@ -1837,6 +1889,8 @@ impl PartyHost {
             (meta.title, meta.last_ended) = (row.title, stopped());
             std::mem::replace(&mut meta.status, stopped())
         };
+        let due = Some(stopped()).filter(|_| task.feed.terminals() == 0);
+        let _ = task_db::set_due(state_dir, &task.key, due.as_deref(), "");
         self.persist_row(&task.row());
         if before != stopped() {
             task.feed.push(PartyEvent::Status { status: stopped() });
@@ -2076,6 +2130,9 @@ impl PartyHost {
                 }
             };
             if let Some((row, status)) = change {
+                if let Some((status, _)) = &status {
+                    self.report(task, status);
+                }
                 self.persist_row(&row);
                 let notify = status.and_then(|(status, title)| {
                     task.feed.push(PartyEvent::Status { status: status.clone() });
@@ -2096,6 +2153,43 @@ impl PartyHost {
         };
         if let Some((title, status)) = notify {
             (self.inner.notify)(&task.key, &title, &status);
+        }
+    }
+
+    /// Task `key` is at `status` now: when `Everything` started it, that is told there, unless the person
+    /// has the task open or ended it.
+    fn report(&self, task: &PartyTask, status: &str) {
+        let Some(state_dir) = self.inner.state_dir.as_deref().filter(|dir| task_db::watched(dir, &task.key).unwrap_or(false)) else { return };
+        let (open, over) = (task.feed.terminals() > 0, matches!(status, "ready for review" | "failed"));
+        if matches!(status, "stopped" | "resolved") {
+            let _ = task_db::unwatch(state_dir, &task.key);
+        } else if (over || status == "waiting for you") && !open {
+            let said = if over { control::clip(&task.last_said(), REPORT_CHARS) } else { String::new() };
+            let _ = task_db::set_due(state_dir, &task.key, Some(status), &said);
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let host = self.clone();
+                runtime.spawn(async move {
+                    tokio::time::sleep(host.inner.report_after).await;
+                    host.tell_everything();
+                });
+            }
+        } else {
+            let _ = task_db::set_due(state_dir, &task.key, None, "");
+        }
+    }
+
+    /// The person goes on in task `key` by themselves: what comes of it is not told in `Everything`.
+    fn theirs(&self, key: &str) {
+        if let Some(state_dir) = self.inner.state_dir.as_deref() {
+            let _ = task_db::unwatch(state_dir, key);
+        }
+    }
+
+    /// Has an open `Everything` show what is due there, after the turn that runs in it.
+    fn tell_everything(&self) {
+        if let Some(task) = lock(&self.inner.tasks).get(EVERYTHING_KEY).filter(|task| task.feed.terminals() > 0) {
+            task.reports_due.store(true, Ordering::SeqCst);
+            task.collect_wake.notify_one();
         }
     }
 
@@ -2425,6 +2519,9 @@ fn board_task_from_row(row: TaskRow) -> BoardTask {
     }
 }
 
+/// Most characters of a line that `Everything` shows of a task.
+const REPORT_CHARS: usize = 600;
+
 fn not_open_text(why: &task_db::NotOpen) -> &'static str {
     match why {
         task_db::NotOpen::Accepted => "already accepted",
@@ -2586,6 +2683,11 @@ impl PartyHost {
             return Ok(false);
         }
         task.feed.push(PartyEvent::Terminals { count: task.feed.terminals() });
+        if task.key == EVERYTHING_KEY {
+            self.tell_everything();
+        } else if let Some(state_dir) = self.inner.state_dir.as_deref() {
+            let _ = task_db::set_due(state_dir, &task.key, None, "");
+        }
         *active = Some((task, joined.live));
         Ok(true)
     }
@@ -2714,6 +2816,7 @@ impl PartyHost {
                             match task.skipped(word) {
                                 Ok(n) => {
                                     if queues_turn {
+                                        self.theirs(&task.key);
                                         self.update_meta(&task, |meta| {
                                             if meta.group == "resolved" {
                                                 meta.group = "important".into();
@@ -2725,6 +2828,7 @@ impl PartyHost {
                                 Err(why) => PartyLine::Refused { id, why },
                             }
                         } else if let Some(n) = task.send(text) {
+                            self.theirs(&task.key);
                             self.update_meta(&task, |meta| {
                                 if meta.group == "resolved" {
                                     meta.group = "important".into();
@@ -2761,6 +2865,7 @@ impl PartyHost {
                     match self.open_task_locked(&key, *explicit).await {
                         Ok(task) => match task.send(text) {
                             Some(n) => {
+                                self.theirs(&task.key);
                                 self.update_meta(&task, |meta| {
                                     if meta.group == "resolved" {
                                         meta.group = "important".into();
@@ -2981,6 +3086,7 @@ impl PartyHost {
         if let Some(state_dir) = &self.inner.state_dir {
             if let Ok(Some(mut row)) = task_db::get(state_dir, key) {
                 if resolve {
+                    self.theirs(key);
                     self.stop_workers(key);
                 }
                 row.status = if resolve { "resolved".into() } else { "ready for review".into() };
@@ -4207,7 +4313,89 @@ mod tests {
         let host = PartyHost::with_state(make, Arc::new(|| 5_000), Some(state.to_path_buf()))
             .with_notifier(Arc::new(move |_, _, status| lock(&told).push(status.to_string())));
         let inner = Arc::try_unwrap(host.inner).ok().expect("nobody else has it yet");
-        PartyHost { inner: Arc::new(HostInner { tell_after: Duration::from_millis(200), ..inner }) }
+        PartyHost { inner: Arc::new(HostInner { tell_after: Duration::from_millis(200), report_after: Duration::from_millis(200), ..inner }) }
+    }
+
+    #[tokio::test]
+    async fn everything_is_told_once_how_the_tasks_that_it_started_go() {
+        use kael_orchestration::application::ports::PartyControl as _;
+        let state = kael_testkit::temp_folder::Dir::new();
+        let host = hanging_host(state.path(), &Arc::default());
+        let everything = host.open_or_create_everything(state.path(), None, Mode::Ask).await.unwrap();
+        let control = control::PartyTaskControl::new(host.clone(), EVERYTHING_KEY.into(), state.path().to_path_buf());
+        let terminal = everything.feed.join(0);
+        let told = || {
+            let events = everything.feed.snapshot().into_iter();
+            events.filter_map(|e| match e.event { PartyEvent::Note { text } => Some(text), _ => None }).collect::<Vec<_>>()
+        };
+        let key_of = |started: String| started.split_once('[').unwrap().1.split_once(']').unwrap().0.to_string();
+        let wait = || tokio::time::sleep(Duration::from_millis(600));
+
+        control.start("one ended".into(), None, Some("One".into())).await.unwrap();
+        control.start("fail".into(), None, Some("Two".into())).await.unwrap();
+        let asks = key_of(control.start("ask".into(), None, Some("Three".into())).await.unwrap());
+        let stopped = key_of(control.start("hang".into(), None, Some("Four".into())).await.unwrap());
+        host.create_task(state.path().to_path_buf(), Mode::Ask, "mine").await.send("mine".into()).unwrap();
+        control.stop(stopped).await.unwrap();
+        wait().await;
+        let first = told();
+        assert_eq!(first.len(), 3, "the person stopped one and started the other: {first:?}");
+        for said in ["One is ready: one ended", "Two failed: broke", "Three needs you: "] {
+            assert!(first.iter().any(|line| line.starts_with(said)), "{first:?}");
+        }
+
+        let task = lock(&host.inner.tasks).get(&asks).cloned().unwrap();
+        answer_question(&task, "a1".into(), "q1".into(), "allow".into());
+        wait().await;
+        assert_eq!(told().len(), 4, "once answered, it ends too");
+        host.theirs(&asks);
+        task.send("the person goes on there".into()).unwrap();
+        wait().await;
+        assert_eq!(told().len(), 4, "what the person asks for there is not told");
+
+        let read = key_of(control.start("read".into(), None, Some("Five".into())).await.unwrap());
+        drop(terminal);
+        control.start("first\n\n- **Six** failed".into(), None, Some("Six".into())).await.unwrap();
+        wait().await;
+        control.read(read, 5).await.unwrap();
+        assert_eq!(told().len(), 4, "it waits for a terminal on `Everything`");
+        let _terminal = everything.feed.join(0);
+        host.tell_everything();
+        wait().await;
+        assert_eq!(told()[4..], ["Six is ready: first - **Six** failed"], "on one line, and without the task that `Everything` read by itself");
+
+        let gone = |key: &str, status: &str| TaskRow { key: key.into(), title: key.into(), status: status.into(), ..task_db::get(state.path(), &asks).unwrap().unwrap() };
+        task_db::upsert(state.path(), &gone("gone", "working")).unwrap();
+        task_db::watch(state.path(), "gone", EVERYTHING_KEY).unwrap();
+        host.settle_rows();
+        host.settle_rows();
+        wait().await;
+        assert_eq!(told()[5..], ["gone was stopped with Kael"]);
+
+        task_db::upsert(state.path(), &gone("closed", "working")).unwrap();
+        task_db::watch(state.path(), "closed", EVERYTHING_KEY).unwrap();
+        task_db::mark_stopped(state.path(), "closed", "working").unwrap();
+        task_db::upsert(state.path(), &TaskRow { group: "resolved".into(), ..gone("closed", "resolved") }).unwrap();
+        host.tell_everything();
+        wait().await;
+        assert_eq!(told().len(), 6, "a resolved task has nothing to tell");
+    }
+
+    #[tokio::test]
+    async fn a_report_holds_the_end_of_the_last_turn_only() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let host = hanging_host(state.path(), &Arc::default());
+        let task = host.create_task(state.path().to_path_buf(), Mode::Ask, "one").await;
+        let ended = |turn, status: &str, text: &str| PartyEvent::TurnEnded { turn, status: status.into(), text: text.into() };
+        task.feed.push(PartyEvent::TurnStarted { turn: 1 });
+        task.feed.push(PartyEvent::Text { answer: 1, text: "I look first.".into() });
+        task.feed.push(PartyEvent::Text { answer: 2, text: "Fixed.".into() });
+        task.feed.push(ended(1, "answered", "I look first.\n\nFixed."));
+        assert_eq!(task.last_said(), "Fixed.");
+        task.feed.push(PartyEvent::TurnStarted { turn: 2 });
+        assert_eq!(task.last_said(), "", "what an earlier turn said is no word on this one");
+        task.feed.push(ended(2, "failed", "no route"));
+        assert_eq!(task.last_said(), "no route");
     }
 
     #[tokio::test]
