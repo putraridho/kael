@@ -90,9 +90,9 @@ pub trait TurnRunner: Send {
         Vec::new()
     }
 
-    /// Puts `messages`, whose turns Kael was stopped in, in the conversation: shown again, and told to
-    /// the next model. Whether they are saved there.
-    fn stopped_in(&mut self, _messages: &[String]) -> bool {
+    /// Puts `messages`, whose turns Kael was stopped in, in the conversation saved under `key`: shown
+    /// again, and told to the next model. `false` leaves it as it was.
+    fn stopped_in(&mut self, _state: &Path, _key: &str, _messages: &[String]) -> bool {
         false
     }
 
@@ -193,10 +193,9 @@ impl TurnRunner for Engine {
             .collect()
     }
 
-    fn stopped_in(&mut self, messages: &[String]) -> bool {
-        let key = Engine::conversation_key(self);
-        messages.iter().for_each(|message| self.sessions.record_stopped(message));
-        self.save_now().is_ok() && Engine::conversation_key(self) == key
+    fn stopped_in(&mut self, state: &Path, key: &str, messages: &[String]) -> bool {
+        let path = kael_session::infrastructure::session_file::project_sessions_dir(state, self.dir()).join(format!("{key}.json"));
+        Engine::stopped_in(self, &path, messages)
     }
 
     fn prepare_call_back(&mut self, planner: &str, asked: &[String], grill: GrillMode) {
@@ -1366,9 +1365,7 @@ pub(crate) fn bring_back(state_dir: &Path, key: &str, runner: &mut dyn TurnRunne
     if ids.is_empty() || elsewhere() {
         return Vec::new();
     }
-    runner.resume(state_dir, key);
-    if !runner.stopped_in(&messages) {
-        runner.resume(state_dir, key);
+    if !runner.stopped_in(state_dir, key, &messages) {
         return Vec::new();
     }
     for id in ids {
@@ -1435,7 +1432,10 @@ async fn work(
             let _nothing_sent = lock(&task.queue);
             let idle = task.working.load(Ordering::SeqCst) == 0;
             for message in host.inner.state_dir.as_deref().filter(|_| idle).map(|state| bring_back(state, &task.key, &mut *runner)).unwrap_or_default() {
-                task.feed.push(PartyEvent::Note { text: format!("{STOPPED_NOTE}: {message}") });
+                turns += 1;
+                task.feed.push(PartyEvent::User { text: message });
+                task.feed.push(PartyEvent::TurnStarted { turn: turns });
+                task.feed.push(PartyEvent::TurnEnded { turn: turns, status: status_word(TurnStatus::Cancelled).into(), text: STOPPED_NOTE.into() });
             }
         }
         let next = match queue.try_recv() {
@@ -1801,34 +1801,42 @@ impl PartyHost {
     fn settle_rows(&self) {
         let Some(state_dir) = self.inner.state_dir.as_deref() else { return };
         for row in task_db::list(state_dir).unwrap_or_default() {
-            let live = lock(&self.inner.tasks).get(&row.key).cloned().filter(|task| !task.is_closed());
-            let over = matches!(row.status.as_str(), "working" | "waiting for you")
-                && live.as_ref().is_none_or(|task| lock(&task.meta).status != row.status && task.working.load(Ordering::SeqCst) == 0)
-                && !at_work(state_dir, &row.key);
-            if let Some(task) = live {
+            let over = matches!(row.status.as_str(), "working" | "waiting for you") && !at_work(state_dir, &row.key);
+            let Some(task) = lock(&self.inner.tasks).get(&row.key).cloned().filter(|task| !task.is_closed()) else {
                 if over {
-                    let _serial = lock(&task.status_lock);
-                    let stopped = || "stopped".to_string();
-                    let before = {
-                        let mut meta = lock(&task.meta);
-                        (meta.title, meta.last_ended) = (row.title, stopped());
-                        std::mem::replace(&mut meta.status, stopped())
-                    };
-                    self.persist_row(&task.row());
-                    if before != stopped() {
-                        task.feed.push(PartyEvent::Status { status: stopped() });
-                    }
+                    let _ = task_db::mark_stopped(state_dir, &row.key, &row.status);
                 }
-                if task_db::unfinished_messages(state_dir, &task.key).is_ok_and(|left| !left.is_empty()) {
-                    task.look_again.store(true, Ordering::SeqCst);
-                    task.collect_wake.notify_one();
-                }
-            } else if over {
-                let _ = task_db::mark_stopped(state_dir, &row.key, &row.status);
+                continue;
+            };
+            if over {
+                self.settle_open(state_dir, &task, &row.status);
+            }
+            if task_db::unfinished_messages(state_dir, &task.key).is_ok_and(|left| !left.is_empty()) {
+                task.look_again.store(true, Ordering::SeqCst);
+                task.collect_wake.notify_one();
             }
         }
         if *lock(&self.inner.board_sent) != Some(self.board_line()) {
             self.broadcast_board();
+        }
+    }
+
+    /// `task` is open and idle here, but another Kael that is gone left its row at `status`.
+    fn settle_open(&self, state_dir: &Path, task: &PartyTask, status: &str) {
+        let _serial = lock(&task.status_lock);
+        let Some(row) = task_db::get(state_dir, &task.key).ok().flatten().filter(|row| row.status == status) else { return };
+        let stopped = || "stopped".to_string();
+        let before = {
+            let mut meta = lock(&task.meta);
+            if meta.status == status || task.working.load(Ordering::SeqCst) > 0 {
+                return;
+            }
+            (meta.title, meta.last_ended) = (row.title, stopped());
+            std::mem::replace(&mut meta.status, stopped())
+        };
+        self.persist_row(&task.row());
+        if before != stopped() {
+            task.feed.push(PartyEvent::Status { status: stopped() });
         }
     }
 
@@ -4163,7 +4171,7 @@ mod tests {
             stopped_in: Vec<String>,
         }
         impl TurnRunner for Hanging {
-            fn stopped_in(&mut self, messages: &[String]) -> bool {
+            fn stopped_in(&mut self, _state: &Path, _key: &str, messages: &[String]) -> bool {
                 self.stopped_in.extend_from_slice(messages);
                 true
             }
