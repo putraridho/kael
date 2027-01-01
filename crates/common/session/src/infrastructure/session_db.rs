@@ -213,9 +213,17 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
+/// Makes the database file for the owner alone when there is none. One thread at a time: the new
+/// file is closed again before any other thread of this process can have SQLite lock it (see
+/// [`ensure_existing_private_file`]).
 #[cfg(unix)]
 fn ensure_private_file(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
+    static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_at_a_time = MAKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if std::fs::symlink_metadata(path).is_ok() {
+        return ensure_existing_private_file(path);
+    }
     match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => ensure_existing_private_file(path),
@@ -228,29 +236,31 @@ fn ensure_private_file(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Refuses a symlink or anything else that is no plain file, and keeps the file to its owner.
+///
+/// It never opens the file. SQLite's locks belong to the process, and closing any descriptor of a
+/// file drops all of them (<https://www.sqlite.org/howtocorrupt.html>, 2.2): another process then
+/// rewrites the database or its `-shm` under a connection that is still open here, which ends this
+/// process with SIGBUS or damages the database. The folder is the owner's alone
+/// ([`create_private_dir`]), so nobody else can swap the file between the look and the change; SQLite
+/// deletes the `-wal` and the `-shm` with its last connection, so either may be gone by then.
 #[cfg(unix)]
 fn ensure_existing_private_file(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("refusing symlink session database {}", path.display()),
-            ));
-        }
-        Err(e) => return Err(e),
+    use std::os::unix::fs::PermissionsExt;
+    let refuse = |what: &str| Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("refusing {what} session database {}", path.display())));
+    let gone = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) };
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) => return gone(e),
     };
-    let meta = file.metadata()?;
+    if meta.file_type().is_symlink() {
+        return refuse("symlink");
+    }
     if !meta.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("refusing non-regular session database {}", path.display()),
-        ));
+        return refuse("non-regular");
     }
     if meta.permissions().mode() & 0o077 != 0 {
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        return std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).or_else(gone);
     }
     Ok(())
 }
@@ -951,6 +961,35 @@ mod tests {
         let kept = get(&b, &key).unwrap().unwrap();
         assert_eq!((kept.rev, kept.saved.sessions.log()[0].prompt.as_str()), (from_a.rev, "from a"));
         assert_eq!(get(&a, &fork).unwrap().unwrap().saved.sessions.log()[0].prompt, "from b");
+    }
+
+    /// Whether somebody has a lock on `path`. An OFD lock is asked for, since a process does not see
+    /// its own of the other kind. The look itself drops them, so a test has one look.
+    #[cfg(target_os = "linux")]
+    fn locked(path: &Path) -> bool {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+        // SAFETY: `flock` is plain data, and the descriptor is open for the whole call.
+        unsafe {
+            let mut lock: libc::flock = std::mem::zeroed();
+            lock.l_type = libc::F_WRLCK as _;
+            lock.l_whence = libc::SEEK_SET as _;
+            assert_eq!(libc::fcntl(file.as_raw_fd(), libc::F_OFD_GETLK, &mut lock), 0);
+            lock.l_type != libc::F_UNLCK as libc::c_short
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn opening_the_database_again_keeps_the_locks_of_an_open_connection() {
+        let state = temp("locks");
+        let db = open(&state).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        for sidecar in sidecar_paths(&state.join(DB_FILE)) {
+            ensure_existing_private_file(&sidecar).unwrap();
+        }
+        ensure_private_file(&state.join(DB_FILE)).unwrap();
+        assert!(locked(&state.join(format!("{DB_FILE}-shm"))), "without its lock, another process writes under this connection");
     }
 
     #[test]

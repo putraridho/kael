@@ -121,6 +121,7 @@ impl Inner {
         self.next_call = None;
         self.tools_waiting.clear();
         self.run.clear();
+        self.detail_run.clear();
         self.thoughts = 0;
         self.folded_tools = 0;
         self.turn_tool_log.clear();
@@ -182,6 +183,12 @@ impl Inner {
     /// they ran, the rows of the calls that have their own: a shell command that changes or
     /// tests something, and a call that failed, in full, so what went wrong is never folded away.
     pub(super) fn flush_run(&mut self) {
+        self.flush_minimal_run();
+        self.flush_detail_run();
+    }
+
+    /// Flush only the folded minimal-mode run (`self.run` and `self.group`).
+    pub(super) fn flush_minimal_run(&mut self) {
         let mut group = std::mem::take(&mut self.group);
         let run = std::mem::take(&mut self.run);
         if group.is_empty() && run.is_empty() {
@@ -194,33 +201,75 @@ impl Inner {
         let mut rows = vec![uifmt::tool_group_row(&group, style, width)];
         let lk = uifmt::look::Look::new(style);
         for h in run {
+            if !h.resolved {
+                self.record_call_log(h.log_header, h.log_edit, h.log_result);
+            }
             match uifmt::roles::shell::command_of(&h.summary) {
                 Some(command) if h.folded.is_none() && !h.resolved => rows.push(uifmt::shell_row_unfinished(command, width, &lk)),
                 _ => rows.extend(h.rows),
             }
         }
         rows.retain(|r| !r.is_empty());
-        if let Some(front) = &self.front {
-            front.send(FrontMsg::Run(Vec::new()));
-        }
+        self.show_run();
         if !rows.is_empty() {
             self.emit_err(&rows.join("\n"));
         }
     }
 
+    /// Flush any remaining un-folded detail calls (`self.detail_run`).
+    pub(super) fn flush_detail_run(&mut self) {
+        let calls = std::mem::take(&mut self.detail_run);
+        if calls.is_empty() {
+            return;
+        }
+        for call in calls {
+            self.emit_detail_call(call);
+        }
+        self.show_run();
+    }
+
+    /// Emit one detail call's header, edit diff (if any), and result rows together.
+    pub(super) fn emit_detail_call(&mut self, call: DetailCall) {
+        self.record_tool_log(call.header.clone());
+        self.emit_err(&call.header);
+        if let Some((preview, collapsible)) = call.edit {
+            self.record_tool_log(preview.clone());
+            self.emit_detail_block(preview, collapsible);
+        }
+        for (row, collapsible) in call.result {
+            self.record_tool_log(row.clone());
+            self.emit_detail_block(row, collapsible);
+        }
+    }
+
+    pub(super) fn emit_detail_block(&mut self, body: String, collapsible: Option<String>) {
+        if let (Some(summary), Some(front)) = (collapsible, &self.front) {
+            front.send(FrontMsg::Collapsible { summary, body, collapsed: false });
+        } else {
+            self.emit_err(&body);
+        }
+    }
+
     /// The run so far, for the live area while it goes on: its row with the calls not back yet
-    /// flush right (`● reading 1`), and the rows of the calls that have their own and are done.
+    /// flush right (`● reading 1`), and the rows of the calls that have their own and are done,
+    /// followed by any un-folded detail calls still in flight.
     pub(super) fn show_run(&self) {
         let Some(front) = &self.front else { return };
         let (style, width) = (self.cfg.err_style, self.width());
-        let mut group = self.group.clone();
-        for _ in self.run.iter().filter(|h| h.resolved && h.failed && h.folded.is_some()) {
-            group.failed();
-        }
-        let waiting: Vec<uifmt::ToolKind> = self.run.iter().filter(|h| !h.resolved).filter_map(|h| h.folded.or_else(|| uifmt::roles::shell::command_of(&h.summary).map(|_| uifmt::ToolKind::Command))).collect();
-        let running = waiting.first().map(|k| (*k, waiting.len()));
-        let mut rows = vec![uifmt::tool_group_live_row(&group, running, style, width)];
-        rows.extend(self.run.iter().filter(|h| h.resolved).flat_map(|h| h.rows.iter().cloned()));
+        let mut rows = if self.group.is_empty() && self.run.is_empty() {
+            Vec::new()
+        } else {
+            let mut group = self.group.clone();
+            for _ in self.run.iter().filter(|h| h.resolved && h.failed && h.folded.is_some()) {
+                group.failed();
+            }
+            let waiting: Vec<uifmt::ToolKind> = self.run.iter().filter(|h| !h.resolved).filter_map(|h| h.folded.or_else(|| uifmt::roles::shell::command_of(&h.summary).map(|_| uifmt::ToolKind::Command))).collect();
+            let running = waiting.first().map(|k| (*k, waiting.len()));
+            let mut rows = vec![uifmt::tool_group_live_row(&group, running, style, width)];
+            rows.extend(self.run.iter().filter(|h| h.resolved).flat_map(|h| h.rows.iter().cloned()));
+            rows
+        };
+        rows.extend(self.detail_run.iter().filter(|d| !d.resolved).map(|d| d.header.clone()));
         rows.retain(|r| !r.is_empty());
         front.send(FrontMsg::Run(rows));
     }
@@ -230,6 +279,16 @@ impl Inner {
         const MAX_LOG_BLOCKS: usize = 500;
         if !block.is_empty() && self.turn_tool_log.len() < MAX_LOG_BLOCKS {
             self.turn_tool_log.push(block);
+        }
+    }
+
+    pub(super) fn record_call_log(&mut self, header: String, edit: Option<String>, result: Vec<String>) {
+        self.record_tool_log(header);
+        if let Some(edit) = edit {
+            self.record_tool_log(edit);
+        }
+        for row in result {
+            self.record_tool_log(row);
         }
     }
 

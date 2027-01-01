@@ -26,6 +26,7 @@ impl Console {
             tools_waiting: std::collections::VecDeque::new(),
             next_call: None,
             run: Vec::new(),
+            detail_run: Vec::new(),
             group: uifmt::ToolGroup::default(),
             fresh_turn: true,
             steer: None,

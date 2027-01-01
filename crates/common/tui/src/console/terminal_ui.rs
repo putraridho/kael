@@ -159,6 +159,9 @@ struct Inner {
     /// With a front: the tool calls of the run in progress, held back until it ends so the run
     /// prints as one summary row (see [`Inner::flush_run`]).
     run: Vec<HeldCall>,
+    /// With a front: un-folded tool calls in flight (detail mode or `stands_alone` calls), held
+    /// until their result arrives so each header prints together with its own edit diff and result.
+    detail_run: Vec<DetailCall>,
     /// The run in progress counted in words, for that row: what was edited, read, run.
     group: uifmt::ToolGroup,
     /// With a front: nothing of this turn printed yet (the first step needs no blank line).
@@ -219,6 +222,22 @@ struct HeldCall {
     started: Instant,
     /// What it prints under the run's row: a shell command's row, or a failed call's rows.
     rows: Vec<String>,
+    /// Detailed lines for `/tools show` (`turn_tool_log`), kept with the call so parallel
+    /// calls never print all headers before all results.
+    log_header: String,
+    log_edit: Option<String>,
+    log_result: Vec<String>,
     resolved: bool,
     failed: bool,
+}
+
+/// An un-folded tool call held in flight until its result arrives, so parallel calls never
+/// print all headers in one block followed by all results in another.
+struct DetailCall {
+    call_id: Option<String>,
+    tool: String,
+    header: String,
+    edit: Option<(String, Option<String>)>,
+    result: Vec<(String, Option<String>)>,
+    resolved: bool,
 }
