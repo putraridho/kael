@@ -90,6 +90,14 @@ pub struct SavedWire {
     conversation: Option<String>,
     #[serde(default)]
     part: PartWire,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    brief_words: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hinted: Vec<String>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl From<&Saved> for SavedWire {
@@ -109,6 +117,8 @@ impl From<&Saved> for SavedWire {
             owner: value.owner.clone().map(Into::into),
             conversation: value.conversation.clone(),
             part: PartWire::from(&value.part),
+            brief_words: value.brief_words,
+            hinted: value.hinted.clone(),
         }
     }
 }
@@ -130,6 +140,8 @@ impl From<SavedWire> for Saved {
             owner: value.owner.map(Into::into),
             conversation: value.conversation,
             part: value.part.into(),
+            brief_words: value.brief_words,
+            hinted: value.hinted,
         }
     }
 }

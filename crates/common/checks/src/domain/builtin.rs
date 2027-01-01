@@ -7,16 +7,19 @@ pub enum Builtin {
     Comments,
     /// `feature-map [dir]`: the feature map matches its source.
     FeatureMap,
+    /// `diff-slop [dir]`: scan `git diff HEAD` for slop tells, test weakening, and duplicate helpers.
+    DiffSlop,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 2] = [Builtin::Comments, Builtin::FeatureMap];
+    pub const ALL: [Builtin; 3] = [Builtin::Comments, Builtin::FeatureMap, Builtin::DiffSlop];
 
     /// The name on the command line.
     pub fn name(self) -> &'static str {
         match self {
             Builtin::Comments => "comments",
             Builtin::FeatureMap => "feature-map",
+            Builtin::DiffSlop => "diff-slop",
         }
     }
 
@@ -25,6 +28,7 @@ impl Builtin {
         match name {
             "comments" => Some(Builtin::Comments),
             "feature-map" | "feature_map" => Some(Builtin::FeatureMap),
+            "diff-slop" | "diff_slop" => Some(Builtin::DiffSlop),
             _ => None,
         }
     }

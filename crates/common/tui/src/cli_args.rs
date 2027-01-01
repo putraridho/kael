@@ -675,8 +675,9 @@ mod tests {
             assert!(bad(wrong).contains("usage: kael trial"), "{wrong:?}");
         }
         assert_eq!(ok(&["check", "feature_map"]).action, Action::Check { check: Builtin::FeatureMap, args: vec![] });
-        assert!(bad(&["check", "spelling"]).contains("kael check <comments|feature-map> [args]"));
-        assert!(bad(&["check"]).contains("kael check <comments|feature-map>"));
+        assert_eq!(ok(&["check", "diff-slop"]).action, Action::Check { check: Builtin::DiffSlop, args: vec![] });
+        assert!(bad(&["check", "spelling"]).contains("kael check <comments|feature-map|diff-slop> [args]"));
+        assert!(bad(&["check"]).contains("kael check <comments|feature-map|diff-slop>"));
         assert_eq!(ok(&["./check"]).dir, Some(PathBuf::from("./check")), "a folder called check is reachable");
     }
 }

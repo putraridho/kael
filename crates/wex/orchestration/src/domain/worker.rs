@@ -40,6 +40,12 @@ pub struct Worker {
     pub merged: BTreeSet<String>,
     /// The part of the plan it carries and which try this is.
     pub part: Part,
+    /// How many words its brief had and which files it named, for the merge-time slop check;
+    /// empty for a worker recovered from disk, which turns the size and scope checks off.
+    pub brief_words: usize,
+    pub hinted: Vec<String>,
+    /// The planner has been shown this worker's slop findings, so the next `merge` goes through.
+    pub slop_warned: bool,
 }
 
 impl Worker {
@@ -57,6 +63,9 @@ impl Worker {
             covered: BTreeMap::new(),
             merged: BTreeSet::new(),
             part,
+            brief_words: 0,
+            hinted: Vec::new(),
+            slop_warned: false,
         }
     }
 
@@ -110,6 +119,8 @@ pub struct Saved {
     /// were tied to a conversation, or by a server that was given none.
     pub conversation: Option<String>,
     pub part: Part,
+    pub brief_words: usize,
+    pub hinted: Vec<String>,
 }
 
 impl Saved {
@@ -130,6 +141,8 @@ impl Saved {
             covered: w.covered.clone(),
             merged: w.merged.clone(),
             part: w.part.clone(),
+            brief_words: w.brief_words,
+            hinted: w.hinted.clone(),
         })
     }
 
@@ -147,6 +160,9 @@ impl Saved {
             covered: self.covered,
             merged: self.merged,
             part: self.part,
+            brief_words: self.brief_words,
+            hinted: self.hinted,
+            slop_warned: false,
         };
         Some((self.worker_id, w))
     }

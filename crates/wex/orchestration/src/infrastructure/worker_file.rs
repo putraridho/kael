@@ -458,6 +458,8 @@ mod step_log_tests {
             owner: Some(Owner { pid, start: None }),
             conversation: Some("conv-a".into()),
             part: Part::first(Some("tests"), ""),
+            brief_words: 0,
+            hinted: Vec::new(),
         };
         store.save(&saved("w1-0", 1, true, 7));
         store.save(&saved("w1-1", 2, true, 7));
@@ -510,6 +512,8 @@ mod step_log_tests {
             owner: None,
             conversation: None,
             part: Part::first(Some("tests"), ""),
+            brief_words: 0,
+            hinted: Vec::new(),
         });
         let files = |only: &[&str]| work_to_merge(&state, "w1", only).unwrap().1.into_iter().map(|f| f.path).collect::<Vec<_>>();
         assert_eq!(files(&[]), ["a.txt", "new.txt"]);
