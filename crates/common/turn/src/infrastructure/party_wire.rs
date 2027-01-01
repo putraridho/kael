@@ -30,6 +30,9 @@ pub fn write_line(line: &PartyLine) -> String {
                     "group": t.group,
                     "updated_ms": t.updated_ms,
                 });
+                if let Some(channel) = &t.channel {
+                    task["channel"] = json!(channel);
+                }
                 if let Some(prompt) = &t.prompt {
                     task["prompt"] = json!(prompt);
                 }
@@ -518,6 +521,7 @@ fn board_tasks_of(value: &Value) -> Option<Vec<BoardTask>> {
             status: text_of(item, "status")?.into(),
             group: text_of(item, "group")?.into(),
             updated_ms: number_of(item, "updated_ms")?,
+            channel: text_of(item, "channel").map(String::from),
             prompt: text_of(item, "prompt").map(String::from),
             summary: text_of(item, "summary").map(String::from),
             question,
@@ -639,6 +643,7 @@ mod tests {
                         started_ms: 123,
                     }],
                     grill: Some("grill on".into()),
+                    channel: None,
                 }, BoardTask {
                     task: "s1".into(),
                     title: "weekly deps".into(),
@@ -652,6 +657,7 @@ mod tests {
                     todos: Vec::new(),
                     workers: Vec::new(),
                     grill: None,
+                    channel: None,
                 }],
             },
             PartyLine::Schedules {
@@ -718,6 +724,7 @@ mod tests {
                 todos: Vec::new(),
                 workers: Vec::new(),
                 grill: None,
+                channel: None,
             }],
         };
         assert_eq!(
@@ -887,6 +894,7 @@ mod tests {
                 ],
                 workers: Vec::new(),
                 grill: None,
+                channel: None,
             }],
         };
         let encoded = write_line(&rich);
@@ -909,6 +917,7 @@ mod tests {
                     todos: Vec::new(),
                     workers: Vec::new(),
                     grill: None,
+                    channel: None,
                 }],
             })
         );

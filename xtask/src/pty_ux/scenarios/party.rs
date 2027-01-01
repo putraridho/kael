@@ -8,6 +8,7 @@ use std::path::Path;
 
 pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(party_board_opens_everything_streams_answer_and_restores_terminal),
+    scenario!(party_lands_in_the_one_channel_of_its_repo_which_hands_out_its_tasks),
     scenario!(party_everything_orchestrates_parallel_chats_via_mcp),
     scenario!(party_plan_mode_exposes_only_read_only_party_tools),
     scenario!(party_two_terminals_sync_new_task_rename_and_resolve),
@@ -36,6 +37,25 @@ fn start_party(w: &World, mode: &str, name: &str, cols: u16, rows: u16) -> R<Pty
     Pty::start(w, &["party", "--mode", mode], name, Some(env), cols, rows)
 }
 
+/// `kael party` starts in the channel of its repo.
+fn wait_channel(p: &mut Pty) -> R<String> {
+    wait_screen(p, "the channel of the repo", 15.0, |v| v.contains("PARTY ── # ") && !v.contains("Reconnecting"))
+}
+
+/// Starts `kael party` and goes from the channel to the board.
+fn start_on_board(w: &World, mode: &str, name: &str) -> R<Pty> {
+    let mut p = start_party(w, mode, name, 125, 34)?;
+    to_board(&mut p)?;
+    Ok(p)
+}
+
+fn to_board(p: &mut Pty) -> R {
+    wait_channel(p)?;
+    p.send("\x02")?;
+    wait_board_connected(p)?;
+    Ok(())
+}
+
 fn wait_screen(p: &mut Pty, what: &str, timeout: f64, mut pred: impl FnMut(&str) -> bool) -> R<String> {
     if !wait_until(p, |p| pred(&p.visible()), timeout)? {
         fail!("{what} within {timeout}s, got:\n{}", p.screen_tail());
@@ -45,7 +65,7 @@ fn wait_screen(p: &mut Pty, what: &str, timeout: f64, mut pred: impl FnMut(&str)
 
 fn wait_board_connected(p: &mut Pty) -> R<String> {
     wait_screen(p, "the connected kael party board", 15.0, |v| {
-        v.contains("KAEL PARTY") && !v.contains("Starting Kael") && !v.contains("Reconnecting")
+        v.contains("IMPORTANT") && !v.contains("Starting Kael") && !v.contains("Reconnecting")
     })
 }
 
@@ -93,9 +113,8 @@ fn tool_text(msg: &serde_json::Value) -> String {
 }
 
 fn party_board_opens_everything_streams_answer_and_restores_terminal(w: &World) -> R {
-    let mut p = start_party(w, "edit", "party-basic", 125, 34)?;
-    wait_board_connected(&mut p)?;
-    wait_screen(&mut p, "empty board with No tasks yet", 10.0, |v| v.contains("No tasks yet"))?;
+    let mut p = start_on_board(w, "edit", "party-basic")?;
+    wait_screen(&mut p, "board with the repo's channel", 10.0, |v| v.contains("IMPORTANT") && v.contains("# repo"))?;
 
     p.send("e")?;
     let chat = wait_screen(&mut p, "★ Everything header and empty state", 10.0, |v| {
@@ -127,7 +146,7 @@ fn party_board_opens_everything_streams_answer_and_restores_terminal(w: &World) 
     })?;
     p.resize(40);
     wait_screen(&mut p, "board redrawn at 40 cols in tight layout", 5.0, |v| {
-        !v.contains("Too small") && v.contains("Everything") && !v.contains("Active (1)")
+        !v.contains("Too small") && v.contains("Everything") && !v.contains("Active (")
     })?;
     if !p.still_running() {
         fail!("kael party exited unexpectedly on resize");
@@ -136,10 +155,48 @@ fn party_board_opens_everything_streams_answer_and_restores_terminal(w: &World) 
     quit_ctrl_c_and_check_restore(&mut p)
 }
 
+fn party_lands_in_the_one_channel_of_its_repo_which_hands_out_its_tasks(w: &World) -> R {
+    w.add_planner()?;
+    let inside = path_in(&w.repo, "deep/er");
+    std::fs::create_dir_all(&inside)?;
+    let outside = path_in(&w.pids, "..");
+    let start = |name: &str, dir: &str| Pty::start(w, &["party", "--mode", "edit", dir], name, Some(party_env(w)?), 125, 34);
+    let (mut a, mut b) = (start("party-channel-a", &w.repo)?, start("party-channel-b", &inside)?);
+    wait_channel(&mut a)?;
+    wait_screen(&mut b, "the same channel from a folder in the repo", 15.0, |v| v.contains("KAEL PARTY ── # repo"))?;
+
+    a.send("party_orchestrate\r")?;
+    for p in [&mut a, &mut b] {
+        wait_screen(p, "the channel's answer in both terminals", 30.0, |v| v.contains("PARTY ORCHESTRATED OK") && v.contains("✓ ready"))?;
+    }
+    let listed = tool_text(&parse_jsonl(&path_in(&w.pids, "planner-party-orchestrate.jsonl"))?[5]);
+    if listed.matches(" channel \"").count() != 1 || !listed.contains("Child One") {
+        fail!("party_list in a channel should show that one channel and its tasks:\n{listed}");
+    }
+
+    b.send("\x02")?;
+    wait_board_connected(&mut b)?;
+    b.send("n")?;
+    wait_screen(&mut b, "new task dialog", 5.0, |v| v.contains("New task"))?;
+    b.send("a task of the repo\r")?;
+    wait_screen(&mut b, "the task's answer", 20.0, |v| v.contains(ANSWER) && v.contains("✓ ready"))?;
+    a.send("\x02")?;
+    wait_screen(&mut a, "the task under its channel", 10.0, |v| {
+        let at = |what: &str| v.lines().position(|line| line.contains(what));
+        v.contains("Active (2)") && at("✓ # repo").zip(at("✓ Fake session title")).is_some_and(|(channel, task)| channel < task)
+    })?;
+
+    let mut c = start("party-channel-c", &outside)?;
+    wait_screen(&mut c, "Everything outside a repo", 15.0, |v| v.contains("KAEL PARTY ── ★ Everything"))?;
+    for p in [&mut a, &mut b, &mut c] {
+        quit_ctrl_c_and_check_restore(p)?;
+    }
+    Ok(())
+}
+
 fn party_everything_orchestrates_parallel_chats_via_mcp(w: &World) -> R {
     w.add_planner()?;
-    let mut p = start_party(w, "edit", "party-orch", 125, 34)?;
-    wait_board_connected(&mut p)?;
+    let mut p = start_on_board(w, "edit", "party-orch")?;
     open_everything(&mut p)?;
 
     p.send("party_orchestrate\r")?;
@@ -207,8 +264,7 @@ fn party_everything_orchestrates_parallel_chats_via_mcp(w: &World) -> R {
 
 fn party_plan_mode_exposes_only_read_only_party_tools(w: &World) -> R {
     w.add_planner()?;
-    let mut p = start_party(w, "plan", "party-plan", 125, 34)?;
-    wait_board_connected(&mut p)?;
+    let mut p = start_on_board(w, "plan", "party-plan")?;
     open_everything(&mut p)?;
 
     p.send("party_plan_check\r")?;
@@ -243,17 +299,16 @@ fn party_plan_mode_exposes_only_read_only_party_tools(w: &World) -> R {
 }
 
 fn party_two_terminals_sync_new_task_rename_and_resolve(w: &World) -> R {
-    let mut a = start_party(w, "edit", "party-sync-a", 125, 34)?;
-    wait_board_connected(&mut a)?;
+    let mut a = start_on_board(w, "edit", "party-sync-a")?;
 
     a.send("n")?;
     wait_screen(&mut a, "New task dialog", 5.0, |v| v.contains("New task") && v.contains("What should it do?"))?;
     a.send("first party task\r")?;
     wait_screen(&mut a, "answer in Terminal A", 20.0, |v| v.contains(ANSWER) && v.contains("✓ ready"))?;
 
-    let mut b = start_party(w, "edit", "party-sync-b", 125, 34)?;
+    let mut b = start_on_board(w, "edit", "party-sync-b")?;
     wait_screen(&mut b, "Terminal B board showing task from A", 15.0, |v| {
-        v.contains("KAEL PARTY") && !v.contains("Starting Kael") && (v.contains("first party task") || v.contains("Fake session title"))
+        v.contains("IMPORTANT") && !v.contains("Starting Kael") && (v.contains("first party task") || v.contains("Fake session title"))
     })?;
 
     a.send("/rename Custom Sync Title\r")?;
@@ -291,8 +346,7 @@ fn party_two_terminals_sync_new_task_rename_and_resolve(w: &World) -> R {
     quit_ctrl_c_and_check_restore(&mut a)?;
     quit_ctrl_c_and_check_restore(&mut b)?;
 
-    let mut c = start_party(w, "edit", "party-sync-c", 125, 34)?;
-    wait_board_connected(&mut c)?;
+    let mut c = start_on_board(w, "edit", "party-sync-c")?;
     c.send("[")?;
     wait_screen(&mut c, "Deleted task stays gone after reconnect", 10.0, |v| {
         v.contains("No resolved tasks.") && !v.contains("Custom Sync Title")
@@ -301,8 +355,7 @@ fn party_two_terminals_sync_new_task_rename_and_resolve(w: &World) -> R {
 }
 
 fn party_approval_card_in_chat_and_board_inline_answer(w: &World) -> R {
-    let mut p = start_party(w, "ask", "party-approve", 125, 34)?;
-    wait_board_connected(&mut p)?;
+    let mut p = start_on_board(w, "ask", "party-approve")?;
 
     p.send("n")?;
     wait_screen(&mut p, "New task dialog", 5.0, |v| v.contains("New task"))?;
@@ -340,8 +393,7 @@ fn party_approval_card_in_chat_and_board_inline_answer(w: &World) -> R {
 }
 
 fn party_realistic_turn_streaming_esc_stop_and_failed_status(w: &World) -> R {
-    let mut p = start_party(w, "edit", "party-rich", 125, 34)?;
-    wait_board_connected(&mut p)?;
+    let mut p = start_on_board(w, "edit", "party-rich")?;
     open_everything(&mut p)?;
 
     p.send("realistic\r")?;
@@ -374,8 +426,7 @@ fn party_realistic_turn_streaming_esc_stop_and_failed_status(w: &World) -> R {
 fn party_auto_mode_skip_and_slash_menu_probe(w: &World) -> R {
     std::fs::create_dir_all(path_in(&w.state, "kael"))?;
     std::fs::write(path_in(&w.state, "kael/auto-guard"), "on")?;
-    let mut p = start_party(w, "auto", "party-auto-slash", 125, 34)?;
-    wait_board_connected(&mut p)?;
+    let mut p = start_on_board(w, "auto", "party-auto-slash")?;
     open_everything(&mut p)?;
 
     p.send("/re")?;
@@ -405,8 +456,7 @@ fn party_auto_mode_skip_and_slash_menu_probe(w: &World) -> R {
 }
 
 fn party_board_filter_inline_reply_help_and_reconnect_persistence(w: &World) -> R {
-    let mut p = start_party(w, "edit", "party-triage-1", 125, 34)?;
-    wait_board_connected(&mut p)?;
+    let mut p = start_on_board(w, "edit", "party-triage-1")?;
 
     p.send("n")?;
     wait_screen(&mut p, "new task 1", 5.0, |v| v.contains("New task"))?;
@@ -416,7 +466,7 @@ fn party_board_filter_inline_reply_help_and_reconnect_persistence(w: &World) -> 
     wait_screen(&mut p, "alpha renamed", 10.0, |v| v.contains("KAEL PARTY ── Alpha Task"))?;
 
     p.send("\x02")?;
-    wait_screen(&mut p, "board after alpha", 10.0, |v| v.contains("Active (1)") && v.contains("Alpha Task"))?;
+    wait_screen(&mut p, "board after alpha", 10.0, |v| v.contains("Active (2)") && v.contains("Alpha Task"))?;
     p.send("n")?;
     wait_screen(&mut p, "new task 2", 5.0, |v| v.contains("New task"))?;
     p.send("beta job\r")?;
@@ -425,7 +475,7 @@ fn party_board_filter_inline_reply_help_and_reconnect_persistence(w: &World) -> 
     wait_screen(&mut p, "beta renamed", 10.0, |v| v.contains("KAEL PARTY ── Beta Task"))?;
 
     p.send("\x02")?;
-    wait_screen(&mut p, "both tasks on board", 10.0, |v| v.contains("Active (2)") && v.contains("Alpha Task") && v.contains("Beta Task"))?;
+    wait_screen(&mut p, "both tasks on board", 10.0, |v| v.contains("Active (3)") && v.contains("Alpha Task") && v.contains("Beta Task"))?;
 
     p.send("/alpha")?;
     let filtered = wait_screen(&mut p, "filtered board", 5.0, |v| {
@@ -451,11 +501,11 @@ fn party_board_filter_inline_reply_help_and_reconnect_persistence(w: &World) -> 
         v.contains("you    board followup") && v.contains(ANSWER) && v.contains("✓ ready")
     })?;
     p.send("\x02")?;
-    wait_screen(&mut p, "back on board after inline reply", 10.0, |v| v.contains("Active (2)") && v.contains("Alpha Task"))?;
+    wait_screen(&mut p, "back on board after inline reply", 10.0, |v| v.contains("Active (3)") && v.contains("Alpha Task"))?;
 
     quit_ctrl_c_and_check_restore(&mut p)?;
 
-    let mut p2 = start_party(w, "edit", "party-triage-2", 125, 34)?;
+    let mut p2 = start_on_board(w, "edit", "party-triage-2")?;
     wait_screen(&mut p2, "reconnected board keeps both tasks", 15.0, |v| {
         v.contains("KAEL PARTY") && v.contains("Alpha Task") && v.contains("Beta Task")
     })?;
@@ -466,7 +516,7 @@ fn party_no_color_narrow_too_small_and_piped_mode(w: &World) -> R {
     let mut env = party_env(w)?;
     env.insert("NO_COLOR".into(), "1".into());
     let mut p = Pty::start(w, &["party", "--mode", "edit"], "party-nocolor", Some(env), 125, 34)?;
-    wait_board_connected(&mut p)?;
+    to_board(&mut p)?;
     let raw = text(&p.raw);
     for seq in ["\x1b[38;", "\x1b[48;", "\x1b[31m", "\x1b[32m", "\x1b[33m"] {
         if raw.contains(seq) {
@@ -480,7 +530,9 @@ fn party_no_color_narrow_too_small_and_piped_mode(w: &World) -> R {
     quit_ctrl_c_and_check_restore(&mut small)?;
 
     let mut compact = start_party(w, "edit", "party-compact", 40, 10)?;
-    wait_screen(&mut compact, "Compact empty board at 40x10", 10.0, |v| v.contains("No tasks yet") && !v.contains("Too small"))?;
+    wait_channel(&mut compact)?;
+    compact.send("\x02")?;
+    wait_screen(&mut compact, "Compact board at 40x10", 10.0, |v| v.contains("1 task") && v.contains("# repo") && !v.contains("Too small"))?;
     quit_ctrl_c_and_check_restore(&mut compact)?;
 
     let cli = run_cli_with(w, &["party", "--mode", "edit"], Some(party_env(w)?), Some("/board\n/quit\n"), 20)?;
@@ -490,13 +542,17 @@ fn party_no_color_narrow_too_small_and_piped_mode(w: &World) -> R {
     if cli.stdout.contains('\x1b') || cli.stderr.contains('\x1b') {
         fail!("piped kael party emitted ANSI escape bytes:\nstdout={:?}\nstderr={:?}", cli.stdout, cli.stderr);
     }
+    let sent = run_cli_with(w, &["party", "--mode", "edit"], Some(party_env(w)?), Some("/mode plan\nmake a plan\n"), 20)?;
+    let mut later = Pty::start(w, &["party"], "party-after-pipe", Some(party_env(w)?), 125, 34)?;
+    wait_screen(&mut later, "a piped mode and message in the channel", 20.0, |v| v.contains("you    make a plan") && v.contains(ANSWER) && v.contains("plan mode"))
+        .map_err(|e| Fail(format!("{}\nthe pipe said: {}", e.0, sent.stdout)))?;
+    quit_ctrl_c_and_check_restore(&mut later)?;
     Ok(())
 }
 
 fn party_cross_chat_send_and_stop_via_mcp(w: &World) -> R {
     w.add_planner()?;
-    let mut p = start_party(w, "edit", "party-steer", 125, 34)?;
-    wait_board_connected(&mut p)?;
+    let mut p = start_on_board(w, "edit", "party-steer")?;
     open_everything(&mut p)?;
 
     p.send("party_steer_stop\r")?;
@@ -532,8 +588,7 @@ fn party_mode_persistence_no_silent_escalation_and_team_cap(w: &World) -> R {
     let state = w.jev_state();
     std::fs::create_dir_all(&state)?;
     std::fs::write(Path::new(&state).join("mode"), "auto\n")?;
-    let mut p = start_party(w, "plan", "party-mode-1", 125, 34)?;
-    wait_board_connected(&mut p)?;
+    let mut p = start_on_board(w, "plan", "party-mode-1")?;
 
     p.send("n")?;
     wait_screen(&mut p, "new plan task dialog", 5.0, |v| v.contains("New task") && v.contains("plan mode"))?;
@@ -556,10 +611,9 @@ fn party_mode_persistence_no_silent_escalation_and_team_cap(w: &World) -> R {
 
     let env = party_env(w)?;
     let mut p2 = Pty::start(w, &["party"], "party-mode-2", Some(env), 125, 34)?;
-    wait_screen(&mut p2, "reconnected board with Safe Task and AUTO default", 15.0, |v| {
-        v.contains("KAEL PARTY") && v.contains("Safe Task") && v.contains("AUTO")
-    })?;
-    p2.send("\r")?;
+    to_board(&mut p2)?;
+    wait_screen(&mut p2, "reconnected board with Safe Task and AUTO default", 15.0, |v| v.contains("Safe Task") && v.contains("AUTO"))?;
+    p2.send("j\r")?;
     let opened = wait_screen(&mut p2, "Safe Task keeps ASK mode without escalation", 15.0, |v| {
         v.contains("KAEL PARTY ── Safe Task") && v.contains("ASK") && v.contains("ask mode")
     })?;
@@ -572,8 +626,7 @@ fn party_mode_persistence_no_silent_escalation_and_team_cap(w: &World) -> R {
     std::fs::create_dir_all(&kael_dir)?;
     std::fs::write(kael_dir.join("team.json"), r#"{"max_profile":"careful"}"#)?;
 
-    let mut p3 = start_party(w, "auto", "party-team-cap", 125, 34)?;
-    wait_board_connected(&mut p3)?;
+    let mut p3 = start_on_board(w, "auto", "party-team-cap")?;
     p3.send("n")?;
     wait_screen(&mut p3, "new task under team cap", 5.0, |v| v.contains("New task"))?;
     p3.send("capped job\r")?;
@@ -587,8 +640,7 @@ fn party_mode_persistence_no_silent_escalation_and_team_cap(w: &World) -> R {
 }
 
 fn party_interactive_slash_menu_and_alt_enter_backslash(w: &World) -> R {
-    let mut p = start_party(w, "edit", "party-slash-ux", 125, 34)?;
-    wait_board_connected(&mut p)?;
+    let mut p = start_on_board(w, "edit", "party-slash-ux")?;
     open_everything(&mut p)?;
 
     p.send("/")?;
@@ -627,8 +679,7 @@ fn party_interactive_slash_menu_and_alt_enter_backslash(w: &World) -> R {
 }
 
 fn party_daemon_sigterm_cleans_up_address_and_reconnects(w: &World) -> R {
-    let mut p = start_party(w, "edit", "party-sigterm-1", 125, 34)?;
-    wait_board_connected(&mut p)?;
+    let mut p = start_on_board(w, "edit", "party-sigterm-1")?;
     open_everything(&mut p)?;
     p.send("before sigterm\r")?;
     wait_screen(&mut p, "answer before sigterm", 20.0, |v| v.contains(ANSWER) && v.contains("✓ ready"))?;
@@ -652,7 +703,7 @@ fn party_daemon_sigterm_cleans_up_address_and_reconnects(w: &World) -> R {
         fail!("SIGTERM did not cleanly remove daemon address files: {:?}", w.daemons());
     }
 
-    let mut p2 = start_party(w, "edit", "party-sigterm-2", 125, 34)?;
+    let mut p2 = start_on_board(w, "edit", "party-sigterm-2")?;
     wait_screen(&mut p2, "fresh daemon boots after SIGTERM and restores Everything", 15.0, |v| {
         v.contains("KAEL PARTY") && v.contains("★ Everything")
     })?;

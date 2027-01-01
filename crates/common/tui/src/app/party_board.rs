@@ -2,11 +2,12 @@
 //! selected one.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::time::Instant;
 
 use kael_approval::domain::mode::Mode;
 use kael_backend::TodoState;
-use kael_turn::domain::party_event::{BoardTask, BoardWorker, EVERYTHING_KEY};
+use kael_turn::domain::party_event::{BoardTask, BoardWorker, hands_out, is_channel, EVERYTHING_KEY};
 
 use super::party::{BoardTab, Drawer, OpenQuestion};
 use super::party_chat;
@@ -98,6 +99,31 @@ pub(super) fn urgency(status: &str) -> u8 {
     }
 }
 
+/// `Everything` first, then each channel with its tasks under it, then the other tasks. What wants the
+/// person most is first in each, and so is the channel that it is in. A channel that is at work or has
+/// answered stays where it is.
+pub(super) fn sort_by_channel(tasks: &mut [&BoardTask]) {
+    const QUIET: u8 = 3;
+    let of_channel = |t: &BoardTask| if matches!(t.status.as_str(), "waiting for you" | "failed") { urgency(&t.status) } else { QUIET };
+    let mut channels: HashMap<&str, (u8, &str)> = tasks.iter().filter(|t| is_channel(&t.task)).map(|t| (t.task.as_str(), (of_channel(t), t.title.as_str()))).collect();
+    for task in tasks.iter() {
+        if let Some((most, _)) = task.channel.as_deref().and_then(|channel| channels.get_mut(channel)) {
+            *most = (*most).min(urgency(&task.status));
+        }
+    }
+    tasks.sort_by_key(|t| {
+        let key = if is_channel(&t.task) { Some(t.task.as_str()) } else { t.channel.as_deref() };
+        let channel = key.and_then(|key| channels.get(key)).zip(key);
+        (t.task != EVERYTHING_KEY, channel.is_none(), channel, !is_channel(&t.task), urgency(&t.status))
+    });
+}
+
+/// Whether the channel that `task` is in stands above it in `tasks`, as [`sort_by_channel`] puts it.
+pub(super) fn is_nested(task: &BoardTask, tasks: &[&BoardTask]) -> bool {
+    let above = |t: &&BoardTask| t.group == "important" && Some(&t.task) == task.channel.as_ref();
+    task.group == "important" && tasks.iter().any(above)
+}
+
 /// `4m`, `2h`, `3d` since `then`; `now` within a minute, empty when the time is not known.
 pub(super) fn age(then_ms: u64, now_ms: u64) -> String {
     if then_ms == 0 {
@@ -122,10 +148,14 @@ pub(super) fn title_of(task: &BoardTask) -> String {
     clean(raw).replace('\n', " ")
 }
 
-/// Display title with the pinned `★ ` marker for the `Everything` coordinator chat.
+/// Display title with the marker of a chat that hands work out: `★ ` of `Everything`, `# ` of a channel.
 pub(super) fn display_title(task: &BoardTask) -> String {
     let base = title_of(task);
-    if task.task == EVERYTHING_KEY { format!("★ {base}") } else { base }
+    match task.task.as_str() {
+        EVERYTHING_KEY => format!("★ {base}"),
+        key if is_channel(key) => format!("# {base}"),
+        _ => base,
+    }
 }
 
 pub(super) fn plural(n: usize, one: &str) -> String {
@@ -159,7 +189,8 @@ pub(super) fn plain_board(drawer: &Drawer, width: usize) -> String {
         out.push('\n');
         for (i, task) in rows {
             let status = lk.paint(status_role(&task.status), &status_label(&task.status));
-            out.push_str(&spread(&format!("{}{}. {}", look::marker(i == drawer.selected), i + 1, display_title(task)), &status, width));
+            let indent = if is_nested(task, &tasks) { "  " } else { "" };
+            out.push_str(&spread(&format!("{}{indent}{}. {}", look::marker(i == drawer.selected), i + 1, display_title(task)), &status, width));
             out.push('\n');
             if i == drawer.selected && task.group == "suggested" {
                 for line in frame::clean_lines(task.prompt.as_deref().unwrap_or_default()) {
@@ -199,6 +230,8 @@ struct RowDraw {
     width: usize,
     now: u64,
     at: Instant,
+    /// It stands under its channel.
+    nested: bool,
 }
 
 fn card_summary(task: &BoardTask, elsewhere: bool) -> String {
@@ -223,19 +256,20 @@ fn card_summary(task: &BoardTask, elsewhere: bool) -> String {
 }
 
 fn task_card_rows(drawer: &Drawer, task: &BoardTask, selected: bool, ctx: RowDraw, elsewhere: bool, lk: &Look) -> [String; 2] {
-    let RowDraw { width, now, at } = ctx;
+    let RowDraw { width, now, at, nested } = ctx;
+    let indent = if nested { "  " } else { "" };
     let when = age(task.updated_ms, now);
     let right = if when.is_empty() { String::new() } else { lk.faint(&when) };
     let right_w = if right.is_empty() { 0 } else { display_width(&right) + 1 };
     let mut title = display_title(task);
-    if elsewhere {
+    if elsewhere && !hands_out(&task.task) {
         let folder = task.dir.rsplit('/').find(|p| !p.is_empty()).unwrap_or_default();
         title = format!("{}: {title}", clean(folder));
     }
-    let title = truncate_to_width(&title, width.saturating_sub(4 + right_w));
+    let title = truncate_to_width(&title, width.saturating_sub(4 + indent.len() + right_w));
     let glyph = painted_glyph(drawer, task, at, lk);
     let line1 = spread(
-        &format!("{}{} {}", look::marker(selected), glyph, if selected { lk.strong(&title) } else { lk.secondary(&title) }),
+        &format!("{}{indent}{} {}", look::marker(selected), glyph, if selected { lk.strong(&title) } else { lk.secondary(&title) }),
         &right,
         width,
     );
@@ -255,11 +289,11 @@ fn task_card_rows(drawer: &Drawer, task: &BoardTask, selected: bool, ctx: RowDra
         detail.push_str(&summary);
     }
     let line2 = if detail.is_empty() {
-        format!("    {verb_painted}")
+        format!("    {indent}{verb_painted}")
     } else {
-        let room = width.saturating_sub(4 + display_width(&verb) + 3);
+        let room = width.saturating_sub(4 + indent.len() + display_width(&verb) + 3);
         let cut = truncate_to_width(&detail, room);
-        format!("    {verb_painted} {} {}", lk.faint("·"), lk.faint(&cut))
+        format!("    {indent}{verb_painted} {} {}", lk.faint("·"), lk.faint(&cut))
     };
 
     let apply_fx = |line: String| {
@@ -377,8 +411,9 @@ fn list_rows(drawer: &Drawer, width: usize, airy: bool, at: Instant, lk: &Look) 
             rows.push(Row { text: String::new(), task: None });
         }
         for (i, t) in of {
-            let elsewhere = !drawer.home_dir.is_empty() && t.dir != drawer.home_dir;
-            let [l1, l2] = task_card_rows(drawer, t, i == drawer.selected, RowDraw { width, now, at }, elsewhere, lk);
+            let nested = is_nested(t, &tasks);
+            let elsewhere = !nested && !drawer.home_dir.is_empty() && t.dir != drawer.home_dir;
+            let [l1, l2] = task_card_rows(drawer, t, i == drawer.selected, RowDraw { width, now, at, nested }, elsewhere, lk);
             rows.push(Row { text: l1, task: Some(i) });
             rows.push(Row { text: l2, task: Some(i) });
         }
@@ -427,8 +462,9 @@ fn window(rows: Vec<Row>, selected: usize, most: usize, lk: &Look) -> Vec<String
     out
 }
 
-fn what_next(status: &str) -> &'static str {
-    match status {
+fn what_next(task: &BoardTask) -> &'static str {
+    match task.status.as_str() {
+        "ready for review" if hands_out(&task.task) => "Say what you need. Enter opens it, i writes from here.",
         "waiting for you" => "Needs your answer. Press 1..N or Enter to open.",
         "working" => "Working in background. Enter opens live view.",
         "ready for review" => "Ready for review. Enter opens it, i replies.",
@@ -634,7 +670,7 @@ fn preview(drawer: &Drawer, width: usize, most: usize, lk: &Look) -> (Vec<String
             rows.push(lk.ink(&line));
         }
     } else if task.todos.is_empty() && (!open_here || drawer.chat_entries.is_empty()) {
-        rows.extend(wrapped(what_next(&task.status)).iter().map(|l| lk.secondary(l)));
+        rows.extend(wrapped(what_next(task)).iter().map(|l| lk.secondary(l)));
     }
 
     if !task.workers.is_empty() || task.grill.is_some() {
@@ -938,9 +974,10 @@ fn compact(drawer: &Drawer, width: usize, height: usize, lk: &Look) -> Vec<Strin
         .map(|(i, t)| {
             let label = status_label(&t.status);
             let mark = if t.status == "resolved" { "·" } else { label.split(' ').next().unwrap_or("·") };
-            let title = truncate_to_width(&display_title(t), width.saturating_sub(5));
+            let indent = if is_nested(t, &visible) { "  " } else { "" };
+            let title = truncate_to_width(&display_title(t), width.saturating_sub(5 + indent.len()));
             let title = if i == drawer.selected { lk.strong(&title) } else { lk.secondary(&title) };
-            let row = format!("{}{} {title}", look::marker(i == drawer.selected), lk.paint(status_role(&t.status), mark));
+            let row = format!("{}{indent}{} {title}", look::marker(i == drawer.selected), lk.paint(status_role(&t.status), mark));
             Row { text: if i == drawer.selected { lk.band(&row, width, lk.palette.raised) } else { row }, task: Some(i) }
         })
         .collect();
@@ -1085,7 +1122,7 @@ pub(super) fn dialogs(drawer: &Drawer, under: Frame, width: usize, height: usize
         return frame::over(under, &frame::agents_dialog(drawer, width, height, lk), None, width, &open, lk);
     }
     if drawer.writing_new {
-        let (dialog, cursor) = frame::new_task_dialog(&drawer.new_task, &drawer.home_dir, &drawer.board_mode, width, height, lk);
+        let (dialog, cursor) = frame::new_task_dialog(&drawer.new_task, drawer.new_task_dir(), &drawer.board_mode, width, height, lk);
         return frame::over(under, &dialog, Some(cursor), width, &open, lk);
     }
     under

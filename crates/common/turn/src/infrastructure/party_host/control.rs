@@ -12,7 +12,7 @@ use kael_session::infrastructure::{session_file, task_db};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::{lock, PartyHost, PartyTask, EVERYTHING_KEY};
-use crate::domain::party_event::{BoardTask, PartyEvent, PartyLine};
+use crate::domain::party_event::{hands_out, is_channel, BoardTask, PartyEvent, PartyLine};
 
 /// Hard cap on concurrently working party chats started or woken via cross-chat tools,
 /// preventing runaway recursive spawning across chats.
@@ -132,11 +132,21 @@ impl PartyTaskControl {
         Mode::Ask
     }
 
-    /// `Everything` ends its turn and is told how the task goes.
+    /// A chat that hands work out ends its turn and is told how the task goes.
     fn watch(&self, key: &str) {
-        if let Some(state_dir) = self.host.inner.state_dir.as_deref().filter(|_| self.caller_key == EVERYTHING_KEY) {
-            let _ = task_db::watch(state_dir, key, EVERYTHING_KEY);
+        if let Some(state_dir) = self.host.inner.state_dir.as_deref().filter(|_| hands_out(&self.caller_key)) {
+            let _ = task_db::watch(state_dir, key, &self.caller_key);
         }
+    }
+
+    /// Nobody writes to `Everything` or stops it from another chat, and only `Everything` does to a channel.
+    fn is_above(&self, key: &str) -> bool {
+        key == EVERYTHING_KEY || (is_channel(key) && self.caller_key != EVERYTHING_KEY)
+    }
+
+    /// A channel looks after the tasks of its own repo, and every other chat after all of them.
+    fn looks_after(&self, task: &BoardTask) -> bool {
+        !is_channel(&self.caller_key) || task.task == self.caller_key || task.channel.as_ref() == Some(&self.caller_key)
     }
 
     fn caller_mode(&self) -> Mode {
@@ -254,7 +264,8 @@ impl PartyTaskControl {
     fn format_task_line(&self, t: &BoardTask) -> String {
         let mine = if t.task == self.caller_key { " (this chat)" } else { "" };
         let mode = self.mode_of(&t.task).name();
-        let mut line = format!("- [{}] \"{}\" ({}, {}, {mode} mode){mine} in {}", t.task, t.title, t.group, t.status, t.dir);
+        let what = if is_channel(&t.task) { "channel " } else { "" };
+        let mut line = format!("- [{}] {what}\"{}\" ({}, {}, {mode} mode){mine} in {}", t.task, t.title, t.group, t.status, t.dir);
         if let Some(q) = &t.question {
             line.push_str(&format!("\n  waiting on user ({}): {}", q.ask, first_line(&q.summary)));
         } else if let Some(s) = t.summary.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -343,7 +354,8 @@ pub(super) fn clip(text: &str, max_chars: usize) -> String {
 impl PartyControl for PartyTaskControl {
     fn list(&self) -> BoxFut<'_, Result<String, String>> {
         Box::pin(async move {
-            let tasks = self.board_tasks();
+            let mut tasks = self.board_tasks();
+            tasks.retain(|task| self.looks_after(task));
             let schedules = match self.host.schedules_line() {
                 PartyLine::Schedules { schedules } => schedules,
                 _ => Vec::new(),
@@ -412,8 +424,8 @@ impl PartyControl for PartyTaskControl {
                 }
                 return Ok(out.trim_end().to_string());
             }
-            if let Some(state_dir) = self.host.inner.state_dir.as_deref().filter(|_| self.caller_key == EVERYTHING_KEY) {
-                let _ = task_db::set_due(state_dir, &task_key, None, "");
+            if let Some(state_dir) = self.host.inner.state_dir.as_deref().filter(|_| hands_out(&self.caller_key)) {
+                let _ = task_db::seen(state_dir, &task_key, &self.caller_key);
             }
             let live = lock(&self.host.inner.tasks).get(&task_key).cloned();
             let messages = match live {
@@ -481,8 +493,8 @@ impl PartyControl for PartyTaskControl {
             if task_key == self.caller_key {
                 return Err("cannot send a message to your own chat".into());
             }
-            if task_key == EVERYTHING_KEY {
-                return Err("cannot send a message to the Everything coordinator chat".into());
+            if self.is_above(&task_key) {
+                return Err("cannot send a message to the chat that hands out the work".into());
             }
             let caller_mode = self.caller_mode();
             if caller_mode == Mode::Plan {
@@ -551,7 +563,7 @@ impl PartyControl for PartyTaskControl {
                 _ => self
                     .board_tasks()
                     .into_iter()
-                    .filter(|t| t.task != self.caller_key && t.group != "resolved" && self.is_task_working(&t.task, Some(t)))
+                    .filter(|t| t.task != self.caller_key && self.looks_after(t) && t.group != "resolved" && self.is_task_working(&t.task, Some(t)))
                     .map(|t| t.task)
                     .collect(),
             };
@@ -616,8 +628,8 @@ impl PartyControl for PartyTaskControl {
             if task_key == self.caller_key {
                 return Err("cannot stop your own chat".into());
             }
-            if task_key == EVERYTHING_KEY {
-                return Err("cannot stop the Everything coordinator chat from another chat".into());
+            if self.is_above(&task_key) {
+                return Err("cannot stop the chat that hands out the work".into());
             }
             let target_mode = self.mode_of(&task_key);
             if mode_rank(target_mode) > mode_rank(caller_mode) {
@@ -652,8 +664,8 @@ impl PartyControl for PartyTaskControl {
             if task_key == self.caller_key {
                 return Err("cannot resolve your own chat".into());
             }
-            if task_key == EVERYTHING_KEY {
-                return Err("cannot resolve the Everything coordinator chat from another chat".into());
+            if hands_out(&task_key) {
+                return Err("only the user can resolve Everything or a channel".into());
             }
             let _gate = self.host.gate(&task_key).await;
             if self.host.suggested(&task_key) {

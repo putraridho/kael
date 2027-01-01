@@ -175,8 +175,13 @@ function taskRow() {
   return state.board.find((row) => row.task === taskKey) ?? openedRow;
 }
 
+function isChannel(row) {
+  return row.task.startsWith("channel-");
+}
+
 function titleOf(row) {
   const base = cleanKeepTabs(row.title) || (row.task === "everything" ? "Everything" : row.task);
+  if (isChannel(row)) return `# ${base}`;
   return row.task === "everything" ? `★ ${base}` : base;
 }
 
@@ -251,7 +256,8 @@ function renderBoard() {
   const sections = GROUPS.map(([group, label]) => {
     const rows = state.board.filter((row) => row.group === group);
     if (group === "important") {
-      rows.sort((a, b) => (Number(a.task !== "everything") - Number(b.task !== "everything")) || (urgency(a.status) - urgency(b.status)));
+      const place = (row) => (row.task === "everything" ? 0 : isChannel(row) ? 1 : 2);
+      rows.sort((a, b) => (place(a) - place(b)) || (urgency(a.status) - urgency(b.status)));
     }
     return [label, rows];
   });

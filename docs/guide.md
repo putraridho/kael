@@ -256,11 +256,19 @@ Orchestration lets a **planner** split large multi-part requests across parallel
 
 ## Kael Party (experimental)
 
-`kael party [--mode <mode>] [dir]` joins the project's party task and starts in the mode you last used (`--mode` overrides it). The background daemon (the one that keeps workers running) runs its turns, and every terminal that joins the same project sees them live, piece by piece, in the same order. A terminal only shows the task: type a message to send it, `/stop` to stop the turn, `/quit` to leave. Closing a terminal stops nothing, and a terminal that joins later first gets what it missed. Messages from several terminals run one turn at a time, in the order they arrived. `/skipped` works here too, on a list that starts anew with the background process.
+`kael party [--mode <mode>] [dir]` opens the channel of the repo you are in. Outside a repo it opens `Everything`. A new chat starts in the mode you last used and then keeps its own; `--mode` changes it, for every terminal on it.
 
-`Ctrl-B` (or `/board` when piped) shows the board: every task, grouped into Important, Suggested and Resolved. `Enter` opens a task, `n` starts one, `r` resolves or reopens it. Questions and tool approvals show in every terminal on the task, and any of them can answer. The daemon keeps a task's workers running with every terminal closed and tells you (desktop notification, or `ntfy` with `KAEL_NTFY_URL`) when a task needs you. With a terminal open, that terminal rings its bell instead, and a question that waits for a minute sends the notification too.
+- **Task:** one job with its own chat, which ends when you resolve it.
+- **Channel:** the lasting chat of one repo. Say there what the repo needs: it hands the work out to tasks, one for each thing you ask, and stays free to answer you. Every task in a folder of the repo is in it.
+- **Everything:** the chat above all repos. Tell it "in kael, fix the login", and it passes that to the kael channel, unless the channel is in a higher mode than `Everything`. Then it tells you.
 
-`Everything` (`e` on the board) hands work out to other tasks. When one of those ends, fails or needs you, a line in `Everything` says so, unless you have that task open or went on with it, stopped or resolved it. The lines aren't part of the saved conversation: ask `Everything` about a task and it looks the task up.
+Kael makes a channel the first time you run `kael party` in a repo, and names it after the folder (`/rename` changes that). It is the same one in every terminal and from every folder of the repo. A git worktree is a folder of its own, so it has its own channel, and its tasks change that worktree. A home folder kept in git is not a repo here. `/new` and `n` start a task yourself, in the repo of the channel you are in or have selected.
+
+The background daemon (the one that keeps workers running) runs the turns, and every terminal on the same chat sees them live, piece by piece, in the same order. A terminal only shows the chat: type a message to send it, `/stop` to stop the turn, `/quit` to leave. Closing a terminal stops nothing, and a terminal that joins later first gets what it missed. Messages from several terminals run one turn at a time, in the order they arrived. `/skipped` works here too, on a list that starts anew with the background process.
+
+`Ctrl-B` (or `/board` when piped) shows the board: `Everything`, then each channel with its tasks under it, then the tasks of folders without a channel. Suggested and resolved tasks have groups of their own. `Enter` opens a task, `n` starts one, `r` resolves or reopens it. Questions and tool approvals show in every terminal on the task, and any of them can answer. The daemon keeps a task's workers running with every terminal closed and tells you (desktop notification, or `ntfy` with `KAEL_NTFY_URL`) when a task needs you. With a terminal open, that terminal rings its bell instead, and a question that waits for a minute sends the notification too.
+
+`e` on the board opens `Everything`. When a task that `Everything` or a channel started ends, fails or needs you, a line there says so, and in both when `Everything` passed your message on, unless you have that task open or went on with it, stopped or resolved it. The lines aren't part of the saved conversation: ask about a task and the chat looks it up.
 
 If the background process ends in the middle of a turn (a crash, a restart of the computer), the task reads `stopped`. Open it to see the messages that were not finished; `↑` gets one back to send it again.
 
