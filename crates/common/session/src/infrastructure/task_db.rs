@@ -32,10 +32,6 @@ CREATE TABLE IF NOT EXISTS schedule_marks (
     id   TEXT PRIMARY KEY,
     slot INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS task_owners (
-    key  TEXT PRIMARY KEY,
-    lock TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS task_messages (
     id   INTEGER PRIMARY KEY AUTOINCREMENT,
     key  TEXT NOT NULL,
@@ -109,20 +105,7 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<TaskRow> {
 
 /// Inserts or updates a task row keyed by `row.key`.
 pub fn upsert(state_dir: &Path, row: &TaskRow) -> std::io::Result<()> {
-    write_row(&session_db::open(state_dir)?, row)
-}
-
-/// [`upsert`], noting that the daemon that holds `lock` has the task.
-pub fn upsert_as(state_dir: &Path, row: &TaskRow, lock: &str) -> std::io::Result<()> {
-    let mut conn = session_db::open(state_dir)?;
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(std::io::Error::other)?;
-    write_row(&tx, row)?;
-    tx.execute("INSERT INTO task_owners (key, lock) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET lock = excluded.lock", params![row.key, lock])
-        .map_err(std::io::Error::other)?;
-    tx.commit().map_err(std::io::Error::other)
-}
-
-fn write_row(conn: &rusqlite::Connection, row: &TaskRow) -> std::io::Result<()> {
+    let conn = session_db::open(state_dir)?;
     conn.execute(
         "INSERT INTO tasks (key, dir, title, status, grp, updated_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -162,12 +145,6 @@ pub fn set_mode(state_dir: &Path, key: &str, mode: &str) -> std::io::Result<()> 
     conn.execute("INSERT INTO task_modes (key, mode) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET mode = excluded.mode", params![key, mode])
         .map(|_| ())
         .map_err(std::io::Error::other)
-}
-
-/// The lock of the daemon that has task `key`, or had it last; `None` when it did not note it.
-pub fn owner(state_dir: &Path, key: &str) -> std::io::Result<Option<String>> {
-    let conn = session_db::open(state_dir)?;
-    conn.query_row("SELECT lock FROM task_owners WHERE key = ?1", params![key], |r| r.get(0)).optional().map_err(std::io::Error::other)
 }
 
 /// Lists all task rows ordered by `updated_ms DESC, key ASC`.
@@ -214,7 +191,7 @@ pub fn mark_stopped(state_dir: &Path, key: &str, status: &str) -> std::io::Resul
 
 /// Deletes what the other tables hold of task `key`.
 fn delete_rest(tx: &rusqlite::Transaction<'_>, key: &str) -> std::io::Result<()> {
-    for table in ["task_modes", "task_messages", "task_owners"] {
+    for table in ["task_modes", "task_messages"] {
         tx.execute(&format!("DELETE FROM {table} WHERE key = ?1"), params![key]).map_err(std::io::Error::other)?;
     }
     Ok(())
@@ -435,17 +412,12 @@ mod tests {
         let first = keep_message(state.path(), "k1", "add dark mode").unwrap();
         keep_message(state.path(), "k1", "and a switch").unwrap();
         keep_message(state.path(), "k2", "another task").unwrap();
-        let row = TaskRow { key: "k1".into(), dir: "/".into(), title: "One".into(), status: "working".into(), group: "important".into(), updated_ms: 1 };
-        upsert_as(state.path(), &row, "a.lock").unwrap();
-        upsert_as(state.path(), &row, "b.lock").unwrap();
-        upsert(state.path(), &row).unwrap();
-        assert_eq!(owner(state.path(), "k1").unwrap().as_deref(), Some("b.lock"));
         let texts = |key: &str| unfinished_messages(state.path(), key).unwrap().into_iter().map(|(_, text)| text).collect::<Vec<_>>();
         assert_eq!(texts("k1"), ["add dark mode", "and a switch"]);
         message_done(state.path(), first).unwrap();
         assert_eq!(texts("k1"), ["and a switch"]);
         delete(state.path(), "k1").unwrap();
-        assert!(texts("k1").is_empty() && owner(state.path(), "k1").unwrap().is_none());
+        assert!(texts("k1").is_empty());
         assert_eq!(texts("k2"), ["another task"]);
     }
 

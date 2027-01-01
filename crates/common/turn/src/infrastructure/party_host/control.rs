@@ -676,7 +676,7 @@ impl PartyControl for PartyTaskControl {
                     row.status = "resolved".into();
                     row.group = "resolved".into();
                     row.updated_ms = (self.host.inner.clock)();
-                    let _ = task_db::upsert(state_dir, &row);
+                    self.host.persist_row(&row);
                     self.host.broadcast_board();
                     return Ok(format!("resolved party chat [{task_key}]."));
                 }

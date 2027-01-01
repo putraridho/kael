@@ -163,6 +163,9 @@ pub const UNDO_NOTE: &str = "(the user undid the changes of the previous turn)";
 /// What a turn that the user cancelled says in the next catch-up.
 pub const INTERRUPTED_NOTE: &str = "(interrupted by the user before it finished; files may be partly changed)";
 
+/// What stands for the answer of a message when Kael itself was stopped before its turn ended.
+pub const STOPPED_NOTE: &str = "(Kael was stopped before this was finished; files may be partly changed, and a command it started may still run. Look at what is there before doing it again)";
+
 /// What an attempt says that was stopped because the person moved its request to another model
 /// or changed how it runs; the next record is the same request going on.
 pub const MOVED_NOTE: &str = "(stopped halfway: the user changed a setting and the request went on in the next turn; files may be partly changed)";
