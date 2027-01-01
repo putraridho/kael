@@ -385,6 +385,14 @@ impl daemon::PartyDoor for EchoDoor {
         self.busy.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    fn at_work(&self) -> usize {
+        self.busy().saturating_sub(self.waiting())
+    }
+
+    fn control(&self, conversation: &str, _dir: &Path) -> Option<Arc<dyn crate::application::ports::PartyControl>> {
+        (conversation == "party-asks").then(|| Arc::new(super::FakeParty::default()) as _)
+    }
+
     fn waiting(&self) -> usize {
         self.waiting.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -633,6 +641,20 @@ async fn idle_exit_closes_party_watchers_before_returning() {
     tokio::time::timeout(Duration::from_secs(3), daemon).await.expect("exits after closing watchers").unwrap().unwrap();
     assert_eq!(*door.closed.lock().unwrap(), vec!["idle"]);
     assert!(door.watcher_closed.load(std::sync::atomic::Ordering::SeqCst), "close_watchers finished before run_with_party returned");
+}
+
+#[tokio::test]
+async fn a_superseded_daemon_leaves_though_a_turn_waits_for_an_answer_but_not_while_one_works() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "superseded-waiting");
+    let door = Arc::new(EchoDoor { busy: 2.into(), waiting: 1.into(), ..Default::default() });
+    let (daemon, _made) = start_with_door(&state, rule(never), Some(door.clone())).await;
+    let _its_tools = proxy::reach_party_control(&state, &Hello { wants_party: true, ..hello(Some("party-asks")) }).await.expect("the turn that waits keeps this open");
+    let newer = Address { pid: 1, port: 9, token: "t".into(), version: VERSION.into(), env: String::new() };
+    std::fs::write(state.join(address_file("")), serde_json::to_string(&newer).unwrap()).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!daemon.is_finished(), "one of the two still works");
+    door.busy.store(1, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(3), daemon).await.expect("nobody can reach the question here").unwrap().unwrap();
 }
 
 #[tokio::test]

@@ -20,6 +20,7 @@ use kael_orchestration::infrastructure::worker_file::{self, Store, Store as Work
 use kael_orchestration::infrastructure::worker_tasks_file::{self, Taken};
 use kael_orchestration::interface::mcp::daemon::{PartyDoor, PartyHello, PartyRead, PartyWrite};
 use kael_routing::domain::decide::Pin;
+use kael_session::domain::turn_record::STOPPED_NOTE;
 use kael_session::domain::turn_status::TurnStatus;
 use kael_session::infrastructure::task_db::{self, TaskRow};
 use kael_shared::application::host::Host as _;
@@ -91,7 +92,7 @@ pub trait TurnRunner: Send {
 
     /// Puts `messages`, whose turns Kael was stopped in, in the conversation: shown again, and told to
     /// the next model. Whether they are saved there.
-    fn stopped_in(&mut self, _messages: &[&str]) -> bool {
+    fn stopped_in(&mut self, _messages: &[String]) -> bool {
         false
     }
 
@@ -192,7 +193,7 @@ impl TurnRunner for Engine {
             .collect()
     }
 
-    fn stopped_in(&mut self, messages: &[&str]) -> bool {
+    fn stopped_in(&mut self, messages: &[String]) -> bool {
         messages.iter().for_each(|message| self.sessions.record_stopped(message));
         self.save_now().is_ok()
     }
@@ -1364,6 +1365,19 @@ async fn run_collecting_turn(
     status == TurnStatus::Answered
 }
 
+/// Puts the messages of task `key` that Kael was stopped in back in its conversation, unless another
+/// Kael still runs a turn of it.
+fn bring_back(state_dir: &Path, key: &str, runner: &mut dyn TurnRunner) -> Vec<String> {
+    let (ids, messages): (Vec<i64>, Vec<String>) = task_db::unfinished_messages(state_dir, key).unwrap_or_default().into_iter().unzip();
+    if ids.is_empty() || worker_tasks_file::turn_elsewhere(state_dir, key) || !runner.stopped_in(&messages) {
+        return Vec::new();
+    }
+    for id in ids {
+        let _ = task_db::message_done(state_dir, id);
+    }
+    messages
+}
+
 async fn work(
     host: PartyHost,
     task: Arc<PartyTask>,
@@ -1416,6 +1430,13 @@ async fn work(
             let rename_gen = task.rename_gen.load(Ordering::SeqCst);
             if let Some(fut) = runner.start_naming() {
                 naming = Some((rename_gen, tokio::spawn(fut)));
+            }
+        }
+        {
+            let _nothing_sent = lock(&task.queue);
+            let idle = task.working.load(Ordering::SeqCst) == 0;
+            for message in host.inner.state_dir.as_deref().filter(|_| idle).map(|state| bring_back(state, &task.key, &mut *runner)).unwrap_or_default() {
+                task.feed.push(PartyEvent::Note { text: format!("{STOPPED_NOTE}: {message}") });
             }
         }
         let next = match queue.try_recv() {
@@ -1540,8 +1561,8 @@ async fn work(
 }
 
 /// Callback invoked when a task transitions to `"waiting for you"`, `"ready for review"` or
-/// `"failed"` (unless Kael tries again by itself) with no terminals connected, and when a question
-/// waits although one is. Arguments: `(task_key, title, status)`.
+/// `"failed"` with no terminals connected, and when a question waits although one is. Arguments:
+/// `(task_key, title, status)`.
 pub type Notifier = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 fn noop_notifier() -> Notifier {
@@ -1775,7 +1796,8 @@ impl PartyHost {
     }
 
     /// Corrects the rows that say `working` or `waiting for you` of a Kael that is gone, and sends the
-    /// board again, which another Kael may have changed.
+    /// board again, which another Kael may have changed. Messages that such a Kael left go to their task
+    /// when it is open here already.
     fn settle_rows(&self) {
         let Some(state_dir) = self.inner.state_dir.as_deref() else { return };
         let rows = task_db::list(state_dir).unwrap_or_default();
@@ -1789,6 +1811,11 @@ impl PartyHost {
                 }
             } else if !at_work(state_dir, &row.key) {
                 let _ = task_db::mark_stopped(state_dir, &row.key, &row.status);
+            }
+        }
+        for task in self.all() {
+            if task.working.load(Ordering::SeqCst) == 0 && task_db::unfinished_messages(state_dir, &task.key).is_ok_and(|left| !left.is_empty()) {
+                task.collect_wake.notify_one();
             }
         }
         self.broadcast_board();
@@ -2035,8 +2062,7 @@ impl PartyHost {
                             self.tell_later(&task.key, wait);
                         }
                     }
-                    let failed = status == "failed" && lock(&task.collect_again).is_none();
-                    (!seen && (waits || status == "ready for review" || failed)).then_some((title, status))
+                    (!seen && (waits || status == "ready for review" || status == "failed")).then_some((title, status))
                 });
                 self.broadcast_board();
                 notify
@@ -2187,9 +2213,6 @@ impl PartyHost {
         if row.group == task_db::SUGGESTED {
             return Err(SUGGESTION_FIRST);
         }
-        if row.status == "working" && at_work(state_dir, key) {
-            return Err(IN_ANOTHER_KAEL);
-        }
         let saved = || task_db::mode(state_dir, key).ok().flatten()?.parse().ok();
         let dir = PathBuf::from(&row.dir);
         let (mode, cap_note) = self.cap_mode(&dir, given.or_else(saved).unwrap_or(Mode::Ask));
@@ -2198,12 +2221,7 @@ impl PartyHost {
         if key == EVERYTHING_KEY {
             runner.set_explicit_name("Everything");
         }
-        if row.status == "waiting for you" || !worker_tasks_file::turn_elsewhere(state_dir, key) {
-            let left = task_db::unfinished_messages(state_dir, key).unwrap_or_default();
-            if !left.is_empty() && runner.stopped_in(&left.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>()) {
-                left.iter().for_each(|(id, _)| drop(task_db::message_done(state_dir, *id)));
-            }
-        }
+        bring_back(state_dir, key, &mut *runner);
         let saved = runner.saved_turns();
         let was_stale = matches!(row.status.as_str(), "working" | "waiting for you");
         let last_ended = match row.status.as_str() {
@@ -2242,7 +2260,7 @@ impl PartyHost {
                 });
                 return Ok(existing);
             }
-            Err(why @ (SUGGESTION_FIRST | IN_ANOTHER_KAEL)) => return Err(why),
+            Err(SUGGESTION_FIRST) => return Err(SUGGESTION_FIRST),
             Err(_) => {}
         }
         if self.suggested(EVERYTHING_KEY) {
@@ -2392,7 +2410,6 @@ fn not_open_text(why: &task_db::NotOpen) -> &'static str {
     }
 }
 
-const IN_ANOTHER_KAEL: &str = "another Kael works on this task; it opens here once that ends";
 const SUGGESTION_FIRST: &str = "accept or dismiss the suggestion first";
 const TASK_NOT_FOUND: &str = "task not found";
 
@@ -2438,6 +2455,10 @@ impl PartyDoor for PartyHost {
                 meta.status == "working" || t.working.load(Ordering::SeqCst) > 0 || (meta.group != "resolved" && t.workers_active.load(Ordering::SeqCst))
             })
             .count()
+    }
+
+    fn at_work(&self) -> usize {
+        self.all().iter().filter(|t| t.workers_active.load(Ordering::SeqCst) || (t.working.load(Ordering::SeqCst) > 0 && t.questions.open_count() == 0)).count()
     }
 
     fn waiting(&self) -> usize {
@@ -2590,7 +2611,7 @@ impl PartyHost {
                         epoch: self.inner.epoch.clone(),
                     };
                     let refused = PartyLine::Refused { id: String::new(), why: why.into() };
-                    send(&mut write, &empty).await.is_ok() && (!matches!(why, SUGGESTION_FIRST | IN_ANOTHER_KAEL) || send(&mut write, &refused).await.is_ok())
+                    send(&mut write, &empty).await.is_ok() && (why != SUGGESTION_FIRST || send(&mut write, &refused).await.is_ok())
                 }
             }
         } else {
@@ -3762,6 +3783,7 @@ mod tests {
         }
         assert_eq!(d.host.task_status(&key).as_deref(), Some("waiting for you"), "the question stays open with nobody there (R10)");
         assert_eq!(PartyDoor::busy(&d.host), 1, "an open question keeps the daemon up");
+        assert_eq!(PartyDoor::at_work(&d.host), 0, "but not once a newer one took over: nobody can answer it there");
         assert_eq!(d.runs.load(Ordering::SeqCst), 1, "the turn is still waiting, not finished");
         let mut late = Terminal::open(d.port).await;
         late.send(&PartyCommand::Open { id: "o1".into(), task: key.clone() }).await;
@@ -4128,8 +4150,8 @@ mod tests {
             stopped_in: Vec<String>,
         }
         impl TurnRunner for Hanging {
-            fn stopped_in(&mut self, messages: &[&str]) -> bool {
-                self.stopped_in.extend(messages.iter().map(ToString::to_string));
+            fn stopped_in(&mut self, messages: &[String]) -> bool {
+                self.stopped_in.extend_from_slice(messages);
                 true
             }
             fn saved_turns(&self) -> Vec<(String, String)> {
@@ -4225,18 +4247,20 @@ mod tests {
         let now = || ["works", EVERYTHING_KEY, "asks", "crashed"].map(|key| task_db::get(state.path(), key).unwrap().unwrap().status);
         host.settle_rows();
         assert_eq!(now(), ["working", "working", "waiting for you", "stopped"]);
-        assert_eq!(host.open_task("works", None).await.err(), Some(IN_ANOTHER_KAEL));
-        assert_eq!(host.open_or_create_everything(Path::new("/"), None, Mode::Ask).await.err(), Some(IN_ANOTHER_KAEL), "no empty one takes its place");
         let asks = host.open_task("asks", None).await.ok().unwrap();
-        assert_eq!((asks.feed.last() > 0, now()[2].as_str()), (true, "stopped"), "no terminal here reaches its question, so its message can be sent again");
-        assert!(task_db::unfinished_messages(state.path(), "asks").unwrap().is_empty());
-        task_db::upsert(state.path(), &TaskRow { status: "resolved".into(), group: "resolved".into(), ..task_db::get(state.path(), "works").unwrap().unwrap() }).unwrap();
-        host.open_task("works", None).await.ok().unwrap();
-        assert_eq!(task_db::unfinished_messages(state.path(), "works").unwrap().len(), 1, "its turn still runs, whatever the board says");
+        assert!(task_db::unfinished_messages(state.path(), "asks").unwrap().len() == 1, "its turn is not over");
         other.kill().unwrap();
         other.wait().unwrap();
         host.settle_rows();
-        assert_eq!(now()[1..3], ["stopped"; 2]);
+        assert_eq!(now(), ["stopped"; 4]);
+        for _ in 0..200 {
+            if task_db::unfinished_messages(state.path(), "asks").unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(task_db::unfinished_messages(state.path(), "asks").unwrap().is_empty(), "now its message comes back");
+        drop(asks);
     }
 
     #[tokio::test]
