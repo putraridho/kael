@@ -199,6 +199,27 @@ pub(super) async fn connect_party_as(state: &Path, env: &str, dir: &Path, task: 
     None
 }
 
+/// This program's input, read on a thread of its own that nobody waits for. `tokio::io::stdin` reads
+/// on a thread of the runtime, which the runtime waits for when it ends: a proxy whose daemon died
+/// would stay until its planner says something, while the planner waits for the proxy's answer.
+pub(super) fn planner_input() -> BufReader<tokio::io::DuplexStream> {
+    const AT_ONCE: usize = 64 * 1024;
+    let (mut into, input) = tokio::io::duplex(AT_ONCE);
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let (mut stdin, mut some) = (std::io::stdin().lock(), vec![0; AT_ONCE]);
+        loop {
+            match std::io::Read::read(&mut stdin, &mut some) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Ok(0) | Err(_) => return,
+                Ok(n) if runtime.block_on(into.write_all(&some[..n])).is_err() => return,
+                Ok(_) => {}
+            }
+        }
+    });
+    BufReader::new(input)
+}
+
 /// Pipe `input` lines to the daemon and its lines to `output` until the planner closes
 /// `input` and the daemon has answered what was in flight, or the daemon goes away.
 pub(super) async fn pipe<R, W>(linked: Linked, input: R, mut output: W) -> Result<()>
