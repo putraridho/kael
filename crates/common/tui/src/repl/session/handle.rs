@@ -37,6 +37,7 @@ impl Repl {
             Command::Providers { refresh } => self.providers(refresh).await,
             Command::ProbeProviders => self.probe_providers().await,
             Command::SwitchProvider { provider, on } => self.switch_provider(provider, on),
+            Command::SwitchModel { provider, model, on } => self.switch_model(provider, &model, on),
             Command::Mcp(cmd) => {
                 if let Some(plugin) = self.mcp(cmd) {
                     self.page_of_plugin(&plugin);

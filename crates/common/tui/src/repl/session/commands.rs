@@ -59,6 +59,35 @@ impl Repl {
         }
     }
 
+    /// `/model <provider>:<model> on|off`: let routing, failover and workers use a model, or
+    /// leave it out until it is turned back on. Kept for the next session and background workers.
+    pub(super) fn switch_model(&mut self, provider: kael_shared::ProviderId, model: &str, on: bool) {
+        use kael_providers::application::provider_registry::Switched;
+        let style = self.out_style();
+        let state = if on { "on" } else { "off" };
+        let target = format!("{provider}:{model}");
+        let outcome = self.engine.runtime.switch_model(provider, model, on, self.now());
+        let line = match &outcome {
+            Ok(Switched::Already) => format!("  {}", style.dim(&format!("{target} is already {state}"))),
+            Ok(Switched::Changed { .. }) | Err(_) if on => format!("{} {target} is on: routing may use it again", Notice::Done.paint(style)),
+            Ok(Switched::Changed { .. }) | Err(_) => format!(
+                "{} {target} is off: routing, failover and workers leave it out {}",
+                Notice::Done.paint(style),
+                style.dim(&format!("(/model {target} on turns it back on)"))
+            ),
+        };
+        self.console.out(&line);
+        if let Err(e) = &outcome {
+            self.console.out(&format!("{} it could not be kept for the next session: {e}", Notice::Failed.paint(style)));
+        }
+        if matches!(outcome, Ok(Switched::Changed { none_left: true })) {
+            self.console.out(&format!("{} no model that can run is on now, so turns will fail until you turn one on", Notice::Failed.paint(style)));
+        }
+        if !on && matches!(self.engine.pin(), kael_routing::domain::decide::Pin::Model(p, id) if *p == provider && id.eq_ignore_ascii_case(model)) {
+            self.console.out(&format!("  {}", style.dim(&format!("your /model pin is on {target}: pick another with /model, or /model auto"))));
+        }
+    }
+
     /// `/providers probe`: run the capability handshake again, then show the ladders. It sends
     /// no prompt, so it spends no quota.
     pub(super) async fn probe_providers(&mut self) {

@@ -223,7 +223,14 @@ impl Repl {
                 } else {
                     let providers = self.provider_switches();
                     let uncensored = crate::repl::session_cmds::uncensored::setting_name(self.engine.uncensored_model());
-                    let picker = settings_picker(&self.engine.mode().to_string(), &self.engine.pin().to_string(), self.engine.enabled(), self.engine.orchestrate(), self.engine.grilling(), &uncensored, &providers);
+                    let off_models = self.engine.runtime.model_switches().off_names().count();
+                    let pin = self.engine.pin().to_string();
+                    let model_about = if off_models > 0 {
+                        format!("{pin} · {off_models} disabled")
+                    } else {
+                        format!("{pin} · pin or toggle models")
+                    };
+                    let picker = settings_picker(&self.engine.mode().to_string(), &model_about, self.engine.enabled(), self.engine.orchestrate(), self.engine.grilling(), &uncensored, &providers);
                     self.pick_out(picker, &text);
                 }
             }

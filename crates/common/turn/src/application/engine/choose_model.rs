@@ -247,6 +247,13 @@ impl Engine {
             if let Some((p, why)) = pinned.and_then(|p| Some((p, self.runtime.pin_exclusion(p, now)?))) {
                 return Err(NoRoute::PinUnusable { what: format!("pinned provider {p} cannot be used: {why}") });
             }
+            if let Pin::Model(p, id) = &pin {
+                if self.runtime.model_switched_off(*p, id) {
+                    return Err(NoRoute::PinUnusable {
+                        what: format!("pinned model {p}:{id} cannot be used: you turned it off; /model {p}:{id} on turns it back on"),
+                    });
+                }
+            }
             if let Some(steered) = base.steered_off.filter(|p| pinned == Some(*p)) {
                 return Err(NoRoute::PinUnusable {
                     what: format!(

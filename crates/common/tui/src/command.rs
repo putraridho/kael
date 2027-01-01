@@ -94,6 +94,8 @@ pub enum Command {
     ProbeProviders,
     /// `/providers <name> on|off`: let routing use a provider, or leave it out until turned on.
     SwitchProvider { provider: kael_shared::ProviderId, on: bool },
+    /// `/model <provider>:<model> on|off`: let routing use a model, or leave it out until turned on.
+    SwitchModel { provider: kael_shared::ProviderId, model: String, on: bool },
     /// `/mcp [list | login <server>]`.
     Mcp(McpCmd),
     /// `/profile`, `/team`, `/audit`, `/history`, `/bench`, `/replay`.
@@ -202,6 +204,26 @@ impl Command {
 }
 
 const PROVIDERS_USAGE: &str = "usage: /providers [refresh|probe], or /providers <name> on|off";
+const MODEL_USAGE: &str = "usage: /model auto|<provider>|<provider>:<model>|sonnet|opus|haiku, /model <provider>:<model> on|off, or /model asks [clear]";
+
+/// `/model <provider>:<model> on|off`: `rest` is everything after `/model`.
+fn parse_model_switch(target: &str, rest: &str) -> Command {
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let on = match words.as_slice() {
+        [_, word] => match word.to_ascii_lowercase().as_str() {
+            "on" => true,
+            "off" => false,
+            _ => return Command::Invalid(MODEL_USAGE.into()),
+        },
+        _ => return Command::Invalid(MODEL_USAGE.into()),
+    };
+    match Pin::parse(target) {
+        Ok(Pin::Model(provider, model)) => Command::SwitchModel { provider, model, on },
+        Ok(Pin::Provider(p)) => Command::Invalid(format!("to turn a whole provider on or off, use /providers {p} {}", if on { "on" } else { "off" })),
+        Ok(Pin::Auto) => Command::Invalid(MODEL_USAGE.into()),
+        Err(e) => Command::Invalid(e),
+    }
+}
 
 /// `/providers <name> on|off`: `rest` is everything after `/providers`.
 fn parse_switch(name: &str, rest: &str) -> Command {
@@ -391,7 +413,8 @@ pub fn parse(line: &str) -> Command {
             (Some("asks"), false, _) => Command::ModelAsks { clear: false },
             (Some("asks"), true, Some("asks clear")) => Command::ModelAsks { clear: true },
             (Some(a), false, _) => Pin::parse(a).map_or_else(Command::Invalid, Command::SetPin),
-            _ => invalid("usage: /model auto|<provider>|<provider>:<model>|sonnet|opus|haiku, or /model asks [clear]"),
+            (Some(target), true, Some(r)) => parse_model_switch(target, r),
+            _ => invalid(MODEL_USAGE),
         },
         "/provider" => match (arg, extra) {
             (Some("auto" | "on"), false) => Command::SetRouting(true),

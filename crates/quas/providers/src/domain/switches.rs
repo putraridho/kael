@@ -73,6 +73,74 @@ pub fn leaves_none(switches: &Switches, ready: &[ProviderId], turning_off: Provi
     !ready.iter().any(|p| *p != turning_off && !switches.is_off(*p))
 }
 
+/// The individual models the person turned off (`/model <provider>:<model> off`, or `tab` in
+/// `/model`). A model that is off is left out of auto-routing, failover and workers even when
+/// its provider is ready, until the person turns it back on.
+///
+/// Kept as `<provider>:<model>` strings so an unknown entry from another build survives a write.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelSwitches {
+    off: BTreeSet<String>,
+}
+
+fn model_key(provider: ProviderId, model: &str) -> String {
+    format!("{}:{}", provider.as_str(), model.trim().to_ascii_lowercase())
+}
+
+fn parse_model_entry(line: &str) -> Option<String> {
+    let raw = line.split('#').next().unwrap_or_default().trim();
+    let (provider, model) = raw.split_once(':')?;
+    if provider.is_empty() || model.is_empty() || model.contains(':') {
+        return None;
+    }
+    let valid = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !valid(provider) || !valid(model) {
+        return None;
+    }
+    let p = match provider.parse::<ProviderId>() {
+        Ok(p) => p.as_str().to_string(),
+        Err(_) => provider.to_ascii_lowercase(),
+    };
+    Some(format!("{p}:{}", model.to_ascii_lowercase()))
+}
+
+impl ModelSwitches {
+    /// The saved list: one `<provider>:<model>` per line; blank lines and `#` comments are skipped.
+    pub fn parse(text: &str) -> Self {
+        let off = text.lines().filter_map(parse_model_entry).collect();
+        Self { off }
+    }
+
+    /// The text [`ModelSwitches::parse`] reads back.
+    pub fn render(&self) -> String {
+        let mut text = String::from("# Models turned off in Kael (/model <provider>:<model> on turns one back on).\n");
+        for name in &self.off {
+            text.push_str(name);
+            text.push('\n');
+        }
+        text
+    }
+
+    pub fn is_off(&self, provider: ProviderId, model: &str) -> bool {
+        self.off.contains(&model_key(provider, model))
+    }
+
+    /// Turn `(provider, model)` on or off; `false` when it already was.
+    pub fn set(&mut self, provider: ProviderId, model: &str, on: bool) -> bool {
+        let name = model_key(provider, model);
+        if on {
+            self.off.remove(&name)
+        } else {
+            self.off.insert(name)
+        }
+    }
+
+    /// The `<provider>:<model>` entries that are off, in order, including any this build does not know.
+    pub fn off_names(&self) -> impl Iterator<Item = &str> {
+        self.off.iter().map(String::as_str)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +183,26 @@ mod tests {
         assert!(leaves_none(&s, &[Claude, Codex], Codex));
         assert!(leaves_none(&Switches::default(), &[Codex], Codex));
         assert!(leaves_none(&Switches::default(), &[], Codex));
+    }
+
+    #[test]
+    fn model_switches_toggle_round_trip_and_keep_unknown_entries() {
+        let mut m = ModelSwitches::default();
+        assert!(!m.is_off(Claude, "claude-haiku-5-5"));
+        assert!(m.set(Claude, "claude-haiku-5-5", false));
+        assert!(!m.set(Claude, "claude-haiku-5-5", false), "already off");
+        assert!(m.is_off(Claude, "claude-haiku-5-5"));
+        assert!(!m.is_off(Claude, "claude-opus-5-5"));
+        assert!(m.set(Claude, "claude-haiku-5-5", true));
+        assert!(!m.is_off(Claude, "claude-haiku-5-5"));
+
+        let parsed = ModelSwitches::parse("# comment\nclaude:claude-haiku-5-5\n  Gemini:gemini-3.8-flash # note\nfuture:model-x\n../bad:x\n");
+        assert!(parsed.is_off(Claude, "claude-haiku-5-5"));
+        assert!(parsed.is_off(Gemini, "gemini-3.8-flash"));
+        assert_eq!(parsed.off_names().collect::<Vec<_>>(), ["antigravity:gemini-3.8-flash", "claude:claude-haiku-5-5", "future:model-x"]);
+        let mut again = ModelSwitches::parse(&parsed.render());
+        assert_eq!(again, parsed);
+        again.set(Claude, "claude-haiku-5-5", true);
+        assert_eq!(again.off_names().collect::<Vec<_>>(), ["antigravity:gemini-3.8-flash", "future:model-x"]);
     }
 }

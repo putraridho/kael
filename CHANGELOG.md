@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Added per-model routing toggles (`/model <provider>:<model> on|off`, and `Tab` in the `/model` picker).** Individual models can now be disabled or re-enabled for auto-routing, failover, and workers (saved in `<state_dir>/models-off`), and the `/settings` `Model` row shows how many models are disabled.
+
 - **Fixed a fault that could damage the database of saved chats and stop workers halfway (macOS and Linux).** Kael checked who may read `sessions.db` by opening and closing it, which drops SQLite's locks on it. Two Kael processes at work at once, such as a chat and the background process of its workers, could then write over each other: the background process crashed ("The background process of your workers ended before …"), or the database was damaged. Kael now checks the file without opening it.
 
 - **A turn no longer hangs when the background process of its workers dies.** The planner now learns at once that no answer comes, where it waited until its time ran out.

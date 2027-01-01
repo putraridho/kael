@@ -35,11 +35,13 @@ impl Runtime {
         unusable
     }
 
-    /// The (provider, model) pairs routing may pick right now: none of a provider the person
-    /// turned off.
+    /// The (provider, model) pairs routing may pick right now: none of a provider or model
+    /// the person turned off.
     pub fn usable(&self, now_ms: u64) -> Usable {
         let switches = self.switches();
+        let model_switches = self.model_switches();
         self.usable_unless(now_ms, |p| switches.is_off(p))
+            .filter(|p, id| !model_switches.is_off(p, id))
     }
 
     /// What [`Runtime::usable`] would be with every provider switched on.

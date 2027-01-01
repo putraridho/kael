@@ -60,6 +60,7 @@ pub fn leaves_a_mark(cmd: &Command) -> bool {
     match cmd {
         Command::SetPin(_)
         | Command::SwitchProvider { .. }
+        | Command::SwitchModel { .. }
         | Command::ModelAsks { clear: true }
         | Command::SetRouting(_)
         | Command::SetOrchestrate(_)

@@ -224,6 +224,14 @@ impl ProviderHost for SystemProbes {
         super::switches_file::save(path, switches)
     }
 
+    fn load_model_switches(&self, path: &Path) -> crate::domain::switches::ModelSwitches {
+        super::switches_file::load_models(path)
+    }
+
+    fn save_model_switches(&self, path: &Path, switches: &crate::domain::switches::ModelSwitches) -> std::io::Result<()> {
+        super::switches_file::save_models(path, switches)
+    }
+
     fn load_breakers(&self, path: &Path) -> crate::domain::breaker::Breakers {
         super::health_file::load(path)
     }
