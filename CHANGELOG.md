@@ -9,7 +9,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - **`-g` works as in `rg`:** `*.{ts,tsx}` and `*.[ch]` match, a glob with a slash such as `src/**` starts at the current folder, the last glob that matches a file decides, and `!vendor` leaves out the whole folder.
   - **Every pattern and path counts:** `-e foo -e bar` finds either, `kael-grep src -e foo` searches `src`, and an ignored folder is searched when you name it.
   - **`--no-ignore` no longer hangs on folders that link back to themselves.** Links are not followed, so a search also stays inside the folder it was given.
-  - **It names what it left out:** links that lead elsewhere, other git repositories, binary files with a match, and, outside git, hidden and build folders. When nothing matched or you gave a `-g`, it names the ignored files too.
+  - **It names what it left out:** links that lead elsewhere, other git repositories, binary files with a match (which count as found), and, outside git, hidden and build folders. When nothing matched or you gave a `-g`, it names the ignored files too.
   - **Hints when nothing matched:** grep's `foo\|bar` is written `foo|bar` here, and a match never spans two lines. UTF-16 files are searched too, and a byte-order mark no longer hides the start of a file from `^`.
   - A search no longer runs programs that a repository's own git settings name (`core.fsmonitor`, or an SSH command to fetch missing objects).
 

@@ -347,7 +347,11 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcom
         };
         let Some(text) = text_of(&bytes) else {
             let regexes: &Option<bytes::RegexSet> = for_binary.get_or_init(|| compile_for_binary(opts));
-            if !opts.quiet && regexes.as_ref().is_some_and(|regexes| regexes.is_match(&bytes)) {
+            if regexes.as_ref().is_some_and(|regexes| regexes.is_match(&bytes)) {
+                outcome.found = true;
+                if opts.quiet {
+                    return Ok(outcome);
+                }
                 binary.insert(format_path(file));
             }
             continue;
@@ -424,7 +428,7 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcom
             for &idx in chosen {
                 is_match[idx] = true;
                 let start = idx.saturating_sub(opts.before);
-                let end = (idx + opts.after + 1).min(lines.len());
+                let end = idx.saturating_add(opts.after).saturating_add(1).min(lines.len());
                 for flag in &mut printed[start..end] {
                     *flag = true;
                 }

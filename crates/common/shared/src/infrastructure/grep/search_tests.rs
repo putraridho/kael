@@ -316,12 +316,12 @@ fn binary_detection_only_probes_the_first_8_kib() {
 }
 
 #[test]
-fn binary_files_are_skipped_in_every_output_mode() {
+fn a_match_in_a_binary_file_counts_and_is_not_printed() {
     let s = scratch_dir("grep", "binary_modes");
     fs::write(s.join("bin.dat"), b"needle\x00").unwrap();
     for flag in ["-l", "-c", "-q"] {
         let (found, out) = search(&[flag, "needle"], &s);
-        assert!(!found && out.is_empty(), "{flag}: {out}");
+        assert!(found && out.is_empty(), "{flag}: {out}");
     }
 }
 
@@ -779,7 +779,7 @@ fn a_binary_file_with_a_match_is_mentioned() {
     fs::write(s.join("other.dat"), b"miss\x00").unwrap();
     for path in [&*s.join("bin.dat"), &s] {
         let noted = outcome(&["^HIT", "-i"], &[path]);
-        assert!(!noted.found && noted.notes.len() == 1, "{noted:?}");
+        assert!(noted.found && noted.notes.len() == 1, "{noted:?}");
         assert!(noted.notes[0].contains("bin.dat") && !noted.notes[0].contains("other"), "{noted:?}");
     }
     assert!(outcome(&["absent"], &[&s]).notes.is_empty());
@@ -866,9 +866,17 @@ fn a_link_to_a_file_is_read_only_when_it_is_named() {
 
 #[cfg(unix)]
 #[test]
-fn a_link_to_an_ignored_folder_is_mentioned() {
+fn an_ignored_link_and_a_link_to_an_ignored_folder_are_mentioned() {
     let s = scratch_dir("grep", "link_ignored");
     git(&s, &["init", "-q"]);
+    let outside = scratch_dir("grep", "link_ignored_outside");
+    write(&outside, "a.js", "hit\n");
+    write(&s, ".gitignore", "node_modules\n");
+    std::os::unix::fs::symlink(&*outside, s.join("node_modules")).unwrap();
+    for args in [&["hit"][..], &["hit", "-g", "*.js"]] {
+        let noted = outcome(args, &[&s]);
+        assert!(!noted.found && noted.notes[0].contains("node_modules"), "an ignored link: {noted:?}");
+    }
     write(&s, ".gitignore", "gen/\n");
     write(&s, "gen/a.txt", "hit\n");
     std::os::unix::fs::symlink("gen", s.join("current")).unwrap();
@@ -983,6 +991,14 @@ fn build_and_hidden_folders_outside_git_are_mentioned() {
         assert_eq!(noted.notes[0].contains(name), said, "{name}: {noted:?}");
     }
     assert!(outcome(&["x"], &[&s.join("target")]).found);
+}
+
+#[test]
+fn a_huge_context_is_the_whole_file() {
+    let s = scratch_dir("grep", "ctx_huge");
+    write(&s, "a.txt", "hit\nb\n");
+    let most = usize::MAX.to_string();
+    assert_eq!(search(&["-C", &most, "hit"], &s).1, "a.txt:1:hit\na.txt-2-b\n");
 }
 
 #[test]

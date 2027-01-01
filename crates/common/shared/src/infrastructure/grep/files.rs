@@ -42,7 +42,7 @@ impl Listing {
                 }
             }
         }
-        (!names.is_empty()).then(|| format!("ignored, --no-ignore searches them too: {}", some_of(&names)))
+        (!names.is_empty()).then(|| format!("ignored, so not searched (name one, or use --no-ignore): {}", some_of(&names)))
     }
 }
 
@@ -243,12 +243,16 @@ pub(super) fn git_ls_files(dir: &Path) -> Option<Found> {
     Some(found)
 }
 
-/// What git ignores under `dir`, and whether each is a folder: one that is ignored whole stands for
+/// What git ignores under `dir`, and whether each is a folder or a link to one: a folder that is ignored whole stands for
 /// all that is in it.
 fn ignored_by_git(dir: &Path) -> Vec<(PathBuf, bool)> {
     let out = git(dir, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]);
     let paths = out.map(|out| listed(dir, &out)).unwrap_or_default();
-    paths.into_iter().filter(|path| !path.is_symlink()).map(|path| (path.is_dir(), path)).map(|(is_folder, path)| (path, is_folder)).collect()
+    let with_kind = |path: PathBuf| {
+        let is_folder = path.is_dir();
+        (path, is_folder)
+    };
+    paths.into_iter().map(with_kind).collect()
 }
 
 #[cfg(unix)]
