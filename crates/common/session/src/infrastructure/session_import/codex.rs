@@ -9,11 +9,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
-use super::calls::{starts_an_agent, SCRIPT};
-use super::turns::{inside, is_injected, is_of_person, tool_summary, Call, TurnBuilder, PICTURE};
+use super::turns::{inside, is_injected, tool_summary, Call, TurnBuilder, PICTURE, UNREADABLE};
 use super::About;
 use kael_backend::ProviderId;
-use crate::domain::files_seen::{FilesSeen, ANY_PATH};
 use crate::domain::own_chat::ChatNow;
 
 /// `sessions/YYYY/MM/DD/rollout-*.jsonl`, found without knowing the date folders.
@@ -163,8 +161,6 @@ struct CodexPayload {
     arguments: Option<String>,
     /// What a tool that takes text got: the patch of an `apply_patch` call.
     input: Option<String>,
-    /// What a tool gave back.
-    output: Option<Value>,
     /// What a `local_shell_call` ran.
     action: Option<CodexArguments>,
     /// What a `compacted` line sums the chat up as.
@@ -178,7 +174,6 @@ struct CodexPayload {
     #[serde(rename = "internal_chat_message_metadata_passthrough")]
     about: Option<AboutMessage>,
     model: Option<String>,
-    call_id: Option<String>,
     /// The folder of the turns that follow.
     cwd: Option<String>,
 }
@@ -210,7 +205,6 @@ struct CodexArguments {
     command: Option<CodexCommand>,
     cmd: Option<String>,
     input: Option<String>,
-    working_directory: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -246,6 +240,12 @@ fn scripted_command(script: &str) -> Option<String> {
     let text = after.trim_start_matches(['"', ':', ' ']);
     serde_json::Deserializer::from_str(&after[(after.len() - text.len()).checked_sub(1)?..]).into_iter::<String>().next()?.ok()
 }
+
+/// How the kinds end of the texts that Codex itself adds to a chat: how to work, which tools there
+/// are, which folder it is in, what stands around a picture, that the person stopped it.
+const KINDS_OF_CODEX: [&str; 6] = ["instructions", ".deferred_namespaces", ".environment_context", "images.wrapper", "audio.wrapper", ".turn_aborted"];
+/// What stands before the folder whose AGENTS.md a text is.
+const INSTRUCTIONS_OF: &str = "# AGENTS.md instructions for ";
 
 /// How the editors that Codex runs in begin a message, and what stands before the person's words.
 const IN_AN_EDITOR: &str = "# Context from my IDE setup:";
@@ -284,18 +284,25 @@ impl CodexPayload {
         Some(without_the_editors_words(text))
     }
 
-    /// What the person put into the chat with this line that their message does not show: a shell
-    /// line and what it said, what an editor added, where a picture is from, a goal.
+    /// The texts that Codex put into the chat in the person's place with this line.
     fn beside_the_message(&self) -> impl Iterator<Item = &str> {
         let is_theirs = self.role.as_deref() == Some("user");
-        let is_beside = move |text: &&str| is_theirs && (is_of_person(text) || [IN_AN_EDITOR, "<image "].iter().any(|start| text.trim_start().starts_with(start)));
-        let goal = self.output.as_ref().filter(|_| self.name.as_deref() == Some("goal_objective")).and_then(Value::as_str);
-        self.content.iter().flatten().filter_map(|p| p.text.as_deref()).filter(is_beside).chain(goal)
+        self.content.iter().flatten().filter(move |_| is_theirs).filter_map(|p| Some(p.text.as_deref()?.trim_start()))
+    }
+
+    /// Whether something else than Codex itself put a text into the chat with this line, such as a
+    /// hook. Older versions don't say what a text is, but theirs begin with a tag.
+    fn has_a_text_of_others(&self) -> bool {
+        let is_codexs = |kind: &String| kind.starts_with("user.") || KINDS_OF_CODEX.iter().any(|end| kind.ends_with(end));
+        match self.about.as_ref().and_then(|about| about.content_item_kinds.as_ref()).filter(|_| self.role.as_deref() != Some("assistant")) {
+            Some(kinds) => !kinds.iter().all(is_codexs),
+            None => self.role.as_deref() == Some("developer") && self.content.iter().flatten().filter_map(|part| part.text.as_deref()).any(|text| !text.trim_start().starts_with('<')),
+        }
     }
 
     /// The command the person ran themselves (`!ls`).
     fn shell_line(&self) -> Option<&str> {
-        self.beside_the_message().find(|text| text.trim_start().starts_with("<user_shell_command>")).and_then(|text| inside(text, "command"))
+        self.beside_the_message().find(|text| text.starts_with("<user_shell_command>")).and_then(|text| inside(text, "command"))
     }
 
     /// What a review that the person asked for is of, where it begins.
@@ -325,31 +332,21 @@ impl CodexPayload {
         Some(args.ran().map_or_else(|| tool_summary(name, None), |command| tool_summary("bash", Some(&command))))
     }
 
-    /// What a call was made with; its arguments are JSON written as text.
+    /// What the call was made with; its arguments are JSON written as text.
     fn tool_input(&self) -> Value {
-        let mut all = serde_json::Map::new();
-        if let Some(arguments) = &self.arguments {
-            all.insert("arguments".into(), serde_json::from_str(arguments).unwrap_or_else(|_| arguments.as_str().into()));
+        match (&self.arguments, &self.input) {
+            (Some(arguments), _) => serde_json::from_str(arguments).unwrap_or(Value::Null),
+            (None, Some(input)) => input.as_str().into(),
+            (None, None) => Value::Null,
         }
-        if let Some(input) = &self.input {
-            all.insert(SCRIPT.into(), input.as_str().into());
-        }
-        if let Some(action) = &self.action {
-            all.insert("command".into(), action.ran().into());
-            all.insert("cwd".into(), action.working_directory.clone().into());
-        }
-        Value::Object(all)
     }
 }
 
-/// The texts in what a tool gave back.
-fn texts_of<'a>(output: &'a Value, texts: &mut Vec<&'a str>) {
-    match output {
-        Value::String(text) => texts.push(text),
-        Value::Array(all) => all.iter().for_each(|one| texts_of(one, texts)),
-        Value::Object(all) => all.values().for_each(|one| texts_of(one, texts)),
-        _ => {}
-    }
+/// The files that an editor says it has open, with the text that is selected in one:
+/// `## Active file: a.rs`, and under `## Open tabs:` a line `- a.rs: src/a.rs` for each.
+fn files_in_an_editor(text: &str) -> Vec<&str> {
+    let (context, _) = THEIR_WORDS.iter().find_map(|mark| text.split_once(mark)).unwrap_or((text, ""));
+    context.lines().filter_map(|line| line.strip_prefix("## Active file: ").or_else(|| Some(line.strip_prefix("- ")?.split_once(": ")?.1))).map(str::trim).collect()
 }
 
 /// Copies of copies that are followed; more would be a loop.
@@ -375,8 +372,10 @@ fn turns_of(path: &Path, project: &Path, part: Part, rollouts: &OnceCell<Rollout
     let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Codex, project), folder: None, model: String::new(), works: false, asked: false };
     for (file, part) in files.into_iter().rev() {
         each_line(&file, part, |line| {
-            if let Some(payload) = CodexPayload::read(line) {
-                chat.add(&payload);
+            match CodexPayload::read(line) {
+                Some(payload) => chat.add(&payload),
+                None if line.contains("_call") => chat.turns.cannot_see(UNREADABLE),
+                None => {}
             }
             ControlFlow::Continue(())
         })?;
@@ -398,7 +397,20 @@ struct Chat {
 impl Chat {
     fn add(&mut self, payload: &CodexPayload) {
         self.add_shown(payload);
-        payload.beside_the_message().for_each(|text| self.turns.left_out(text));
+        if payload.has_a_text_of_others() {
+            self.turns.cannot_see("(a hook or another added text)");
+        }
+        for text in payload.beside_the_message() {
+            if text.starts_with(IN_AN_EDITOR) {
+                files_in_an_editor(text).into_iter().for_each(|path| self.turns.showed_file(path));
+            } else if let Some(path) = text.strip_prefix("<image ").and_then(|text| text.split_once("path=\"")?.1.split('"').next()) {
+                self.turns.showed_file(path);
+            } else if let Some(folder) = text.strip_prefix(INSTRUCTIONS_OF).and_then(|text| text.lines().next()) {
+                self.turns.showed_file(&format!("{}/AGENTS.md", folder.trim_end().trim_end_matches('/')));
+            } else if ["<hook_prompt", "<skill>", "<subagent_notification>", "<user_action>"].iter().any(|start| text.starts_with(start)) {
+                self.turns.cannot_see("(a skill, a hook or another agent)");
+            }
+        }
     }
 
     fn add_shown(&mut self, payload: &CodexPayload) {
@@ -407,7 +419,7 @@ impl Chat {
             if !(self.works && self.asked) {
                 turns.prompt_beside(&format!("!{command}"));
             }
-            turns.tool(tool_summary("bash", Some(command)), &Call { id: None, input: &serde_json::json!({ "command": command }), folder: self.folder.as_deref() });
+            turns.tool(tool_summary("bash", Some(command)), &Call { name: "bash", input: &Value::Null, folder: None });
             return;
         }
         if let Some(typed) = payload.typed() {
@@ -417,27 +429,22 @@ impl Chat {
             return turns.prompt(&typed);
         }
         if let Some(what) = payload.reviews() {
-            return turns.command(&format!("/review {what}"));
+            turns.command(&format!("/review {what}"));
+            return turns.cannot_see("(a review of Codex's)");
+        }
+        if payload.item.as_ref().is_some_and(|item| matches!(item.kind.as_deref(), Some("CommandExecution" | "McpToolCall"))) {
+            return turns.cannot_see("(a command)");
         }
         match (payload.kind.as_deref(), payload.role.as_deref()) {
             (Some("message"), Some("assistant")) => turns.answer(&payload.text(), Some(&self.model)),
-            (Some("function_call" | "custom_tool_call" | "local_shell_call"), _) => {
-                if let Some(summary) = payload.tool_summary() {
-                    let input = payload.tool_input();
-                    turns.tool(summary, &Call { id: payload.call_id.as_deref(), input: &input, folder: self.folder.as_deref() });
-                    let name = payload.name.as_deref().unwrap_or_default();
-                    if starts_an_agent(name, &input) {
-                        let mut any = FilesSeen::default();
-                        any.cannot_tell(ANY_PATH, &format!("{name} {}", payload.arguments.as_deref().unwrap_or_default()));
-                        turns.saw(&any);
-                    }
+            (Some("function_call" | "custom_tool_call" | "local_shell_call"), _) => match payload.tool_summary() {
+                Some(summary) => {
+                    let name = payload.name.as_deref().unwrap_or("local_shell");
+                    turns.tool(summary, &Call { name, input: &payload.tool_input(), folder: self.folder.as_deref() });
                 }
-            }
-            (Some("function_call_output" | "custom_tool_call_output" | "local_shell_call_output"), _) => {
-                let mut texts = Vec::new();
-                payload.output.iter().for_each(|output| texts_of(output, &mut texts));
-                texts.into_iter().for_each(|text| turns.result(payload.call_id.as_deref(), text));
-            }
+                None => turns.cannot_see(UNREADABLE),
+            },
+            (Some(kind), _) if kind.ends_with("_call") && !["web_search_call", "image_generation_call"].contains(&kind) => turns.cannot_see(kind),
             (Some("thread_rolled_back"), _) => turns.take_back(payload.num_turns.unwrap_or(0)),
             (Some("task_started"), _) => (self.works, self.asked) = (true, false),
             (Some("task_complete" | "turn_aborted"), _) => self.works = false,

@@ -15,7 +15,9 @@ pub fn export_to(store: &dyn SessionStore, host: &dyn Host, entry: &LibraryEntry
     if dest.exists() {
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} exists already", dest.display())));
     }
-    let mut value: serde_json::Value = serde_json::from_str(&store.render_session(&entry.saved))
+    let mut saved = entry.saved.clone();
+    saved.sessions = saved.sessions.for_someone_else();
+    let mut value: serde_json::Value = serde_json::from_str(&store.render_session(&saved))
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     redact_export(&mut value);
     host.write_private(dest, &value.to_string())
@@ -61,7 +63,11 @@ pub fn adopt(store: &dyn SessionStore, _host: &dyn Host, state_dir: &Path, proje
     if saved.sessions.turns() == 0 {
         return Err(ImportError::Empty);
     }
-    saved.project = store.project_key(project_dir);
+    let project = store.project_key(project_dir);
+    if project != saved.project {
+        saved.sessions.keep_where_its_files_were(&saved.project);
+    }
+    saved.project = project;
     saved.sessions = strip_cli_ids(saved.sessions);
     let path = store.new_session_file(state_dir, project_dir, now_ms);
     let at = store.save_session(state_dir, &path, &saved, None).map_err(|e| ImportError::Unreadable(e.to_string()))?;
@@ -73,5 +79,6 @@ pub fn adopt(store: &dyn SessionStore, _host: &dyn Host, state_dir: &Path, proje
 fn strip_cli_ids(old: Sessions) -> Sessions {
     let mut fresh = old.forked(old.turns());
     fresh.set_name(old.name());
+    fresh.allow_unseen(false);
     fresh
 }

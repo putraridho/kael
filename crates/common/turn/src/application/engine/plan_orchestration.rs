@@ -127,7 +127,8 @@ impl Engine {
 
     /// The model, the `[route]` line, the tool to attach and what goes with it once orchestration
     /// has had its say. A planner's workers carry `conversation`, the conversation's key, and none
-    /// is OpenCode Go's when `without_go`.
+    /// is OpenCode Go's when `without_go`, or one that a privacy rule keeps the conversation's files
+    /// from: a brief can have an answer that was made from them.
     pub(super) fn apply_orchestration(&self, plan: TeamPlan, normal: &RouteDecision, conversation: &str, without_go: bool) -> Applied {
         let alone = |reason: String| Applied { spec: normal.spec, reason, mcp: None, planner_note: None, grill: GrillPick::Off };
         let spec = match &plan.outcome {
@@ -137,7 +138,9 @@ impl Engine {
         };
         let mut avoid = self.asked.ruled_out_models();
         let go = catalog::models().iter().filter(|m| without_go && m.provider == ProviderId::OpenCodeGo).map(|m| (m.provider, m.id.to_string()));
-        for (p, m) in self.runtime.unusable_pairs().into_iter().chain(go) {
+        let files = self.guards.verdict_on_chat(&self.dir, &self.sessions);
+        let kept_from = catalog::models().iter().filter(|m| files.denial(m.provider).is_some()).map(|m| (m.provider, m.id.to_string()));
+        for (p, m) in self.runtime.unusable_pairs().into_iter().chain(go).chain(kept_from) {
             let pair = format!("{p}:{m}");
             if !avoid.contains(&pair) {
                 avoid.push(pair);

@@ -106,14 +106,18 @@ impl Engine {
     /// id comes its size.
     fn own_chat_to_copy(&mut self, provider: ProviderId, backend: &mut dyn kael_backend::Backend, ui: &mut dyn Ui) -> Option<(String, usize)> {
         if let Some(app) = self.sessions.reads_from().filter(|_| self.sessions.own_chat_of(provider).is_none()) {
-            ui.note(&format!("[chat] {provider} gets the chat as text; the one in {app} stays as it is"));
+            let why = self.kept_from_own.take().map(|why| format!("{why}, so ")).unwrap_or_default();
+            ui.note(&format!("[chat] {why}{provider} gets the chat as text; the one in {app} stays as it is"));
         }
         let chat = self.sessions.own_chat_of(provider)?.clone();
         let app = chat.app();
         let why = match self.session_store.own_chat_now(&chat, &self.dir) {
             Some(now) if !chat.is_as_opened(self.sessions.log(), &now.turns) => format!("the chat went on in {app} since you opened it, and this one goes on from what you see here"),
             None => format!("the chat can't be read in {app} any more"),
-            Some(now) if backend.copy_session(now.started_in.as_deref()) => return Some((chat.thread, now.bytes())),
+            Some(now) if backend.copy_session(now.started_in.as_deref()) => {
+                self.sessions.also_had(provider, &now.files);
+                return Some((chat.thread, now.bytes()));
+            }
             Some(_) => kael_backend::CANT_COPY.to_string(),
         };
         self.sessions.start_anew(provider);

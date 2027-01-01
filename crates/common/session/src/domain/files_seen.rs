@@ -1,63 +1,90 @@
-//! Which files a turn's tools had to do with, as far as the chat says: what the privacy rules go
-//! by when the turn is passed on, for its answer can have what was in them.
+//! Which files a turn of another app's chat had to do with, for the privacy rules: its answer can
+//! have what was in them when the turn is passed on. Kael goes by the tools that name their file,
+//! and guesses nothing of a command, another agent or any other tool: what one of those read is
+//! unseen, and can be any file.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use super::shell_words::{self, Shell};
-
-/// Stands for any path in [`FilesSeen::untold`].
-pub const ANY_PATH: &str = "**";
-/// So many are kept for a turn. With more, any file may be among them.
+/// So many names are kept for a turn. With more, any file may be among them.
 const MOST: usize = 20_000;
-/// A longer text in quotes is no path.
-const LONGEST_PATH: usize = 1024;
-/// How much of a command says which one it was.
-const COMMAND_SHOWN: usize = 80;
+/// How much is kept of what the tool was called.
+const LONGEST_NAME: usize = 60;
 
 /// The files of a turn, or of a whole chat.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FilesSeen {
     named: BTreeSet<String>,
-    untold: BTreeMap<String, String>,
+    unseen: Option<String>,
+    kept: Kept,
+}
+
+/// What is known of such a list beside what is in it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kept {
+    /// Nobody made one: Kael ran the turn itself.
+    #[default]
+    Not,
+    /// All that Kael can see of the turn is in it, also when that is nothing.
+    Whole,
+    /// Kael 1.72.0 saved it, with words of commands among the names.
+    WithWords,
 }
 
 impl FilesSeen {
-    /// Each is a path, or a line of text with paths in it.
+    /// One where nobody can see which files were read, by what `by` says.
+    pub fn unseen(by: &str) -> Self {
+        let mut files = Self::default();
+        files.cannot_see(by);
+        files
+    }
+
     pub fn named(&self) -> impl Iterator<Item = &str> {
         self.named.iter().map(String::as_str)
     }
 
-    /// Paths that only the shell or another agent knew, where `*` stands for a name and `**`
-    /// ([`ANY_PATH`]) for any path, each with what was run.
-    pub fn untold(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.untold.iter().map(|(path, by)| (path.as_str(), by.as_str()))
+    /// The tool whose files nobody can see, or in parentheses what else it was.
+    pub fn unseen_by(&self) -> Option<&str> {
+        self.unseen.as_deref()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.named.is_empty() && self.untold.is_empty()
+        self.named.is_empty() && self.unseen.is_none()
+    }
+
+    pub fn kept(&self) -> Kept {
+        self.kept
+    }
+
+    pub fn as_kept(self, kept: Kept) -> Self {
+        Self { kept, ..self }
     }
 
     pub fn extend(&mut self, other: &Self) {
-        self.extend_named(other);
-        other.untold().for_each(|(path, by)| self.cannot_tell(path, by));
+        self.kept = self.kept.max(other.kept);
+        other.named().for_each(|path| self.name(path));
+        other.unseen_by().into_iter().for_each(|by| self.cannot_see(by));
     }
 
-    /// Takes over what `other` names, and not what it can't tell.
-    pub fn extend_named(&mut self, other: &Self) {
-        other.named().for_each(|line| self.name(line));
-    }
-
-    pub fn name(&mut self, line: &str) {
-        let line = line.trim();
-        if can_be_a_path(line) && !self.named.contains(line) {
-            self.named.insert(line.to_string());
+    pub fn name(&mut self, path: &str) {
+        let path = path.trim();
+        if path.is_empty() || self.named.contains(path) {
+            return;
         }
+        if self.named.len() == MOST {
+            return self.cannot_see("(there were more files than Kael keeps of a turn)");
+        }
+        self.named.insert(path.to_string());
+    }
+
+    /// `by` may have read any file. The first one is kept.
+    pub fn cannot_see(&mut self, by: &str) {
+        self.unseen.get_or_insert_with(|| by.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(LONGEST_NAME).collect());
     }
 
     /// Leaves out what `before` has already, where that always stays with it.
     pub fn without(&mut self, before: &Self) {
         self.named.retain(|path| !before.named.contains(path));
-        self.untold.retain(|path, _| !before.untold.contains_key(path));
+        self.unseen.take_if(|_| before.unseen.is_some());
     }
 
     /// Writes the paths in `project` from there.
@@ -68,66 +95,17 @@ impl FilesSeen {
         }
     }
 
-    /// Leaves out what is too much to save, and says so.
-    pub fn keep_the_most(&mut self) {
-        if self.named.len() > MOST {
-            self.named = std::mem::take(&mut self.named).into_iter().take(MOST).collect();
-            self.cannot_tell(ANY_PATH, "more files than Kael keeps of a turn");
-        }
+    /// Names each path that begins in `project` in full too.
+    pub fn also_from(&mut self, project: &str) {
+        let in_full: Vec<String> = self.named().map(|path| join(project, path)).collect();
+        in_full.iter().for_each(|path| self.name(path));
     }
 
-    /// About how much text it has.
-    pub fn bytes(&self) -> usize {
-        self.named().map(str::len).sum()
-    }
-
-    /// `by` may have read a file that `path` stands for.
-    pub fn cannot_tell(&mut self, path: &str, by: &str) {
-        let by = by.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.untold.entry(path.to_string()).or_insert_with(|| by.chars().take(COMMAND_SHOWN).collect());
-    }
-
-    /// A path that a tool was given, when it ran in one of `folders`.
-    pub fn path(&mut self, path: &str, folders: &[String]) {
-        for path in [path.to_string()].into_iter().chain(shell_words::hidden_paths(path)) {
-            folders.iter().for_each(|folder| self.name(&join(folder, &path)));
-            self.name(&path);
-        }
-    }
-
-    /// Any other text that the model has: every word of it can be a path.
-    pub fn text(&mut self, text: &str) {
-        text.split_whitespace().for_each(|word| self.name(word));
-        for path in shell_words::hidden_paths(text) {
-            if path.contains('/') && path.len() < LONGEST_PATH {
-                self.name(&path);
-            }
-            path.split_whitespace().for_each(|word| self.name(word));
-        }
-    }
-
-    /// The text that was written into a file, or that was looked for. A name alone (`.env` in a
-    /// list of what git leaves out) is no file that was read; a path, or one in quotes, may be.
-    pub fn content(&mut self, text: &str) {
-        text.split_whitespace().filter(|word| word.contains('/')).for_each(|word| self.name(word));
-        shell_words::hidden_paths(text).iter().filter(|path| path.contains(['/', '.']) && !path.contains(char::is_whitespace)).for_each(|path| self.name(path));
-    }
-
-    /// A command line that ran in one of `folders`. Gives back the folders it went to.
-    pub fn command(&mut self, text: &str, folders: &[String]) -> Vec<String> {
-        let ran = Shell::run(text, folders);
-        self.text(&ran.said);
-        ran.named.iter().for_each(|path| self.name(path));
-        ran.untold.iter().for_each(|(path, by)| self.cannot_tell(path, by));
-        ran.folders
-    }
-
-    /// What a tool printed when it ran in one of `folders`. A search and a diff say which file each
-    /// part is of; a list of names alone has nothing of the files.
-    pub fn result(&mut self, text: &str, folders: &[String]) {
-        for path in shell_words::sources(text) {
-            folders.iter().for_each(|folder| self.name(&join(folder, &path)));
-            self.name(&path);
+    /// What is left for a copy that goes to someone else. The words of commands that an older Kael
+    /// kept may have a password among them.
+    pub fn leave_out_words(&mut self) {
+        if self.kept == Kept::WithWords {
+            self.named.clear();
         }
     }
 
@@ -136,23 +114,51 @@ impl FilesSeen {
         let led: Vec<String> = self.named().filter_map(follow).collect();
         led.iter().for_each(|path| self.name(path));
     }
-}
 
-/// Most words of a command are none: its signs, its numbers and its plain options.
-fn can_be_a_path(word: &str) -> bool {
-    let has_a_sign = |signs: &[char]| word.contains(signs);
-    let has_a_name = word.contains(char::is_alphabetic) || has_a_sign(&['*', '?']) || (has_a_sign(&['/', '.']) && word.contains(char::is_numeric));
-    has_a_name && (!word.starts_with('-') || has_a_sign(&['/', '.', '=', '*', '?']))
+    /// About how much text it has.
+    pub fn bytes(&self) -> usize {
+        self.named().map(str::len).sum()
+    }
 }
 
 /// `path` as seen from `folder`, when it does not say itself where it begins.
 pub fn join(folder: &str, path: &str) -> String {
-    match path.starts_with(['/', '~', '-']) || folder.is_empty() || folder == "." {
+    match path.starts_with(['/', '~']) || folder.is_empty() || folder == "." {
         true => path.to_string(),
         false => format!("{}/{path}", folder.trim_end_matches('/')),
     }
 }
 
 #[cfg(test)]
-#[path = "files_seen_tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turn_with_too_many_files_can_be_of_any() {
+        let mut files = FilesSeen::default();
+        (0..=MOST).for_each(|n| files.name(&format!("a{n}")));
+        assert!(files.named().count() == MOST && files.unseen_by().is_some());
+    }
+
+    #[test]
+    fn a_later_turn_keeps_only_what_is_new() {
+        let (mut before, mut after) = (FilesSeen::unseen("Bash"), FilesSeen::unseen("Task"));
+        before.name("a");
+        ["a", "b"].iter().for_each(|path| after.name(path));
+        after.without(&before);
+        assert!(after.named().eq(["b"]) && after.unseen_by().is_none(), "{after:?}");
+        after.extend(&before);
+        assert!(after.named().eq(["a", "b"]) && after.unseen_by() == Some("Bash"), "{after:?}");
+    }
+
+    #[test]
+    fn a_list_of_an_older_kael_gives_its_words_to_nobody_else() {
+        let list = |kept| {
+            let mut files = FilesSeen::unseen("(an older Kael saved it)").as_kept(kept);
+            files.name("swordfish");
+            files.leave_out_words();
+            files.named().count()
+        };
+        assert_eq!((list(Kept::WithWords), list(Kept::Whole)), (0, 1));
+    }
+}

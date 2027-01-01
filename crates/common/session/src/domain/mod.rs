@@ -9,7 +9,6 @@ pub mod session_meta;
 pub mod session_log;
 pub mod session;
 pub mod session_name;
-pub mod shell_words;
 pub mod tool_trail;
 pub mod turn_status;
 pub mod turn_record;

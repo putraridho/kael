@@ -3,9 +3,7 @@
 
 use super::apps::{answered, claude_line, codex_answer, codex_user, grok_asks, grok_says, grok_update, said};
 use super::lists::{all, codex_thread, titles, TYPED};
-use super::turns::TurnBuilder;
 use super::*;
-use kael_shared::domain::path_text::{glob_matches, mentioned_paths};
 
 /// One line of a Codex file about something other than a message.
 fn codex_event(payload: &str) -> String {
@@ -179,7 +177,7 @@ fn what_was_typed_while_codex_worked_leaves_the_message_before_it_unfailed() {
 }
 
 #[test]
-fn codex_calls_say_what_they_ran_and_everything_they_got_is_kept() {
+fn codex_calls_say_what_they_ran() {
     let call = |payload: &str| format!("{{\"type\":\"response_item\",\"payload\":{payload}}}\n");
     let text = [
         codex_user("user.text", "go"),
@@ -193,7 +191,7 @@ fn codex_calls_say_what_they_ran_and_everything_they_got_is_kept() {
     write(&file, &text);
     let chat = load_all(Source::Codex, &file).unwrap();
     assert_eq!(chat.turns[0].tools, ["bash ls -la", "apply_patch b.txt", "bash ls -l", "exec print(1)"]);
-    assert!(named(&chat).lines().any(|path| path == ".env") && named(&chat).contains("c.txt"), "{}", named(&chat));
+    assert!(chat.files.unseen_by().is_some());
 }
 
 fn at(ms: u64, line: String) -> String {
@@ -232,7 +230,7 @@ fn grok_says_later_what_a_call_is() {
     write(&chat.join("updates.jsonl"), &text);
     let now = load_all(Source::Grok, &chat).unwrap();
     assert_eq!(now.turns[0].tools, ["Execute `ls`", "read_file", "list_dir src"]);
-    assert!(named(&now).lines().any(|path| path == ".env"));
+    assert!(now.files.unseen_by().is_some());
 }
 
 #[test]
@@ -346,49 +344,8 @@ fn a_shell_line_grok_keeps_after_going_back_stays_with_the_privacy_rules() {
     for text in [[shell.clone(), grok_asks(0, "one"), ok(), back(0), grok_asks(0, "two"), ok()].concat(), [grok_asks(0, "one"), ok(), shell, grok_asks(1, "wrong"), ok(), back(1), grok_asks(1, "right"), ok()].concat()] {
         let chat = temp("grok-kept-shell");
         write(&chat.join("updates.jsonl"), &text);
-        assert!(named(&load_all(Source::Grok, &chat).unwrap()).contains("secrets/key"));
+        assert!(load_all(Source::Grok, &chat).unwrap().files.unseen_by().is_some());
     }
-}
-
-#[test]
-fn the_privacy_rules_know_every_path_that_came_beside_a_message() {
-    let is_covered = |root: &str, rule: &str, text: &str| {
-        let mut turns = TurnBuilder::new(ProviderId::Codex, Path::new(root));
-        turns.left_out(text);
-        mentioned_paths(Path::new(root), &named(&turns.finish()), None).iter().any(|path| glob_matches(rule, path))
-    };
-    let beside = [
-        r##"<image name=[Image #1] path="/p/secrets/x.png">"##,
-        "file:///p/secrets/x.png",
-        "see file://localhost/p/secr%65ts/my%20key.txt#L3",
-        r##"tools.view_image({path:"/p/secrets/x.png"})"##,
-        r##"await run({cmd:"cat\"secrets/key\""})"##,
-        r##"let a = 1;
-run({cmd:"cat a\nsecrets/key"})"##,
-        r##""cat a \u003esecrets/key""##,
-        "--file=secrets/key",
-        "cat<secrets/key|sort",
-        "[Image: source: /p/secrets/x.png]",
-        "cat config/{a,secrets/key}",
-        "docker run --env-file=secrets/key x sh -c \"echo \\$HOME\"",
-        r##"let r = await tools.exec_command({cmd:"docker run --env-file=secrets/key app"});
-text(r.output)"##,
-        r##"apply_patch("*** Begin Patch\n*** Update File: secrets/key\n+log(\"a\")\n+go(\"b\")\n*** End Patch")"##,
-        r##"apply_patch("*** Add File: secrets/key\n+[\n")"##,
-        "set -e\ndocker run --env-file=secrets/key x",
-    ];
-    for text in beside {
-        assert!(is_covered("/p", "secrets/**", text), "{text}");
-    }
-    assert!(is_covered("/p", ".env", &format!("apply_patch(\"*** Add File: .env\\n+{}\")", "x".repeat(9000))));
-    for text in ["<image path=\"/p/my app/secrets/x.png\">", "cat '/p/my app/secrets/key'", "file:///p/my%20app/secrets/key", "/p/my app/secrets/key"] {
-        assert!(is_covered("/p/my app", "secrets/**", text), "{text}");
-    }
-    assert!(!is_covered("/p", "secrets/**", "read({path:\"/p/src/secrets.rs\"}) file:///elsewhere/secrets/x"));
-    for code in ["+    Command::new(\"git\").env(\"GIT_DIR\", dir)", "load(\"a\").env", "ctx[\"a\"].env.b", "x = loadConfig().env;", "process.env.HOME", "Command::new('git').env('A', \"b\").spawn()"] {
-        assert!(!is_covered("/p", ".env", code), "{code}");
-    }
-    assert!(is_covered("/p", ".env", "docker run --env-file=.env x") && is_covered("/p", ".env", "dotenv(\"/p/.env\")"));
 }
 
 #[test]
@@ -402,22 +359,20 @@ fn what_no_message_shows_is_kept_for_the_privacy_rules() {
     let text = [codex_user("user.text", "hi"), codex_answer("ok"), codex_user("user.shell", shell), codex_user("user.text", "# Context from my IDE setup:\\n## Active file: secrets/open\\n## My request for Codex:\\nfix")].concat();
     let chat = inputs(Source::Codex, "unseen-codex", "chat.jsonl", &text);
     assert_eq!(prompts(&chat.turns), ["hi", "!cat secrets/key", "fix"]);
-    assert!(named(&chat).contains("secrets/key") && named(&chat).contains("secrets/open"));
+    assert!(chat.files.unseen_by().is_some() && named(&chat).contains("secrets/open"));
     let picture = codex_user("user.text", "look").replace("[{", "[{\"type\":\"input_text\",\"text\":\"<image name=[Image #1] path=\\\"/p/x.png\\\">\"},{").replace("[\"user.text\"]", "[\"user.image\",\"user.text\"]");
-    let goal = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"name\":\"goal_objective\",\"output\":\"fix secrets/goal\"}}\n";
-    let chat = inputs(Source::Codex, "unseen-codex-2", "chat.jsonl", &[picture, goal.into(), codex_answer("ok")].concat());
-    assert!(named(&chat).contains("x.png") && named(&chat).contains("secrets/goal"), "{}", named(&chat));
-    let blocks = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<ide_selection>secrets/open</ide_selection>\"},{\"type\":\"text\",\"text\":\"fix\"}]}";
+    let chat = inputs(Source::Codex, "unseen-codex-2", "chat.jsonl", &[picture, codex_answer("ok")].concat());
+    assert!(named(&chat).contains("x.png"), "{}", named(&chat));
+    let blocks = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<ide_opened_file>The user opened the file secrets/open in the IDE.</ide_opened_file>\"},{\"type\":\"text\",\"text\":\"fix\"}]}";
     let shell = "<bash-input>cat secrets/key</bash-input>";
     let file = "{\"type\":\"attachment\",\"uuid\":\"c\",\"parentUuid\":\"b\",\"attachment\":{\"type\":\"selected_lines_in_ide\",\"filename\":\"secrets/lines\"}}\n".to_string();
     let picture = claude_line("d", "c", "user", &said("[Image: source: /p/x.png]")).replace("\"uuid\"", "\"isMeta\":true,\"uuid\"");
     let text = [claude_line("a", "", "user", blocks), claude_line("b", "a", "user", &said(shell)), file, picture, claude_line("e", "d", "assistant", &answered("m", "ok"))].concat();
     let chat = inputs(Source::ClaudeCode, "unseen-claude", "chat.jsonl", &text);
-    assert!(["secrets/open", "secrets/key", "secrets/lines", "x.png"].iter().all(|name| named(&chat).contains(name)), "{}", named(&chat));
+    assert!(chat.files.unseen_by().is_some() && ["secrets/open", "secrets/lines"].iter().all(|name| named(&chat).contains(name)), "{}", named(&chat));
     let text = [at(1, grok_asks(0, "read secrets/key")), at(2, grok_asks(0, "hi")), grok_says("agent_message_chunk", "ok")].concat();
     let chat = inputs(Source::Grok, "unseen-grok", "updates.jsonl", &text);
     assert_eq!(prompts(&chat.turns), ["hi"]);
-    assert!(named(&chat).contains("secrets/key"), "Grok gives it to the model all the same");
     let with = |content: &str| grok_update("user_message_chunk", &format!(",\"content\":{content},\"_meta\":{{\"promptIndex\":0}}"));
     let files = ["{\"type\":\"resource_link\",\"name\":\"a\",\"uri\":\"file:///p/a.rs\",\"mimeType\":\"text/x-rust\"}", "{\"type\":\"resource\",\"resource\":{\"uri\":\"file:///p/b.rs\",\"text\":\"b\"}}", "{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"\",\"uri\":\"file:///p/c.png\"}"];
     let chat = inputs(Source::Grok, "unseen-grok-2", "updates.jsonl", &([files[2], files[0], files[1]].map(with).concat() + &grok_says("agent_message_chunk", "ok")));
@@ -430,7 +385,6 @@ fn what_no_message_shows_is_kept_for_the_privacy_rules() {
     write(&brain.join(".system_generated/logs/transcript.jsonl"), step);
     let chat = load_all(Source::Antigravity, &brain).unwrap();
     assert_eq!(prompts(&chat.turns), ["fix"]);
-    assert!(named(&chat).contains("secrets/open"));
 }
 
 #[test]

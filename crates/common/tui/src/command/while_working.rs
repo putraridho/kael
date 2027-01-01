@@ -78,7 +78,7 @@ pub fn leaves_a_mark(cmd: &Command) -> bool {
         | Command::Sessions(_)
         | Command::Trust(TeamCmd::Profile(Some(_)))
         | Command::Permissions(PermissionsCmd::Allow(_) | PermissionsCmd::Remove(_) | PermissionsCmd::Dir(_))
-        | Command::Guard(GuardCmd::LocalOnly(_) | GuardCmd::FailoverSet { .. })
+        | Command::Guard(GuardCmd::LocalOnly(_) | GuardCmd::AllowChat(_) | GuardCmd::FailoverSet { .. })
         | Command::Ext(ExtCmd::TrustHooks) => true,
         Command::Project(cmd) => !matches!(cmd, ProjectCmd::Overview | ProjectCmd::Notes | ProjectCmd::Check { .. }),
         _ => false,

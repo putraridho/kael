@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::domain::catch_up::truncate_chars;
 use crate::domain::saved_session::{SavedSession, SAVED_REPLY_CHARS};
-use crate::domain::files_seen::FilesSeen;
+use crate::domain::files_seen::{FilesSeen, Kept};
 use crate::domain::own_chat::OwnChat;
 use crate::domain::session::Sessions;
 use crate::domain::session_name::NameSource;
@@ -43,20 +43,77 @@ struct TurnWire<'a> {
 /// The files a turn had to do with, as saved.
 #[derive(Serialize)]
 struct FilesWire<'a> {
+    /// The names are all paths. Kael 1.72.0 did not say so: it kept words of commands too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    blanked: bool,
     named: Vec<&'a str>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    untold: BTreeMap<&'a str, &'a str>,
+    /// What read files that nobody can see, for [`ANY_FILE`], so that Kael 1.72.0 understands it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    untold: Option<BTreeMap<&'a str, &'a str>>,
 }
 
-fn files_wire(files: &FilesSeen) -> Option<FilesWire<'_>> {
-    (!files.is_empty()).then(|| FilesWire { named: files.named().collect(), untold: files.untold().collect() })
+const ANY_FILE: &str = "**";
+
+fn files_wire(files: &FilesSeen) -> FilesWire<'_> {
+    FilesWire { blanked: files.kept() != Kept::WithWords, named: files.named().collect(), untold: files.unseen_by().map(|by| BTreeMap::from([(ANY_FILE, by)])) }
 }
 
-fn files_from_json(v: &Value) -> FilesSeen {
-    let mut files = FilesSeen::default();
-    v.get("named").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).for_each(|path| files.name(path));
-    v.get("untold").and_then(Value::as_object).into_iter().flatten().for_each(|(path, by)| files.cannot_tell(path, by.as_str().unwrap_or_default()));
-    files
+/// Why nobody can see the files of a turn that a Kael before this one saved: it guessed them from
+/// commands, or kept no list.
+const OF_AN_OLDER_KAEL: &str = "(an older Kael, which kept no list of them)";
+
+/// `None` for what is no such list.
+fn files_from_json(v: &Value) -> Option<FilesSeen> {
+    let has_only_paths = v.get("blanked").and_then(Value::as_bool).unwrap_or(false);
+    let mut files = if has_only_paths { FilesSeen::default() } else { FilesSeen::unseen(OF_AN_OLDER_KAEL) };
+    v.get("named")?.as_array()?.iter().filter_map(Value::as_str).for_each(|path| files.name(path));
+    if let Some(untold) = v.get("untold") {
+        untold.as_object()?.values().for_each(|by| files.cannot_see(by.as_str().unwrap_or(OF_AN_OLDER_KAEL)));
+    }
+    Some(files.as_kept(if has_only_paths { Kept::Whole } else { Kept::WithWords }))
+}
+
+/// The day from which Kael goes on with chats of other apps: 26 December 2026.
+const READS_OTHER_APPS_SINCE_MS: u64 = 1_798_243_200_000;
+
+/// Whether a turn with tools, in a session saved at `saved_ms`, can be from another app's chat: one
+/// that Kael ran has a time and a route.
+fn is_of_another_app(turn: &Value, saved_ms: u64) -> bool {
+    let time = |key: &str| turn.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let has_tools = turn.get("tools").and_then(Value::as_array).is_some_and(|tools| !tools.is_empty());
+    let has_a_route = turn.get("route").and_then(Value::as_str).is_some_and(|route| !route.is_empty());
+    saved_ms >= READS_OTHER_APPS_SINCE_MS && time("asked_ms") == 0 && time("took_ms") == 0 && !has_a_route && has_tools
+}
+
+/// The files of what was summed up. What can't be read, or is of a provider that this Kael doesn't
+/// know, can be of any file, and nobody is the one who ran it.
+fn files_before(v: Option<&Value>) -> BTreeMap<ProviderId, FilesSeen> {
+    let mut all: BTreeMap<ProviderId, FilesSeen> = BTreeMap::new();
+    let mut of_nobody = |files: &FilesSeen| [ProviderId::Claude, ProviderId::Codex].into_iter().for_each(|p| {
+        let of_p = all.entry(p).or_default();
+        of_p.extend(files);
+        of_p.extend(&files_not_kept());
+    });
+    let Some(v) = v else { return all };
+    let Some(lists) = v.as_object() else {
+        of_nobody(&files_not_kept());
+        return all;
+    };
+    let mut known = Vec::new();
+    for (p, files) in lists {
+        let files = files_from_json(files).unwrap_or_else(files_not_kept);
+        match p.parse::<ProviderId>() {
+            Ok(p) => known.push((p, files)),
+            Err(_) => of_nobody(&files),
+        }
+    }
+    known.iter().for_each(|(p, files)| all.entry(*p).or_default().extend(files));
+    all
+}
+
+/// What a turn of another app's chat had to do with, when nobody kept it.
+fn files_not_kept() -> FilesSeen {
+    FilesSeen::unseen(OF_AN_OLDER_KAEL)
 }
 
 /// What came of one tool call, as saved.
@@ -133,6 +190,9 @@ struct SessionsWire<'a> {
     seen: BTreeMap<&'a str, usize>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     uncensored_before: bool,
+    /// The person lets the chat go to other AIs, whatever its commands read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unseen_allowed: bool,
 }
 
 #[derive(Serialize)]
@@ -171,7 +231,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
     SessionsWire {
         carries_on: sessions.carries_on(),
         counted_from: sessions.counted_from as u64,
-        files_before: sessions.files_before.iter().filter_map(|(p, files)| Some((p.as_str(), files_wire(files)?))).collect(),
+        files_before: sessions.files_before.iter().map(|(p, files)| (p.as_str(), files_wire(files))).collect(),
         ids: sessions.ids.iter().map(|(p, id)| (p.as_str(), id.as_str())).collect(),
         seen: sessions.seen.iter().filter(|(p, _)| sessions.own_chat_of(**p).is_none()).map(|(p, n)| (p.as_str(), *n)).collect(),
         log: sessions
@@ -179,7 +239,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
             .iter()
             .map(|r| TurnWire {
                 asked_ms: r.shown.asked_ms,
-                files: files_wire(&r.shown.files),
+                files: (r.shown.files.kept() != Kept::Not).then(|| files_wire(&r.shown.files)),
                 route: &r.shown.route,
                 steps: r.shown.steps.iter().map(step_wire).collect(),
                 thinking: &r.shown.thinking,
@@ -198,6 +258,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
         security: sessions.security(),
         security_by_kael: sessions.security().is_none() && sessions.log.iter().any(|turn| turn.shown.route.starts_with(ROUTED_AS_SECURITY)),
         uncensored_before: sessions.uncensored_before,
+        unseen_allowed: sessions.unseen_allowed,
     }
 }
 
@@ -208,7 +269,7 @@ const ROUTED_AS_SECURITY: &str = "task: security";
 /// Read what `sessions_wire` wrote. Tolerant: a field that is missing or the
 /// wrong type is skipped, and an entry that cannot be read is dropped, so a damaged
 /// file gives a shorter session rather than an error.
-fn sessions_from_json(v: &Value) -> Sessions {
+fn sessions_from_json(v: &Value, saved_ms: u64) -> Sessions {
     let provider = |s: &str| s.parse::<ProviderId>().ok();
     let kept = |k: &str| v.get(k).and_then(Value::as_str).map(String::from);
     let mut out = Sessions {
@@ -216,8 +277,9 @@ fn sessions_from_json(v: &Value) -> Sessions {
         counted_from: v.get("counted_from").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
         security: kept("security"),
         own_chat: v.get("own_chat").and_then(own_chat_from_json),
-        files_before: v.get("files_before").and_then(Value::as_object).into_iter().flatten().filter_map(|(p, files)| Some((provider(p)?, files_from_json(files)))).collect(),
+        files_before: files_before(v.get("files_before")),
         uncensored_before: v.get("uncensored_before").and_then(Value::as_bool).unwrap_or(false),
+        unseen_allowed: v.get("unseen_allowed").and_then(Value::as_bool).unwrap_or(false),
         ..Sessions::default()
     };
     if let Some(entries) = v.get("log").and_then(Value::as_array) {
@@ -241,7 +303,10 @@ fn sessions_from_json(v: &Value) -> Sessions {
                     route: text("route").unwrap_or_default().to_string(),
                     thinking: text("thinking").unwrap_or_default().to_string(),
                     steps: e.get("steps").and_then(Value::as_array).map(|a| a.iter().map(step_from_json).collect()).unwrap_or_default(),
-                    files: e.get("files").map(files_from_json).unwrap_or_default(),
+                    files: e.get("files").and_then(files_from_json).unwrap_or_else(|| {
+                        let is_damaged = e.get("files").is_some();
+                        if is_damaged || is_of_another_app(e, saved_ms) { files_not_kept() } else { FilesSeen::default() }
+                    }),
                 },
             });
         }
@@ -294,7 +359,7 @@ fn from_json(v: &Value) -> Result<SavedSession, String> {
         let provider = c.get("provider")?.as_str()?.parse::<ProviderId>().ok()?;
         Some((provider, c.get("model")?.as_str()?.to_string()))
     });
-    let sessions = sessions_from_json(v.get("sessions").unwrap_or(&Value::Null));
+    let sessions = sessions_from_json(v.get("sessions").unwrap_or(&Value::Null), saved_ms);
     let mode = v.get("mode").and_then(Value::as_str).and_then(|m| m.parse().ok());
     Ok(SavedSession { project, saved_ms, sessions, current, mode })
 }
@@ -351,6 +416,10 @@ mod tests {
         .to_string()
     }
 
+    fn sessions_from_json(v: &Value) -> Sessions {
+        super::sessions_from_json(v, READS_OTHER_APPS_SINCE_MS)
+    }
+
     #[test]
     fn the_typed_wire_writes_the_same_bytes_as_before() {
         let mut s = Sessions::new();
@@ -388,7 +457,7 @@ mod tests {
         let mut s = Sessions::new();
         s.set_session_id(ProviderId::Claude, "abc".into());
         s.set_session_id(ProviderId::Codex, "xyz".into());
-        s.record(rec(ProviderId::Claude, "one", "r1", &["Edit src/a.rs"], true));
+        s.record(TurnRecord { shown: TurnShown { asked_ms: 1, ..TurnShown::default() }, ..rec(ProviderId::Claude, "one", "r1", &["Edit src/a.rs"], true) });
         s.record(rec(ProviderId::Codex, "two", &"r".repeat(SAVED_REPLY_CHARS + 500), &[], false));
         s.had_security("a word".into());
         let back = sessions_from_json(&sessions_to_json(&s, Some(SAVED_REPLY_CHARS)));
@@ -410,6 +479,52 @@ mod tests {
         assert_eq!(back.log[1].reply.chars().count(), SAVED_REPLY_CHARS + 1, "capped, with an ellipsis");
         assert_eq!(back.providers_used(), [ProviderId::Claude, ProviderId::Codex]);
         assert_eq!(back.last_answered(), Some(("one", "r1")));
+    }
+
+    #[test]
+    fn what_is_known_of_a_turns_files_survives_saving_and_what_nobody_kept_can_be_any() {
+        let mut files = FilesSeen::default();
+        files.name("secrets/a.yml");
+        files.cannot_see("Bash");
+        let of_an_app = |files: FilesSeen| TurnRecord { shown: TurnShown { files: files.as_kept(Kept::Whole), ..TurnShown::default() }, ..rec(ProviderId::Claude, "one", "r1", &["Bash x"], true) };
+        let mut s = Sessions::new();
+        s.record(of_an_app(files));
+        s.record(of_an_app(FilesSeen::default()));
+        let json = sessions_to_json(&s, None);
+        assert_eq!(sessions_from_json(&json).log, s.log);
+        let compacted = s.compacted(None);
+        let back = sessions_from_json(&sessions_to_json(&compacted, None));
+        assert_eq!((back.files(), back.turns()), (s.files(), 0));
+        let any = |json: &Value| sessions_from_json(json).files_of_turns().any(|(_, files)| files.unseen_by() == Some(OF_AN_OLDER_KAEL));
+        assert!(!any(&json));
+        let mut older = json.clone();
+        older["log"][1].as_object_mut().unwrap().remove("files");
+        assert!(any(&older), "an older Kael kept no list");
+        let mut damaged = json.clone();
+        damaged["log"][1]["files"] = json!("x");
+        assert!(any(&damaged));
+        let mut with_secrets = json;
+        with_secrets["log"][0]["files"].as_object_mut().unwrap().remove("blanked");
+        assert_eq!(sessions_from_json(&with_secrets).log[0].shown.files.kept(), Kept::WithWords);
+        assert!(any(&with_secrets), "Kael 1.72.0 guessed the files from the commands");
+        assert!(super::sessions_from_json(&older, READS_OTHER_APPS_SINCE_MS - 1).log[1].shown.files.is_empty(), "no Kael read other apps' chats by then");
+    }
+
+    #[test]
+    fn a_damaged_list_of_files_can_be_of_any() {
+        let mut s = Sessions::new();
+        s.record(rec(ProviderId::Claude, "one", "r1", &[], true));
+        let json = sessions_to_json(&s, None);
+        let is_any_for = |json: &Value, p: ProviderId| sessions_from_json(json).files_of_turns().any(|(ran, files)| ran != p && files.unseen_by().is_some());
+        for before in [json!("x"), json!(null), json!([1]), json!({ "claude": "x", "codex": { "named": [], "untold": "x", "blanked": true } }), json!({ "a-new-one": { "named": ["secrets/a"], "blanked": true } })] {
+            let mut damaged = json.clone();
+            damaged["files_before"] = before;
+            assert!([ProviderId::Claude, ProviderId::Codex, ProviderId::Grok].into_iter().all(|p| is_any_for(&damaged, p)), "{damaged}");
+        }
+        let mut damaged = json.clone();
+        damaged["log"][0]["files"] = json!({ "named": [], "untold": ["x"], "blanked": true });
+        assert!(is_any_for(&damaged, ProviderId::Codex));
+        assert!(!is_any_for(&json, ProviderId::Codex));
     }
 
     #[test]

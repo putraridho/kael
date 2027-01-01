@@ -208,7 +208,7 @@ impl Engine {
         let go = self.sessions.security().is_none() && self.sessions.providers_used().contains(&ProviderId::OpenCodeGo);
         let mut admitted = naming_candidates(&usable, |spec| allow.permits(spec.billing) && (go || spec.provider != ProviderId::OpenCodeGo));
         let mut refused = None;
-        let files = self.guards.verdict_on_files(&self.dir, &self.sessions.files());
+        let files = self.guards.verdict_on_chat(&self.dir, &self.sessions);
         admitted.retain(|spec| {
             let denial = files.denial(spec.provider);
             let keep = denial.is_none();

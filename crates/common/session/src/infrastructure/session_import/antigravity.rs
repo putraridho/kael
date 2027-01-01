@@ -12,12 +12,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
-use super::calls::starts_an_agent;
-use super::turns::{inside, is_injected, plain, tool_summary, Call, TurnBuilder, PICTURE};
+use super::turns::{inside, is_injected, plain, tool_summary, Call, TurnBuilder, PICTURE, UNREADABLE};
 use super::{has_kaels_note, is_an_id, modified_ms, About};
 use kael_backend::ProviderId;
 use kael_shared::domain::utc::parse_utc;
-use crate::domain::files_seen::{FilesSeen, ANY_PATH};
 use crate::domain::own_chat::ChatNow;
 
 const LOGS: &str = ".system_generated/logs";
@@ -155,16 +153,19 @@ pub(super) fn conversation(chat: &Path) -> PathBuf {
     if has_a_message { whole } else { chat.join(LOGS).join(SHORT) }
 }
 
+/// A step of the chat. Nobody says how the app writes one, so what a tool was called with is read
+/// under each name that it is known by.
 #[derive(Deserialize)]
 struct Step {
     source: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
+    #[serde(alias = "output", alias = "result")]
     content: Option<Value>,
-    model: Option<String>,
+    model: Option<Value>,
     created_at: Option<Value>,
-    #[serde(default)]
-    tool_calls: Vec<ToolCall>,
+    #[serde(default, alias = "toolCalls")]
+    tool_calls: Value,
 }
 
 impl Step {
@@ -175,43 +176,70 @@ impl Step {
         let typed = inside(text, "USER_REQUEST").unwrap_or(text);
         (typed.is_empty() || !is_injected(typed)).then_some(if typed.is_empty() { PICTURE } else { typed })
     }
+
+    fn calls(&self) -> Vec<ToolCall> {
+        match &self.tool_calls {
+            Value::Array(all) => all.iter().map(ToolCall::read).collect(),
+            Value::Object(_) => vec![ToolCall::read(&self.tool_calls)],
+            _ => Vec::new(),
+        }
+    }
+
 }
 
-#[derive(Deserialize)]
 struct ToolCall {
+    /// Empty when the call has none that Kael knows to read.
     name: String,
-    #[serde(default)]
     args: Value,
 }
 
 impl ToolCall {
-    /// The arguments are JSON written as text.
-    fn summary(&self) -> String {
-        let arg = ["Path", "AbsolutePath", "TargetFile", "CommandLine", "Query", "DirectoryPath", "SearchPath"].iter().find_map(|key| self.args.get(key)?.as_str());
-        let arg = arg.map(|text| serde_json::from_str::<String>(text).unwrap_or_else(|_| text.to_string()));
-        tool_summary(&self.name, arg.as_deref())
+    fn read(call: &Value) -> Self {
+        let function = call.get("function").unwrap_or(call);
+        let name = ["name", "tool_name", "toolName", "tool"].iter().find_map(|key| function.get(key)?.as_str()).unwrap_or_default().to_string();
+        let args = ["args", "arguments", "argumentsJson", "arguments_json", "input", "parameters"].iter().find_map(|key| function.get(key)).unwrap_or(call);
+        let args = args.as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_else(|| args.clone());
+        Self { name, args }
     }
+
+    /// The text of the argument `key`, which is JSON written as text.
+    fn text(&self, key: &str) -> Option<String> {
+        let text = self.args.get(key)?.as_str()?;
+        Some(serde_json::from_str::<String>(text).unwrap_or_else(|_| text.to_string()))
+    }
+
+    fn summary(&self) -> String {
+        let arg = ["Path", "AbsolutePath", "TargetFile", "CommandLine", "Query", "DirectoryPath", "SearchPath"].iter().find_map(|key| self.text(key));
+        tool_summary(if self.name.is_empty() { "tool" } else { &self.name }, arg.as_deref())
+    }
+
 }
 
 pub(super) fn antigravity_turns(chat: &Path, project: &Path, part: Part) -> std::io::Result<ChatNow> {
     let mut turns = TurnBuilder::new(ProviderId::Gemini, project);
+    let mut has_called = false;
     each_line(&conversation(chat), part, |line| {
-        let Some(step) = read_json::<Step>(line) else { return ControlFlow::Continue(()) };
+        let Some(step) = read_json::<Step>(line) else {
+            if !line.trim().is_empty() {
+                turns.cannot_see(UNREADABLE);
+            }
+            return ControlFlow::Continue(());
+        };
+        let calls = step.calls();
         if let Some(typed) = step.typed() {
             turns.prompt(typed);
-            turns.left_out(step.content.as_ref().and_then(Value::as_str).unwrap_or_default());
         } else if step.kind.as_deref() == Some("PLANNER_RESPONSE") {
-            turns.answer(step.content.as_ref().and_then(Value::as_str).unwrap_or_default(), step.model.as_deref());
-            for call in &step.tool_calls {
-                turns.tool(call.summary(), &Call { id: None, input: &call.args, folder: None });
-                if starts_an_agent(&call.name, &call.args) {
-                    let mut any = FilesSeen::default();
-                    any.cannot_tell(ANY_PATH, &call.summary());
-                    turns.saw(&any);
-                }
-            }
-        } else if let Some(result) = step.content.as_ref().and_then(Value::as_str) {
-            turns.result(None, result);
+            turns.answer(step.content.as_ref().and_then(Value::as_str).unwrap_or_default(), step.model.as_ref().and_then(Value::as_str));
+        } else if !matches!(step.kind.as_deref(), Some("USER_INPUT" | "EPHEMERAL_MESSAGE" | "SYSTEM_MESSAGE")) && !has_called && step.content.as_ref().is_some_and(|content| !matches!(content.as_str(), Some(""))) {
+            turns.cannot_see(&format!("({})", step.kind.as_deref().unwrap_or("a step of the chat").to_lowercase().replace('_', " ")));
+        }
+        let of_others = ["CHECKPOINT", "KNOWLEDGE_ARTIFACTS", "CONVERSATION_HISTORY"];
+        if of_others.iter().any(|kind| step.kind.as_deref() == Some(kind)) {
+            turns.cannot_see("(what Antigravity knows from before)");
+        }
+        for call in &calls {
+            has_called = true;
+            turns.tool(call.summary(), &Call { name: &call.name, input: &call.args, folder: None });
         }
         ControlFlow::Continue(())
     })?;

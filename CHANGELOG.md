@@ -28,6 +28,12 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 - **Folding, a "needs you" count and a clearer `[shift+tab]`.** On the full screen, long thinking, edit previews and tool output sit under a `▾` header: click it or press `Alt-E` (the newest) to fold it to one `▸` row with its line count, and again to open it. A count of what waits for you (questions, workers, `/skipped`) shows beside the mode, and `Ctrl-.` jumps to it. The mode key reads `[shift+tab]`, a mistyped option such as `--mod` suggests `--mode`, and the side panel lists recent steps.
 
+- **Privacy rules keep a whole chat from another AI once commands ran in it.** In a chat from Claude Code, Codex, Antigravity or Grok, Kael worked out from the commands which files the AI had read, and missed some. It no longer guesses: with a rule such as `block secrets/** from codex`, Codex gets nothing of such a chat once its AI ran a command, used another agent, a search, a hook, a skill or an MCP tool. That is most coding chats, so they stay with their own AI while such a rule is on, and `/privacy allow-chat on` lets one chat go. Without rules on files nothing changes. This also holds for chats of those apps that 1.72.0 saved, and for workers. Long commands in a chat no longer slow Kael down or stop it.
+
+- **Rules on a folder above the project work.** `block ~/work/** from codex` now also covers a project in `~/work`, `../shared/**` and a whole path to the same folder mean the same, and a rule on a folder such as `~/.ssh` covers what is in it.
+
+- **Exported chats have no list of words from commands any more.** In 1.72.0 a key or a password in a command could be in it, so if you shared an export of such a chat, change that key.
+
 ## 1.72.0
 
 Cross-chat `kael party` orchestration, `/plugins` across all four AIs, non-blocking `auto` mode, and `/resume` for your other AI CLIs' chats.

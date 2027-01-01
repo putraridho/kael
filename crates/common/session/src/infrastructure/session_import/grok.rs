@@ -10,13 +10,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
-use super::calls::starts_an_agent;
-use super::turns::{is_injected, is_of_person, tool_summary, Call, TurnBuilder, FILE, PICTURE};
+use super::calls::percent_decoded;
+use super::turns::{is_injected, is_of_person, tool_summary, Call, TurnBuilder, FILE, PICTURE, SHELL_LINE, UNREADABLE};
 use super::{has_kaels_note, About};
 use kael_backend::ProviderId;
-use crate::domain::files_seen::{FilesSeen, ANY_PATH};
 use crate::domain::own_chat::ChatNow;
-use crate::domain::shell_words::percent_decoded;
 
 /// The file of a chat's folder that has the conversation.
 pub(super) const CONVERSATION: &str = "updates.jsonl";
@@ -86,8 +84,6 @@ struct Update {
     call: Option<String>,
     #[serde(rename = "rawInput")]
     input: Option<Value>,
-    #[serde(rename = "rawOutput")]
-    output: Option<Value>,
     /// The files that a call is about.
     #[serde(default)]
     locations: Vec<Location>,
@@ -117,8 +113,6 @@ enum Content {
         uri: Option<String>,
     },
     Link(Link),
-    /// What a tool gave back.
-    Parts(Vec<Value>),
     Other(serde::de::IgnoredAny),
 }
 
@@ -133,7 +127,7 @@ impl Content {
         match self {
             Self::Attached { kind, .. } if kind.starts_with("image/") => Some(PICTURE),
             Self::Attached { .. } | Self::File { .. } | Self::Link(_) => Some(FILE),
-            Self::Text { .. } | Self::Parts(_) | Self::Other(_) => None,
+            Self::Text { .. } | Self::Other(_) => None,
         }
     }
 
@@ -142,7 +136,7 @@ impl Content {
         match self {
             Self::File { resource: link } | Self::Link(link) => Some(&link.uri),
             Self::Attached { uri, .. } => uri.as_deref(),
-            Self::Text { .. } | Self::Parts(_) | Self::Other(_) => None,
+            Self::Text { .. } | Self::Other(_) => None,
         }
     }
 }
@@ -181,32 +175,6 @@ impl Update {
         }
     }
 
-    /// The texts that a tool gave back.
-    fn results(&self) -> Vec<String> {
-        let mut texts = Vec::new();
-        if let Some(Content::Parts(parts)) = &self.content {
-            parts.iter().for_each(|part| add_texts(part, &mut texts));
-        }
-        self.output.iter().for_each(|output| add_texts(output, &mut texts));
-        texts
-    }
-
-    /// Tells `turns` which files the call had to do with, beside what it was called with.
-    fn add_files(&self, turns: &mut TurnBuilder) {
-        self.locations.iter().for_each(|file| turns.showed_file(&file.path));
-        let ran = self.output.as_ref().and_then(|output| Some(serde_json::json!({ "command": output.get("command")?, "cwd": output.get("current_dir")? })));
-        if let Some(input) = &ran {
-            turns.got(&Call { id: self.call.as_deref(), input, folder: None });
-        }
-        self.results().iter().for_each(|text| turns.result(self.call.as_deref(), text));
-        let title = self.title.as_deref().unwrap_or_default();
-        if self.input.as_ref().is_some_and(|input| starts_an_agent(title, input)) {
-            let mut any = FilesSeen::default();
-            any.cannot_tell(ANY_PATH, title);
-            turns.saw(&any);
-        }
-    }
-
     fn tool_summary(&self) -> String {
         let title = self.title.as_deref().unwrap_or("tool");
         let arg = self.input.as_ref().and_then(|input| ["command", "path", "file_path", "target_file"].iter().find_map(|key| input.get(key)?.as_str()));
@@ -214,17 +182,25 @@ impl Update {
     }
 }
 
-/// Grok writes what a program printed as a list of its bytes.
-fn add_texts(value: &Value, texts: &mut Vec<String>) {
-    let printed = |all: &[Value]| all.iter().map(|byte| byte.as_u64().and_then(|byte| u8::try_from(byte).ok())).collect::<Option<Vec<u8>>>();
-    match value {
-        Value::String(text) => texts.push(text.clone()),
-        Value::Array(all) => match printed(all) {
-            Some(bytes) => texts.push(String::from_utf8_lossy(&bytes).into_owned()),
-            None => all.iter().for_each(|one| add_texts(one, texts)),
-        },
-        Value::Object(all) => all.values().for_each(|one| add_texts(one, texts)),
-        _ => {}
+/// A call of a tool: Grok writes down by and by what it was made with.
+struct Asked {
+    /// How it was called at first; later it is a title, as `Read `a.rs``.
+    name: String,
+    at: usize,
+    /// Its file is known, or that it has none.
+    is_known: bool,
+}
+
+impl Asked {
+    fn has(&mut self, update: &Update, turns: &mut TurnBuilder, folder: Option<&str>) {
+        update.locations.iter().for_each(|file| turns.showed_file(&file.path));
+        self.is_known |= turns.named_its_file(&Call { name: &self.name, input: update.input.as_ref().unwrap_or(&Value::Null), folder });
+    }
+
+    fn ends(self, turns: &mut TurnBuilder) {
+        if !self.is_known {
+            turns.cannot_see(&self.name);
+        }
     }
 }
 
@@ -255,7 +231,7 @@ impl Pieces {
         if !self.of_person {
             turns.answer(&text, self.model.as_deref());
         } else if is_of_person(&text) {
-            turns.left_out(&text);
+            turns.cannot_see(SHELL_LINE);
         } else if !self.of_grok && !is_injected(&text) {
             match self.number {
                 Some(number) => turns.prompt_numbered(number, &text),
@@ -263,7 +239,7 @@ impl Pieces {
                 None => turns.prompt(&text),
             }
         }
-        self.files.drain(..).for_each(|file| turns.left_out(&file));
+        self.files.drain(..).for_each(|file| turns.showed_file(&file));
     }
 }
 
@@ -276,9 +252,14 @@ fn read(chat: &Path, project: &Path, part: Part, first_only: bool) -> std::io::R
     let mut turns = TurnBuilder::new(ProviderId::Grok, project);
     let folder = started_in(chat).map(|folder| folder.to_string_lossy().into_owned());
     let mut pieces = Pieces::default();
-    let mut calls: HashMap<String, usize> = HashMap::new();
+    let mut calls: HashMap<String, Asked> = HashMap::new();
     each_line(&chat.join(CONVERSATION), part, |line| {
-        let Some((update, at)) = Update::read(line) else { return ControlFlow::Continue(()) };
+        let Some((update, at)) = Update::read(line) else {
+            if line.contains("\"tool_call") {
+                turns.cannot_see(UNREADABLE);
+            }
+            return ControlFlow::Continue(());
+        };
         match update.kind.as_str() {
             kind @ ("user_message_chunk" | "agent_message_chunk") => {
                 let of_person = kind == "user_message_chunk";
@@ -304,27 +285,35 @@ fn read(chat: &Path, project: &Path, part: Part, first_only: bool) -> std::io::R
                 pieces.flush(&mut turns);
                 match kind {
                     "tool_call" => {
-                        let at = turns.tool(update.tool_summary(), &Call { id: update.call.as_deref(), input: update.input.as_ref().unwrap_or(&Value::Null), folder: folder.as_deref() });
-                        update.add_files(&mut turns);
-                        if let Some(id) = update.call {
-                            calls.insert(id, at);
+                        let mut asked = Asked { name: update.title.clone().unwrap_or_default(), at: 0, is_known: false };
+                        asked.has(&update, &mut turns, folder.as_deref());
+                        asked.at = turns.step(update.tool_summary());
+                        match update.call {
+                            Some(id) => _ = calls.insert(id, asked),
+                            None => asked.ends(&mut turns),
                         }
                     }
                     "rewind_marker" => turns.back_to(update.target_prompt_index.unwrap_or(usize::MAX)),
-                    _ => calls.clear(),
+                    _ => calls.drain().for_each(|(_, asked)| asked.ends(&mut turns)),
                 }
             }
-            "tool_call_update" => {
-                if let Some((at, input)) = update.call.as_ref().and_then(|id| calls.get(id)).zip(update.input.as_ref()).filter(|_| update.title.is_some()) {
-                    turns.rename_tool(*at, update.tool_summary(), &Call { id: update.call.as_deref(), input, folder: folder.as_deref() });
+            "tool_call_update" => match update.call.as_ref().and_then(|id| calls.get_mut(id)) {
+                Some(asked) => {
+                    asked.has(&update, &mut turns, folder.as_deref());
+                    if update.title.is_some() && update.input.is_some() {
+                        turns.rename_step(asked.at, &update.tool_summary());
+                    }
                 }
-                update.add_files(&mut turns);
-            }
+                None => turns.cannot_see("(a tool whose call is gone)"),
+            },
+            "subagent_spawned" | "subagent_finished" => turns.cannot_see("(another agent)"),
+            "task_completed" => turns.cannot_see("(a task in the background)"),
             _ => {}
         }
         if first_only && turns.has_one() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     })?;
     pieces.flush(&mut turns);
+    calls.into_values().for_each(|asked| asked.ends(&mut turns));
     Ok(turns.finish())
 }
 
@@ -345,16 +334,4 @@ pub(super) fn grok_about(chat: &Path) -> Option<About> {
     let first = read(chat, Path::new(""), Part::Start(HEAD), true).ok()?.turns.into_iter().next()?.prompt;
     let name = [summary.generated_title, summary.session_summary].into_iter().flatten().find(|t| !t.trim().is_empty());
     Some(About { id: chat.file_name()?.to_str()?.to_string(), first, name })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_folder_name_reads_back_as_the_path_it_was_made_of() {
-        assert_eq!(percent_decoded("%2Fhome%2Fme%2Fmy%20app").as_deref(), Some("/home/me/my app"));
-        assert_eq!(percent_decoded("caf%C3%A9").as_deref(), Some("café"));
-        assert_eq!(percent_decoded("50%"), None);
-    }
 }

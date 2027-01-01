@@ -198,6 +198,7 @@ impl Engine {
             persist: self.persist.clone(),
             settings: self.settings.clone(),
             git_snapshot: None,
+            kept_from_own: None,
             session_file: self.session_file.clone(),
             compacted_from: self.compacted_from.clone(),
             opened: self.opened,

@@ -205,6 +205,9 @@ pub struct Engine {
     /// The `git status` the privacy check saw for this attempt's catch-ups, reused when the
     /// catch-up is sent so the text checked is the text that leaves.
     git_snapshot: Option<String>,
+    /// Why the privacy rules keep the chat of another app from the AI it was with, for the turn
+    /// that goes to another one.
+    kept_from_own: Option<String>,
     /// The file this session saves to: chosen at its first save, or the one `/resume` took
     /// over. `/new` clears it, so the next save starts another file and the old one stays.
     session_file: Option<PathBuf>,
