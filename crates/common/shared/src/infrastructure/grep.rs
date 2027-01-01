@@ -3,12 +3,15 @@
 //! Respects `.gitignore` (via `git ls-files` inside a git repo, or skipping `.git`, `target`,
 //! `node_modules`, and hidden directories outside one), skips binary files, caps matches per
 //! file and overall, and truncates long lines so minified files never flood a model's context.
+//!
+//! A model believes "no matches", so a search that could not look somewhere says so ([`Outcome`]).
 
-use std::collections::BTreeSet;
+mod files;
+mod glob;
+
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use regex::{Regex, RegexBuilder};
 
@@ -16,12 +19,12 @@ pub const DEFAULT_MAX_PER_FILE: usize = 20;
 pub const DEFAULT_MAX_TOTAL: usize = 100;
 pub const DEFAULT_MAX_LINE_CHARS: usize = 240;
 
-const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules"];
 const BINARY_PROBE_LEN: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrepOptions {
-    pub pattern: String,
+    /// A line matches when any of these does.
+    pub patterns: Vec<String>,
     pub paths: Vec<PathBuf>,
     pub ignore_case: bool,
     pub fixed_strings: bool,
@@ -40,7 +43,7 @@ pub struct GrepOptions {
 impl Default for GrepOptions {
     fn default() -> Self {
         Self {
-            pattern: String::new(),
+            patterns: Vec::new(),
             paths: vec![PathBuf::from(".")],
             ignore_case: false,
             fixed_strings: false,
@@ -78,7 +81,8 @@ OPTIONS:
     -l, --files-with-matches  Print only paths of files with matches
     -c, --count               Print match count per file
     -q, --quiet               Suppress output; exit 0 on match, 1 otherwise
-    -g, --glob <GLOB>         Include or exclude (!glob) files
+    -g, --glob <GLOB>         Include or exclude (!glob) files, as in rg: *.{ts,tsx}, src/**;
+                              one with a slash starts at the current folder
     -A <N>                    Print N lines after each match
     -B <N>                    Print N lines before each match
     -C <N>                    Print N lines before and after each match
@@ -86,11 +90,16 @@ OPTIONS:
         --max-total <N>       Max total matches (default: 100, 0 = unlimited)
         --max-line <N>        Max chars per output line (default: 240, 0 = unlimited)
         --no-ignore           Include .gitignored and hidden directories
-    -e <PATTERN>              Explicit pattern (useful when starting with '-')
+    -e <PATTERN>              Explicit pattern (useful when starting with '-'); repeat it to
+                              match any of several
     -n, --line-number         Show line numbers (default, accepted for compatibility)
     -r, -R, --recursive       Search recursively (default, accepted for compatibility)
     -h, --help                Print help
-    -V, --version             Print version"
+    -V, --version             Print version
+
+Links to folders and other git repositories inside a searched folder are named, not searched.
+
+EXIT CODES: 0 matches, 1 no matches, 2 something could not be searched"
 }
 
 fn next_val<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, String> {
@@ -105,19 +114,14 @@ fn parse_usize(val: &str, flag: &str) -> Result<usize, String> {
 /// Parse CLI arguments (without argv[0]).
 pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
     let mut opts = GrepOptions::default();
-    let mut pattern: Option<String> = None;
-    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut positionals: Vec<String> = Vec::new();
     let mut after_double_dash = false;
     let mut i = 0;
 
     while i < args.len() {
         let arg = &args[i];
         if after_double_dash {
-            if pattern.is_none() {
-                pattern = Some(arg.clone());
-            } else {
-                paths.push(PathBuf::from(arg));
-            }
+            positionals.push(arg.clone());
             i += 1;
             continue;
         }
@@ -132,7 +136,7 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
             "-q" | "--quiet" => opts.quiet = true,
             "-n" | "--line-number" | "-r" | "-R" | "--recursive" => {}
             "--no-ignore" => opts.no_ignore = true,
-            "-e" => pattern = Some(next_val(args, &mut i, "-e")?.to_string()),
+            "-e" => opts.patterns.push(next_val(args, &mut i, "-e")?.to_string()),
             "-g" | "--glob" => opts.globs.push(next_val(args, &mut i, arg)?.to_string()),
             "-A" => opts.after = parse_usize(next_val(args, &mut i, "-A")?, "-A")?,
             "-B" => opts.before = parse_usize(next_val(args, &mut i, "-B")?, "-B")?,
@@ -185,195 +189,76 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
                 }
             }
             s if s.starts_with("--") => return Err(format!("unknown option: {s}")),
-            positional => {
-                if pattern.is_none() {
-                    pattern = Some(positional.to_string());
-                } else {
-                    paths.push(PathBuf::from(positional));
-                }
-            }
+            positional => positionals.push(positional.to_string()),
         }
         i += 1;
     }
 
-    let Some(pat) = pattern else {
+    let mut positionals = positionals.into_iter();
+    if opts.patterns.is_empty() {
+        opts.patterns.extend(positionals.next());
+    }
+    if opts.patterns.is_empty() {
         return Err("missing PATTERN (run with --help for usage)".to_string());
-    };
-    opts.pattern = pat;
-    if !paths.is_empty() {
-        opts.paths = paths;
+    }
+    if positionals.len() > 0 {
+        opts.paths = positionals.map(PathBuf::from).collect();
     }
     Ok(CliAction::Run(opts))
 }
 
-fn compile_regex(opts: &GrepOptions) -> Result<Regex, String> {
-    let source = if opts.fixed_strings {
-        regex::escape(&opts.pattern)
-    } else {
-        opts.pattern.clone()
+fn compile_regexes(opts: &GrepOptions) -> Result<Vec<Regex>, String> {
+    let compile = |pattern: &String| {
+        let source = if opts.fixed_strings { regex::escape(pattern) } else { pattern.clone() };
+        RegexBuilder::new(&source).case_insensitive(opts.ignore_case).build().map_err(|e| format!("invalid pattern `{pattern}`: {e}"))
     };
-    RegexBuilder::new(&source)
-        .case_insensitive(opts.ignore_case)
-        .build()
-        .map_err(|e| format!("invalid pattern `{}`: {e}", opts.pattern))
+    opts.patterns.iter().map(compile).collect()
 }
 
-fn glob_matches(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    glob_rec(&p, &t)
+/// Whether a pattern has grep's `\|`, which here matches the character `|`.
+fn has_escaped_bar(pattern: &str) -> bool {
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.next() == Some('|') {
+            return true;
+        }
+    }
+    false
 }
 
-fn glob_rec(p: &[char], t: &[char]) -> bool {
-    if p.is_empty() {
-        return t.is_empty();
-    }
-    if p.len() >= 2 && p[0] == '*' && p[1] == '*' {
-        let mut rest = &p[2..];
-        if rest.first() == Some(&'/') {
-            rest = &rest[1..];
-        }
-        for i in 0..=t.len() {
-            if glob_rec(rest, &t[i..]) {
-                return true;
-            }
-        }
-        return false;
-    }
-    match p[0] {
-        '*' => {
-            for i in 0..=t.len() {
-                if glob_rec(&p[1..], &t[i..]) {
-                    return true;
-                }
-                if i < t.len() && t[i] == '/' {
-                    break;
-                }
-            }
-            false
-        }
-        '?' => !t.is_empty() && t[0] != '/' && glob_rec(&p[1..], &t[1..]),
-        c => !t.is_empty() && t[0] == c && glob_rec(&p[1..], &t[1..]),
-    }
+/// What a search came to. `errors` name what could not be searched, so that the answer may be
+/// missing matches; `notes` say what was left out on purpose.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    pub found: bool,
+    pub errors: Vec<String>,
+    pub notes: Vec<String>,
 }
 
-fn path_allowed_by_globs(root: &Path, path: &Path, globs: &[String]) -> bool {
-    if globs.is_empty() {
-        return true;
+impl Outcome {
+    /// 0 for matches, 1 for none, 2 when something could not be searched. As with `rg`, a quiet
+    /// search that matched is a 0 all the same.
+    pub fn exit_code(&self, quiet: bool) -> u8 {
+        match (self.found, self.errors.is_empty()) {
+            (true, _) if quiet => 0,
+            (_, false) => 2,
+            (true, true) => 0,
+            (false, true) => 1,
+        }
     }
-    let rel_path = path.strip_prefix(root).unwrap_or(path);
-    let rel = rel_path.to_string_lossy().replace('\\', "/");
-    let rel = rel.strip_prefix("./").unwrap_or(&rel);
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
-    let mut has_positive = false;
-    let mut matched_positive = false;
-    for raw in globs {
-        let (neg, pat) = match raw.strip_prefix('!') {
-            Some(p) => (true, p),
-            None => (false, raw.as_str()),
-        };
-        let target = if pat.contains('/') { rel } else { file_name };
-        let hit = glob_matches(pat, target);
-        if neg {
-            if hit {
-                return false;
-            }
-        } else {
-            has_positive = true;
-            if hit {
-                matched_positive = true;
-            }
+    /// The lines for stderr: the errors, ten at most, and the notes unless the search is quiet.
+    pub fn messages(&self, quiet: bool) -> Vec<String> {
+        const SHOWN: usize = 10;
+        let mut lines: Vec<String> = self.errors.iter().take(SHOWN).cloned().collect();
+        if self.errors.len() > SHOWN {
+            lines.push(format!("{} more could not be searched", self.errors.len() - SHOWN));
         }
+        if !quiet {
+            lines.extend(self.notes.iter().map(|note| format!("note: {note}")));
+        }
+        lines
     }
-    !has_positive || matched_positive
-}
-
-fn git_ls_files(dir: &Path) -> Option<Vec<PathBuf>> {
-    let probe = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .output()
-        .ok()?;
-    if !probe.status.success() {
-        return None;
-    }
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let mut files = Vec::new();
-    for entry in out.stdout.split(|b| *b == 0) {
-        if entry.is_empty() {
-            continue;
-        }
-        let s = String::from_utf8_lossy(entry);
-        let full = if dir == Path::new(".") {
-            PathBuf::from(s.as_ref())
-        } else {
-            dir.join(s.as_ref())
-        };
-        if full.is_file() {
-            files.push(full);
-        }
-    }
-    Some(files)
-}
-
-fn walk_dir(dir: &Path, no_ignore: bool, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let mut children: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
-    children.sort();
-    for path in children {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if path.is_dir() {
-            if !no_ignore && (SKIP_DIRS.contains(&name) || name.starts_with('.')) {
-                continue;
-            }
-            walk_dir(&path, no_ignore, out);
-        } else if path.is_file() {
-            out.push(path);
-        }
-    }
-}
-
-fn collect_files(opts: &GrepOptions) -> Vec<PathBuf> {
-    let mut seen = BTreeSet::new();
-    for root in &opts.paths {
-        if root.is_file() {
-            let parent = root.parent().unwrap_or_else(|| Path::new(""));
-            if path_allowed_by_globs(parent, root, &opts.globs) {
-                seen.insert(root.clone());
-            }
-            continue;
-        }
-        if !root.is_dir() {
-            continue;
-        }
-        let files = if !opts.no_ignore {
-            git_ls_files(root).unwrap_or_else(|| {
-                let mut v = Vec::new();
-                walk_dir(root, false, &mut v);
-                v
-            })
-        } else {
-            let mut v = Vec::new();
-            walk_dir(root, true, &mut v);
-            v
-        };
-        for file in files {
-            if path_allowed_by_globs(root, &file, &opts.globs) {
-                seen.insert(file);
-            }
-        }
-    }
-    seen.into_iter().collect()
 }
 
 fn truncate_line(line: &str, max_chars: usize) -> String {
@@ -395,10 +280,11 @@ fn format_path(path: &Path) -> String {
 }
 
 /// Run `opts`, writing formatted matches to `out`.
-/// Returns `Ok(true)` if at least one match was found, `Ok(false)` if none.
-pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<bool, String> {
-    let re = compile_regex(opts)?;
-    let files = collect_files(opts);
+pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcome, String> {
+    let regexes = compile_regexes(opts)?;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let files::Listing { files, errors, notes } = files::collect_files(opts, &cwd)?;
+    let mut outcome = Outcome { found: false, errors, notes };
 
     let mut total_shown = 0usize;
     let mut total_matches = 0usize;
@@ -406,9 +292,20 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<bool, 
     let mut truncated = false;
 
     for file in files {
-        let Ok(bytes) = fs::read(&file) else { continue };
+        let bytes = match fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    outcome.errors.push(format!("{}: {e}", file.display()));
+                }
+                continue;
+            }
+        };
         let probe_len = bytes.len().min(BINARY_PROBE_LEN);
         if bytes[..probe_len].contains(&0) {
+            if opts.paths.contains(&file) {
+                outcome.notes.push(format!("{}: not searched, it is a binary file", file.display()));
+            }
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
@@ -416,17 +313,18 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<bool, 
         let match_indices: Vec<usize> = lines
             .iter()
             .enumerate()
-            .filter_map(|(idx, line)| re.is_match(line).then_some(idx))
+            .filter_map(|(idx, line)| regexes.iter().any(|re| re.is_match(line)).then_some(idx))
             .collect();
 
         if match_indices.is_empty() {
             continue;
         }
+        outcome.found = true;
         matched_files += 1;
         total_matches += match_indices.len();
 
         if opts.quiet {
-            return Ok(true);
+            return Ok(outcome);
         }
 
         let display_path = format_path(&file);
@@ -514,7 +412,10 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<bool, 
         .map_err(|e| e.to_string())?;
     }
 
-    Ok(matched_files > 0)
+    if !outcome.found && !opts.fixed_strings && opts.patterns.iter().any(|pattern| has_escaped_bar(pattern)) {
+        outcome.notes.push(r"`\|` looks for the character `|`; write `|` to match either side".to_string());
+    }
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -526,6 +427,7 @@ mod search_tests;
 mod tests {
     use super::*;
     use kael_testkit::scratch_dir::scratch_dir;
+    use std::process::Command;
 
     fn run_str(args: &[&str], dir: &Path) -> (bool, String) {
         let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -534,7 +436,7 @@ mod tests {
         };
         opts.paths = vec![dir.to_path_buf()];
         let mut buf = Vec::new();
-        let found = run_to_writer(&opts, &mut buf).unwrap();
+        let found = run_to_writer(&opts, &mut buf).unwrap().found;
         (found, String::from_utf8(buf).unwrap())
     }
 
@@ -550,7 +452,7 @@ mod tests {
         assert_eq!(opts.before, 2);
         assert_eq!(opts.after, 2);
         assert_eq!(opts.max_total, 50);
-        assert_eq!(opts.pattern, "fn main");
+        assert_eq!(opts.patterns, ["fn main"]);
         assert_eq!(opts.paths, vec![PathBuf::from("crates/")]);
     }
 
@@ -702,7 +604,7 @@ mod tests {
         assert!(parse(&["-g"]).unwrap_err().contains("missing value"));
         assert!(parse(&["-m", "abc", "x"]).unwrap_err().contains("invalid number"));
 
-        let opts = GrepOptions { pattern: "[unclosed".into(), ..GrepOptions::default() };
+        let opts = GrepOptions { patterns: vec!["[unclosed".into()], ..GrepOptions::default() };
         let mut buf = Vec::new();
         assert!(run_to_writer(&opts, &mut buf).unwrap_err().contains("invalid pattern"));
     }
