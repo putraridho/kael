@@ -28,6 +28,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 - **`kael party` tells you when a task needs you although a terminal is open.** The terminal rings its bell when a task asks, fails, or ends after 15 seconds or more (`JEV_BELL=off` turns it off), and a question that waits for a minute sends the notification you get with every terminal closed. A failed task sends one too when every terminal is closed.
 
+- **`Everything` comes back to you in `kael party`.** When a task it started ends, fails, needs you or was stopped with Kael, a line in its chat says so, with the last thing that task said or asks. A task you have open, stopped, resolved or went on with yourself isn't told, and what you haven't seen waits until you open `Everything`. Kael writes the line without a model, so what a task says starts nothing.
+
 - **Included Kael orchestration workers in `kael party`'s Sub-agents inspector (`/agents`, `Alt-A`) and made sidebar worker rows clickable to inspect them.** Workers now appear alongside native CLI sub-agents (labeled `worker · <model> · id <id>` with live activity and grilling/merged/failed status badges) and advertise `Alt-A agents` in the chat footer even when no native sub-agents ran.
 
 - **Folding, a "needs you" count and a clearer `[shift+tab]`.** On the full screen, long thinking, edit previews and tool output sit under a `▾` header: click it or press `Alt-E` (the newest) to fold it to one `▸` row with its line count, and again to open it. A count of what waits for you (questions, workers, `/skipped`) shows beside the mode, and `Ctrl-.` jumps to it. The mode key reads `[shift+tab]`, a mistyped option such as `--mod` suggests `--mode`, and the side panel lists recent steps.

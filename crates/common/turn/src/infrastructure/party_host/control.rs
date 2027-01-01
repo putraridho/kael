@@ -132,6 +132,13 @@ impl PartyTaskControl {
         Mode::Ask
     }
 
+    /// `Everything` ends its turn and is told how the task goes.
+    fn watch(&self, key: &str) {
+        if let Some(state_dir) = self.host.inner.state_dir.as_deref().filter(|_| self.caller_key == EVERYTHING_KEY) {
+            let _ = task_db::watch(state_dir, key, EVERYTHING_KEY);
+        }
+    }
+
     fn caller_mode(&self) -> Mode {
         self.mode_of(&self.caller_key)
     }
@@ -325,7 +332,7 @@ fn first_line(text: &str) -> String {
     clip(text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default(), 240)
 }
 
-fn clip(text: &str, max_chars: usize) -> String {
+pub(super) fn clip(text: &str, max_chars: usize) -> String {
     let mut out: String = text.chars().take(max_chars).collect();
     if text.chars().count() > max_chars {
         out.push('…');
@@ -405,6 +412,9 @@ impl PartyControl for PartyTaskControl {
                 }
                 return Ok(out.trim_end().to_string());
             }
+            if let Some(state_dir) = self.host.inner.state_dir.as_deref().filter(|_| self.caller_key == EVERYTHING_KEY) {
+                let _ = task_db::set_due(state_dir, &task_key, None, "");
+            }
             let live = lock(&self.host.inner.tasks).get(&task_key).cloned();
             let messages = match live {
                 Some(t) => Self::read_live_transcript(&t, limit),
@@ -441,6 +451,7 @@ impl PartyControl for PartyTaskControl {
             if let Some(clean_title) = &custom_title {
                 let _ = task.rename_tx.send(super::RenameOp::Explicit(clean_title.clone()));
             }
+            self.watch(&task.key);
             let Some(_n) = task.send(prompt) else {
                 drop(slot);
                 self.host.finish_turn_status(&task, "failed");
@@ -511,6 +522,7 @@ impl PartyControl for PartyTaskControl {
                         caller_mode.name()
                     ));
                 }
+                self.watch(&task_key);
                 let Some(n) = task.send(text) else {
                     self.host.evict_if_idle(&task_key);
                     return Err(format!("task `{task_key}` is no longer running"));
@@ -672,6 +684,7 @@ impl PartyControl for PartyTaskControl {
             }
             if let Some(state_dir) = &self.host.inner.state_dir {
                 if let Ok(Some(mut row)) = task_db::get(state_dir, &task_key) {
+                    self.host.theirs(&task_key);
                     self.host.stop_workers(&task_key);
                     row.status = "resolved".into();
                     row.group = "resolved".into();
