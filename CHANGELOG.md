@@ -28,11 +28,11 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 - **Folding, a "needs you" count and a clearer `[shift+tab]`.** On the full screen, long thinking, edit previews and tool output sit under a `▾` header: click it or press `Alt-E` (the newest) to fold it to one `▸` row with its line count, and again to open it. A count of what waits for you (questions, workers, `/skipped`) shows beside the mode, and `Ctrl-.` jumps to it. The mode key reads `[shift+tab]`, a mistyped option such as `--mod` suggests `--mode`, and the side panel lists recent steps.
 
-- **Privacy rules hold better in chats from the AIs' own apps, and no longer slow Kael down.** Kael finds more of the files that Claude Code, Codex, Antigravity and Grok read in a chat of theirs, so `/privacy` rules such as `block secrets/** from codex` also keep those chats from an AI that they name, and from workers on it. Where Kael can't tell which files a turn is about, other AIs that a rule limits don't get the chat and the message names the command; the chat's own AI goes on, unless the command points at files of the rule. This also holds for chats of those apps that 1.72.0 saved. Very long commands in a chat, and ones that run each other, no longer take minutes to read.
+- **Privacy rules keep a whole chat from another AI once commands ran in it.** In a chat from Claude Code, Codex, Antigravity or Grok, Kael worked out from the commands which files the AI had read, and missed some. It no longer guesses: with a rule such as `block secrets/** from codex`, Codex gets nothing of such a chat once its AI ran a command, used another agent, a search, a hook, a skill or an MCP tool. That is most coding chats, so they stay with their own AI while such a rule is on, and `/privacy allow-chat on` lets one chat go. Without rules on files nothing changes. This also holds for chats of those apps that 1.72.0 saved, and for workers. Long commands in a chat no longer slow Kael down or stop it.
 
 - **Rules on a folder above the project work.** `block ~/work/** from codex` now also covers a project in `~/work`, `../shared/**` and a whole path to the same folder mean the same, and a rule on a folder such as `~/.ssh` covers what is in it.
 
-- **Exported chats keep only what looks like a file in their list of files,** so that keys and passwords from commands stay out of it. If you shared an export made with 1.72.0 of a chat in which a command had a key or a password, change that key.
+- **Exported chats have no list of words from commands any more.** In 1.72.0 a key or a password in a command could be in it, so if you shared an export of such a chat, change that key.
 
 ## 1.72.0
 

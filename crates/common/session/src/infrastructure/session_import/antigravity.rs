@@ -12,8 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
-use super::calls::starts_an_agent;
-use super::turns::{UNREADABLE, inside, is_injected, plain, tool_summary, Call, TurnBuilder, PICTURE};
+use super::turns::{inside, is_injected, plain, tool_summary, Call, TurnBuilder, PICTURE, UNREADABLE};
 use super::{has_kaels_note, is_an_id, modified_ms, About};
 use kael_backend::ProviderId;
 use kael_shared::domain::utc::parse_utc;
@@ -167,9 +166,6 @@ struct Step {
     created_at: Option<Value>,
     #[serde(default, alias = "toolCalls")]
     tool_calls: Value,
-    /// What the shorter log leaves out of the step.
-    #[serde(default)]
-    truncated_fields: Value,
 }
 
 impl Step {
@@ -189,25 +185,6 @@ impl Step {
         }
     }
 
-    /// The texts of it, in whatever it has them.
-    fn texts(&self) -> Vec<String> {
-        fn add(value: &Value, texts: &mut Vec<String>) {
-            match value {
-                Value::String(text) => texts.push(text.clone()),
-                Value::Array(all) if all.iter().all(|one| one.is_string() || one.get("text").is_some()) => all.iter().for_each(|one| add(one.get("text").unwrap_or(one), texts)),
-                Value::Array(_) | Value::Object(_) => texts.push(value.to_string()),
-                _ => {}
-            }
-        }
-        let mut texts = Vec::new();
-        self.content.iter().for_each(|content| add(content, &mut texts));
-        texts
-    }
-
-    fn is_cut(&self) -> bool {
-        let says_so = |value: &Value| value.to_string().contains("<truncated ");
-        !matches!(&self.truncated_fields, Value::Null | Value::Bool(false)) && self.truncated_fields != serde_json::json!([]) || says_so(&self.tool_calls) || self.content.as_ref().is_some_and(says_so)
-    }
 }
 
 struct ToolCall {
@@ -236,53 +213,33 @@ impl ToolCall {
         tool_summary(if self.name.is_empty() { "tool" } else { &self.name }, arg.as_deref())
     }
 
-    /// Whether its result is of one file that the call names, or of none.
-    fn names_its_file(&self) -> bool {
-        ["view_file", "view_code_item", "list_dir", "find_by_name", "write_to_file", "replace_file_content", "multi_replace_file_content"].contains(&self.name.as_str())
-    }
-
-    /// Where it looks for a text, when it does.
-    fn looks_in(&self) -> Option<String> {
-        let is_search = ["grep_search", "codebase_search", "search_in_file", "file_search"].contains(&self.name.as_str());
-        is_search.then(|| ["SearchPath", "SearchDirectory", "TargetDirectories", "AbsolutePath", "path"].iter().find_map(|key| self.text(key)).unwrap_or_default())
-    }
 }
 
 pub(super) fn antigravity_turns(chat: &Path, project: &Path, part: Part) -> std::io::Result<ChatNow> {
     let mut turns = TurnBuilder::new(ProviderId::Gemini, project);
-    let mut names_files = true;
+    let mut has_called = false;
     each_line(&conversation(chat), part, |line| {
         let Some(step) = read_json::<Step>(line) else {
             if !line.trim().is_empty() {
-                turns.can_be_any(UNREADABLE);
+                turns.cannot_see(UNREADABLE);
             }
             return ControlFlow::Continue(());
         };
         let calls = step.calls();
         if let Some(typed) = step.typed() {
             turns.prompt(typed);
-            turns.left_out(step.content.as_ref().and_then(Value::as_str).unwrap_or_default());
         } else if step.kind.as_deref() == Some("PLANNER_RESPONSE") {
             turns.answer(step.content.as_ref().and_then(Value::as_str).unwrap_or_default(), step.model.as_ref().and_then(Value::as_str));
-        } else if matches!(step.kind.as_deref(), Some("USER_INPUT" | "CHECKPOINT" | "KNOWLEDGE_ARTIFACTS" | "CONVERSATION_HISTORY" | "EPHEMERAL_MESSAGE" | "SYSTEM_MESSAGE")) {
-            step.texts().iter().for_each(|text| turns.left_out(text));
-        } else if step.content.is_some() {
-            turns.result(None, &step.texts());
-            if step.is_cut() && !names_files {
-                turns.can_be_any("(the chat has only a part of a result)");
-            }
+        } else if !matches!(step.kind.as_deref(), Some("USER_INPUT" | "EPHEMERAL_MESSAGE" | "SYSTEM_MESSAGE")) && !has_called && step.content.as_ref().is_some_and(|content| !matches!(content.as_str(), Some(""))) {
+            turns.cannot_see(&format!("({})", step.kind.as_deref().unwrap_or("a step of the chat").to_lowercase().replace('_', " ")));
         }
-        if !calls.is_empty() {
-            names_files = calls.iter().all(ToolCall::names_its_file);
+        let of_others = ["CHECKPOINT", "KNOWLEDGE_ARTIFACTS", "CONVERSATION_HISTORY"];
+        if of_others.iter().any(|kind| step.kind.as_deref() == Some(kind)) {
+            turns.cannot_see("(what Antigravity knows from before)");
         }
         for call in &calls {
-            turns.tool(call.summary(), &Call { id: None, input: &call.args, folder: None });
-            if let Some(place) = call.looks_in() {
-                turns.looks_in(&place, &call.summary());
-            }
-            if starts_an_agent(&call.name, &call.args) || call.name.is_empty() || call.args.to_string().contains("<truncated ") {
-                turns.can_be_any(if call.name.is_empty() { UNREADABLE.to_string() } else { call.summary() }.as_str());
-            }
+            has_called = true;
+            turns.tool(call.summary(), &Call { name: &call.name, input: &call.args, folder: None });
         }
         ControlFlow::Continue(())
     })?;

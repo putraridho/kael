@@ -11,8 +11,10 @@ use serde_json::json;
 
 const ANSWER: &str = "The launch word is mango.";
 
+/// A call of a command where `input` has one, of another agent, or of a file.
 fn claude_chat(calls: &[serde_json::Value], result: &str) -> String {
-    let calls: Vec<_> = calls.iter().enumerate().map(|(n, input)| json!({ "type": "tool_use", "id": format!("c{n}"), "name": if input.get("subagent_type").is_some() { "Task" } else { "Bash" }, "input": input })).collect();
+    let name = |input: &serde_json::Value| if input.get("subagent_type").is_some() { "Task" } else if input.get("command").is_some() { "Bash" } else { "Read" };
+    let calls: Vec<_> = calls.iter().enumerate().map(|(n, input)| json!({ "type": "tool_use", "id": format!("c{n}"), "name": name(input), "input": input })).collect();
     let results: Vec<_> = (0..calls.len()).map(|n| json!({ "type": "tool_result", "tool_use_id": format!("c{n}"), "content": result })).collect();
     let lines = [json!({ "type": "user", "message": { "role": "user", "content": "look around" } }), json!({ "type": "assistant", "message": { "content": calls } }), json!({ "type": "user", "message": { "role": "user", "content": results } }), json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": ANSWER }] } })];
     lines.map(|line| format!("{line}\n")).concat()
@@ -62,74 +64,88 @@ fn told(r: &Rig, provider: ProviderId) -> usize {
     r.started().iter().filter(|started| started.provider == provider).count()
 }
 
+/// What an app's chat did that Kael can't see into: each app's shell, another agent, a search.
+fn chats_with_a_command() -> Vec<(Source, String)> {
+    vec![
+        (Source::ClaudeCode, claude_chat(&[json!({ "command": "ls" })], "")),
+        (Source::ClaudeCode, claude_chat(&[json!({ "file_path": "a.rs" }), json!({ "subagent_type": "Explore", "prompt": "find the key" })], "It is mango")),
+        (Source::Codex, codex_chat(json!({ "type": "function_call", "name": "exec_command", "call_id": "c", "arguments": json!({ "cmd": "ls" }).to_string() }), "")),
+        (Source::Antigravity, antigravity_chat("run_command", json!({ "CommandLine": "\"ls\"" }), "")),
+        (Source::Antigravity, antigravity_chat("grep_search", json!({ "Query": "\"KEY\"", "SearchPath": "\".\"" }), "")),
+        (Source::Grok, grok_chat("ls", "")),
+    ]
+}
+
+/// The same where the tool names `file`.
+fn chats_that_read(file: &str) -> Vec<(Source, String)> {
+    vec![
+        (Source::ClaudeCode, claude_chat(&[json!({ "file_path": file })], "")),
+        (Source::Codex, codex_chat(json!({ "type": "custom_tool_call", "name": "apply_patch", "call_id": "c", "input": format!("*** Begin Patch\n*** Update File: a.md\n+x\n*** Update File: {file}\n+y\n*** End Patch") }), "")),
+        (Source::Antigravity, antigravity_chat("view_file", json!({ "AbsolutePath": format!("\"{file}\"") }), "")),
+    ]
+}
+
 #[tokio::test]
-async fn another_provider_than_the_chats_own_does_not_get_an_answer_from_a_protected_file() {
-    let script = |script: &str| json!({ "type": "custom_tool_call", "name": "exec", "call_id": "c", "input": script });
-    let chats = [
-        (Source::ClaudeCode, claude_chat(&[json!({ "command": "ls\ncat secrets/prod.yml" })], "")),
-        (Source::ClaudeCode, claude_chat(&[json!({ "command": "D=secrets; cat $D/prod.yml" })], "")),
-        (Source::ClaudeCode, claude_chat(&[json!({ "command": "grep -rn KEY ." })], "./secrets/prod.yml:1:KEY: mango")),
-        (Source::ClaudeCode, claude_chat(&[json!({ "command": "git log -p" })], "commit 1\ndiff --git a/secrets/prod.yml b/secrets/prod.yml\n+KEY")),
-        (Source::ClaudeCode, claude_chat(&[json!({ "command": "cat $FILE" })], "")),
-        (Source::ClaudeCode, claude_chat(&[json!({ "subagent_type": "Explore", "prompt": "find the key" })], "It is mango")),
-        (Source::ClaudeCode, claude_chat(&(0..40).map(|n| json!({ "command": format!("cat src/{n}.rs") })).chain([json!({ "command": "cat secrets/prod.yml" })]).collect::<Vec<_>>(), "")),
-        (Source::Codex, codex_chat(json!({ "type": "function_call", "name": "shell", "call_id": "c", "arguments": json!({ "command": ["bash", "-lc", "ls\ncat secrets/prod.yml"] }).to_string() }), "")),
-        (Source::Codex, codex_chat(json!({ "type": "function_call", "name": "exec_command", "call_id": "c", "arguments": json!({ "cmd": "cat prod.yml", "workdir": "secrets" }).to_string() }), "")),
-        (Source::Codex, codex_chat(json!({ "type": "function_call", "name": "exec_command", "call_id": "c", "arguments": json!({ "cmd": "rg KEY" }).to_string() }), "secrets/prod.yml:KEY: mango")),
-        (Source::Codex, codex_chat(script("await tools.exec_command({cmd:\"ls\"}); await tools.exec_command({cmd:\"cat prod.yml\", workdir:\"secrets\"})"), "")),
-        (Source::Codex, codex_chat(script("const f = names[0]; await tools.exec_command({cmd:\"cat \" + f})"), "")),
-        (Source::Codex, codex_chat(script("apply_patch(\"*** Begin Patch\\n*** Update File: a.md\\n+x\\n*** Update File: secrets/prod.yml\\n+y\\n*** End Patch\")"), "")),
-        (Source::Antigravity, antigravity_chat("view_file", json!({ "AbsolutePath": "\"file:///p/../secrets/prod.yml\"" }), "")),
-        (Source::Antigravity, antigravity_chat("run_command", json!({ "CommandLine": "\"cat prod.yml\"", "Cwd": "\"secrets\"" }), "")),
-        (Source::Antigravity, antigravity_chat("grep_search", json!({ "Query": "\"KEY\"", "SearchPath": "\".\"" }), "File Path: `secrets/prod.yml`\nsecrets/prod.yml:1:KEY")),
-        (Source::Grok, grok_chat("cat secrets/prod.yml", "")),
-        (Source::Grok, grok_chat("cd secrets && cat prod.yml", "")),
-        (Source::Grok, grok_chat("rg -n KEY", "secrets/prod.yml\n1:KEY: mango")),
-    ];
-    for (n, (source, text)) in chats.into_iter().enumerate() {
+async fn a_chat_that_ran_a_command_stays_with_its_own_provider_while_a_rule_limits_another() {
+    for (n, (source, text)) in chats_with_a_command().into_iter().enumerate() {
+        let repo = Repo::new(&format!("files-held-{n}"), false);
+        let (own, other) = (source.provider(), if source == Source::Codex { Claude } else { Codex });
+        for (rules, pin, runs) in [(format!("block secrets/** from {other}"), other, 0), (format!("block secrets/** from {own}"), other, 1), (format!("block secrets/** from {own}"), own, 1), (String::new(), other, 1)] {
+            let mut r = rig_in(repo.0.clone(), &states_for(&[other, own]), OK);
+            reads(&mut r, &repo, source, &text);
+            rule(&mut r, &rules);
+            r.engine.set_pin(Pin::Provider(pin));
+            let report = r.turn("go on", want(TaskType::Feature)).await;
+            assert_eq!(told(&r, pin), runs, "{rules}: {text}");
+            assert!(runs == 1 || report.message.contains("/privacy allow-chat on"), "{}", report.message);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_chat_that_the_person_allows_goes_on_with_any_provider_except_for_a_file_that_kael_knows_of() {
+    for (calls, runs) in [(vec![json!({ "command": "ls" })], 1), (vec![json!({ "command": "ls" }), json!({ "file_path": "secrets/prod.yml" })], 0)] {
+        let repo = Repo::new("files-allowed", false);
+        let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
+        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&calls, ""));
+        rule(&mut r, "block secrets/** from codex");
+        assert!(!r.engine.may_have_the_chat(Codex));
+        r.engine.sessions.allow_unseen(true);
+        r.engine.set_pin(Pin::Provider(Codex));
+        r.turn("go on", want(TaskType::Feature)).await;
+        assert_eq!(told(&r, Codex), runs, "{calls:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_protected_file_that_a_tool_names_is_kept_from_every_provider_that_the_rule_names() {
+    for (n, (source, text)) in chats_that_read("secrets/prod.yml").into_iter().enumerate() {
         let repo = Repo::new(&format!("files-other-{n}"), false);
         let other = if source == Source::Codex { Claude } else { Codex };
         for refused in [other, source.provider()] {
-            let mut r = rig_in(repo.0.clone(), &states_for(&[other, source.provider()]), OK);
-            reads(&mut r, &repo, source, &text);
-            rule(&mut r, &format!("block secrets/** from {refused}"));
-            r.engine.set_pin(Pin::Provider(refused));
-            let report = r.turn("go on", want(TaskType::Feature)).await;
-            let nobody_can_tell = r.engine.sessions.files().values().all(|files| files.untold().count() > 0);
-            if refused == source.provider() && nobody_can_tell {
-                continue;
+            for (folder, runs) in [("secrets", 0), ("keys", 1)] {
+                let mut r = rig_in(repo.0.clone(), &states_for(&[other, source.provider()]), OK);
+                reads(&mut r, &repo, source, &text);
+                rule(&mut r, &format!("block {folder}/** from {refused}"));
+                r.engine.set_pin(Pin::Provider(refused));
+                let report = r.turn("go on", want(TaskType::Feature)).await;
+                assert_eq!(told(&r, refused), runs, "{folder} {refused}: {text}");
+                assert!(runs == 1 || report.message.contains("block secrets/** from"), "{}", report.message);
             }
-            assert_eq!(told(&r, refused), 0, "{text}");
-            assert!(report.message.contains("block secrets/** from"), "{}", report.message);
         }
-        let mut r = rig_in(repo.0.clone(), &states_for(&[other]), OK);
-        reads(&mut r, &repo, source, &text);
-        rule(&mut r, &format!("block keys/** from {other}"));
-        r.turn("go on", want(TaskType::Feature)).await;
-        let is_any = r.engine.sessions.files().values().any(|files| files.untold().any(|(path, _)| path.starts_with("**")));
-        assert_eq!(told(&r, other), usize::from(!is_any), "{text}");
     }
 }
 
-#[tokio::test]
-async fn a_name_that_the_shell_filled_in_holds_back_the_chats_own_provider_only_where_the_rule_covers_it() {
-    for (command, sent) in [("cat s*/prod.yml", 0), ("cat src/*.rs", 1), ("cat $FILE", 1)] {
-        let repo = Repo::new("files-own", false);
-        let mut r = rig_in(repo.0.clone(), &states_for(&[Claude]), OK);
-        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": command })], ""));
-        rule(&mut r, "block secrets/** from claude");
-        r.turn("go on", want(TaskType::Feature)).await;
-        assert_eq!(told(&r, Claude), sent, "{command}");
-    }
+/// Claude Code's chat that read a protected file with a tool that names it.
+fn reads_it() -> serde_json::Value {
+    json!({ "file_path": "secrets/prod.yml" })
 }
-
-const READS_IT: &str = "ls\ncat secrets/prod.yml";
 
 #[tokio::test]
 async fn a_chat_with_a_protected_file_does_not_go_to_a_refused_provider_when_its_own_one_fails() {
     let repo = Repo::new("files-failover", false);
     let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
-    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[reads_it()], ""));
     rule(&mut r, "block secrets/** from codex");
     r.script(Claude, QUOTA);
     r.turn("go on", want(TaskType::Feature)).await;
@@ -140,12 +156,12 @@ async fn a_chat_with_a_protected_file_does_not_go_to_a_refused_provider_when_its
 async fn a_chat_that_was_copied_saved_and_opened_again_still_knows_its_files() {
     let (repo, state) = (Repo::new("files-saved", false), StateDir::new("files-saved"));
     let mut r = persisting(&repo, &state, &[Claude, Codex]);
-    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT }), json!({ "command": "cat ops/$NAME" })], ""));
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[reads_it(), json!({ "command": "ls" })], ""));
     let known = r.engine.sessions.files();
     r.engine.set_pin(Pin::Provider(Claude));
     r.turn("go on", want(TaskType::Feature)).await;
     assert!(r.engine.sessions.own_chat_of(Claude).is_none(), "the copy was made");
-    for (rules, sent) in [("block secrets/** from codex", 0), ("block ops/** from codex", 0), ("block keys/** from codex", 1)] {
+    for (rules, sent) in [("block secrets/** from codex", 0), ("block ops/** from codex", 0), ("block keys/** from grok", 1)] {
         let mut r = persisting(&repo, &state, &[Claude, Codex]);
         r.engine.resume().unwrap();
         assert_eq!(r.engine.sessions.files(), known);
@@ -160,7 +176,7 @@ async fn a_chat_that_was_copied_saved_and_opened_again_still_knows_its_files() {
 async fn what_sums_a_chat_up_and_what_is_forked_from_it_keep_its_files() {
     let repo = Repo::new("files-compact", false);
     let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
-    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT }), json!({ "command": "cat ops/$NAME" })], ""));
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[reads_it(), json!({ "command": "ls" })], ""));
     let known = r.engine.sessions.files();
     assert_eq!(r.engine.sessions.forked(1).files(), known);
     r.engine.set_pin(Pin::Provider(Codex));
@@ -183,7 +199,7 @@ async fn what_sums_a_chat_up_and_what_is_forked_from_it_keep_its_files() {
 async fn a_refused_provider_does_not_name_the_chat_either() {
     let repo = Repo::new("files-name", false);
     let mut r = rig_in(repo.0.clone(), &states_for(&[Codex]), OK);
-    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[reads_it()], ""));
     rule(&mut r, "block secrets/** from codex");
     assert!(r.engine.ask_for_a_name(|| {}).await.is_err());
     assert_eq!(told(&r, Codex), 0);
@@ -193,7 +209,7 @@ async fn a_refused_provider_does_not_name_the_chat_either() {
 async fn the_person_hears_which_rule_keeps_the_chat_from_its_own_provider() {
     let repo = Repo::new("files-why", false);
     let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
-    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[reads_it()], ""));
     rule(&mut r, "block secrets/** from claude");
     r.turn("go on", want(TaskType::Feature)).await;
     assert_eq!((told(&r, Claude), told(&r, Codex)), (0, 1));
@@ -203,14 +219,15 @@ async fn the_person_hears_which_rule_keeps_the_chat_from_its_own_provider() {
 
 #[tokio::test]
 async fn the_judge_hears_nothing_of_a_chat_that_every_other_provider_is_refused() {
-    for (command, rules, may) in [("cat $FILE", "block secrets/** from all", false), (READS_IT, "block secrets/** from all", false), ("cat $FILE", "block secrets/** from codex", true), ("cat a.rs", "block secrets/** from all", true)] {
+    let runs = || json!({ "command": "ls" });
+    for (call, rules, may) in [(runs(), "block secrets/** from all", false), (reads_it(), "block secrets/** from all", false), (runs(), "block secrets/** from codex", true), (json!({ "file_path": "a.rs" }), "block secrets/** from all", true)] {
         let repo = Repo::new("files-judge", false);
         let mut r = rig_in(repo.0.clone(), &states_for(&[Claude]), OK);
-        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": command })], ""));
+        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(std::slice::from_ref(&call), ""));
         rule(&mut r, rules);
-        assert_eq!(r.engine.guards.may_leave_with(&repo.0, r.engine.sessions.files_of_turns()), may, "{command} {rules}");
+        assert_eq!(r.engine.guards.may_leave_with(&repo.0, &r.engine.sessions), may, "{call} {rules}");
         r.engine.judge("go on", &mut r.ui).await;
-        assert_eq!(r.ui.notes.iter().any(|note| note.contains("[jev] not asked: the privacy policy")), !may, "{command} {rules}: {:?}", r.ui.notes);
+        assert_eq!(r.ui.notes.iter().any(|note| note.contains("[jev] not asked: the privacy policy")), !may, "{call} {rules}: {:?}", r.ui.notes);
     }
 }
 
@@ -221,7 +238,7 @@ async fn the_audit_log_has_a_refusal_of_a_pinned_provider() {
     let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
     let log = repo.0.join("audit.jsonl");
     r.engine.guards.audit = Some(AuditLog::new(log.clone(), Arc::new(crate::infrastructure::privacy_audit::FilePrivacyAudit)));
-    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[reads_it()], ""));
     rule(&mut r, "block secrets/** from codex");
     r.engine.set_pin(Pin::Provider(Codex));
     r.turn("go on", want(TaskType::Feature)).await;
@@ -233,7 +250,7 @@ async fn the_audit_log_has_a_refusal_of_a_pinned_provider() {
 async fn a_fork_of_a_chat_that_was_summed_up_keeps_its_files() {
     let repo = Repo::new("files-fork", false);
     let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
-    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[reads_it()], ""));
     let known = r.engine.sessions.files();
     r.engine.continue_session();
     r.engine.set_pin(Pin::Provider(Claude));
@@ -246,7 +263,7 @@ async fn a_fork_of_a_chat_that_was_summed_up_keeps_its_files() {
 async fn a_lost_thread_goes_on_as_text_only_where_the_rules_let_it() {
     let repo = Repo::new("files-lost", false);
     let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
-    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[reads_it()], ""));
     rule(&mut r, "block secrets/** from codex");
     assert!(!r.engine.may_have_the_chat(Codex));
     rule(&mut r, "block keys/** from codex");
@@ -258,7 +275,7 @@ async fn a_provider_that_lost_its_thread_gets_no_text_that_a_new_rule_keeps_from
     for (rules, runs) in [("block secrets/** from claude", 1), ("block keys/** from claude", 2)] {
         let repo = Repo::new("files-lost-thread", false);
         let mut r = rig_in(repo.0.clone(), &states_for(&[Claude]), OK);
-        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[reads_it()], ""));
         r.engine.set_pin(Pin::Provider(Claude));
         r.turn("go on", want(TaskType::Feature)).await;
         let once = repo.0.join("lost");
@@ -275,10 +292,10 @@ async fn a_provider_that_lost_its_thread_gets_no_text_that_a_new_rule_keeps_from
 async fn what_an_app_read_after_its_chat_was_opened_is_known_once_it_is_copied() {
     let repo = Repo::new("files-grown", false);
     let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
-    let chat = claude_chat(&[json!({ "command": "ls" })], "");
+    let chat = claude_chat(&[json!({ "file_path": "a.rs" })], "");
     reads(&mut r, &repo, Source::ClaudeCode, &chat);
     rule(&mut r, "block secrets/** from codex");
-    let call = json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "later", "name": "Bash", "input": { "command": READS_IT } }] } });
+    let call = json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "later", "name": "Read", "input": reads_it() }] } });
     std::fs::write(repo.0.join("theirs.jsonl"), format!("{chat}{call}\n")).unwrap();
     assert!(r.engine.may_have_the_chat(Codex), "nobody has it from Kael yet");
     r.engine.set_pin(Pin::Provider(Claude));
@@ -291,7 +308,7 @@ async fn no_worker_runs_on_a_provider_that_may_not_have_the_chat() {
     for (rules, is_kept) in [("block secrets/** from codex", true), ("block keys/** from codex", false)] {
         let repo = Repo::new("files-workers", false);
         let mut r = orchestrating(rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK));
-        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": READS_IT })], ""));
+        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[reads_it()], ""));
         rule(&mut r, rules);
         r.engine.set_pin(Pin::Provider(Claude));
         r.turn("swarm: rename this field everywhere", want(TaskType::Feature)).await;
@@ -303,23 +320,12 @@ async fn no_worker_runs_on_a_provider_that_may_not_have_the_chat() {
 }
 
 #[tokio::test]
-async fn a_harmless_star_keeps_a_chat_from_others_and_not_from_its_own_provider() {
-    for (command, own) in [("cp dist/* public/; cat docs/*", true), ("cat secrets/*", false)] {
-        let repo = Repo::new("files-star", false);
-        let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
-        reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": command })], ""));
-        rule(&mut r, "block **/*.pem from all\nblock secrets/** from all");
-        assert_eq!((r.engine.may_have_the_chat(Claude), r.engine.may_have_the_chat(Codex)), (own, false), "{command}");
-    }
-}
-
-#[tokio::test]
 async fn what_the_chats_own_provider_copies_is_checked_as_it_is_now() {
     let repo = Repo::new("files-now", false);
     let mut r = rig_in(repo.0.clone(), &states_for(&[Claude]), OK);
-    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "command": "cat a.rs" })], ""));
+    reads(&mut r, &repo, Source::ClaudeCode, &claude_chat(&[json!({ "file_path": "a.rs" })], ""));
     rule(&mut r, "block secrets/** from claude");
     assert!(r.engine.may_have_the_chat(Claude));
-    std::fs::write(repo.0.join("theirs.jsonl"), claude_chat(&[json!({ "command": READS_IT })], "")).unwrap();
+    std::fs::write(repo.0.join("theirs.jsonl"), claude_chat(&[reads_it()], "")).unwrap();
     assert!(!r.engine.may_have_the_chat(Claude), "it read the file since it was opened");
 }

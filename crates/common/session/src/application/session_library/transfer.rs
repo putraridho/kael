@@ -16,7 +16,7 @@ pub fn export_to(store: &dyn SessionStore, host: &dyn Host, entry: &LibraryEntry
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} exists already", dest.display())));
     }
     let mut saved = entry.saved.clone();
-    saved.sessions = saved.sessions.without_what_may_be_secret();
+    saved.sessions = saved.sessions.for_someone_else();
     let mut value: serde_json::Value = serde_json::from_str(&store.render_session(&saved))
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     redact_export(&mut value);
@@ -79,5 +79,6 @@ pub fn adopt(store: &dyn SessionStore, _host: &dyn Host, state_dir: &Path, proje
 fn strip_cli_ids(old: Sessions) -> Sessions {
     let mut fresh = old.forked(old.turns());
     fresh.set_name(old.name());
+    fresh.allow_unseen(false);
     fresh
 }

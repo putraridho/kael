@@ -53,12 +53,12 @@ fn export_masks_secrets_without_changing_the_stored_session() {
     assert!(entry.saved.sessions.log()[0].prompt.contains("hunter2"));
 }
 
-/// A chat of an app's that ran `command`, and a session of it.
+/// A chat of an app's that ran `command` and read `secrets/a.yml`, and a session of it.
 fn session_of_a_chat(state: &std::path::Path, project: &std::path::Path, command: &str) -> PathBuf {
     use crate::infrastructure::session_import::{load, Source};
     let chat = state.join("chat.jsonl");
     let asks = serde_json::json!({ "type": "user", "message": { "role": "user", "content": "go" } });
-    let runs = serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "1", "name": "Bash", "input": { "command": command } }, { "type": "text", "text": "done" }] } });
+    let runs = serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "1", "name": "Bash", "input": { "command": command } }, { "type": "tool_use", "id": "2", "name": "Read", "input": { "file_path": "secrets/a.yml" } }, { "type": "text", "text": "done" }] } });
     std::fs::write(&chat, format!("{asks}\n{runs}\n")).unwrap();
     put(state, project, 1, load(Source::ClaudeCode, &chat, project).unwrap())
 }
@@ -96,14 +96,14 @@ fn a_chat_that_goes_to_another_project_still_names_its_files_in_full() {
     let state = temp("import-whole");
     let (project, other) = (state.join("project"), state.join("other"));
     [&project, &other].iter().for_each(|dir| std::fs::create_dir_all(dir).unwrap());
-    session_of_a_chat(&state, &project, "cat secrets/a.yml ops/$X");
+    session_of_a_chat(&state, &project, "ls");
     let entry = scan_all(&DbSessions, &state).into_iter().next().unwrap();
     let file = state.join("out.json");
     export_to(&DbSessions, &SystemHost, &entry, &file).unwrap();
     import_file(&DbSessions, &SystemHost, &state, &other, &file, NOW).unwrap();
     let whole = project.join("secrets/a.yml").to_string_lossy().into_owned();
     let all = scan_all(&DbSessions, &state);
-    let has_it = all.iter().filter(|entry| entry.saved.sessions.files().values().any(|files| files.named().any(|path| path == whole) && files.untold().any(|(path, _)| path.ends_with("project/ops/**"))));
+    let has_it = all.iter().filter(|entry| entry.saved.sessions.files().values().any(|files| files.named().any(|path| path == whole) && files.unseen_by().is_some()));
     assert_eq!(has_it.count(), 1, "{whole}");
 }
 
@@ -135,4 +135,21 @@ fn an_imported_chat_still_counts_as_uncensored_after_a_compaction() {
     std::fs::write(&file, DbSessions.render_session(&saved)).unwrap();
     let key = import_file(&DbSessions, &SystemHost, &state, &state, &file, NOW).unwrap();
     assert!(session_file::load_moved(&key).unwrap().sessions.ran_uncensored());
+}
+
+#[test]
+fn what_one_person_allowed_is_not_allowed_by_who_gets_the_export() {
+    let state = temp("export-allowed");
+    session_of_a_chat(&state, &state, "ls");
+    let mut entry = scan_all(&DbSessions, &state).into_iter().next().unwrap();
+    entry.saved.sessions.allow_unseen(true);
+    let kept = DbSessions.render_session(&entry.saved);
+    let is_allowed = |text: &str| DbSessions.parse_session(text).unwrap().sessions.unseen_allowed();
+    assert!(is_allowed(&kept) && DbSessions.parse_session(&kept).unwrap().sessions.compacted(None).unseen_allowed());
+    let file = state.join("out.json");
+    export_to(&DbSessions, &SystemHost, &entry, &file).unwrap();
+    assert!(!is_allowed(&std::fs::read_to_string(&file).unwrap()));
+    std::fs::write(&file, &kept).unwrap();
+    let moved = import_file(&DbSessions, &SystemHost, &state, &state.join("other"), &file, NOW).unwrap();
+    assert!(!session_file::load_path(&state.join("other"), &moved).unwrap().sessions.unseen_allowed());
 }

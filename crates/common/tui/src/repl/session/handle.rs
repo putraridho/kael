@@ -141,8 +141,8 @@ impl Repl {
                 }
             },
             Command::Guard(cmd) => {
-                let (guards, settings) = self.engine.guards_and_settings();
-                let text = crate::repl::guard_commands::run(cmd, guards, settings, &crate::render::look::Look::new(style), crate::render::sheet::sheet_width(self.console.width()));
+                let (guards, chat, settings) = self.engine.guards_and_settings();
+                let text = crate::repl::guard_commands::run(cmd, guards, chat, settings, &crate::render::look::Look::new(style), crate::render::sheet::sheet_width(self.console.width()));
                 self.page_out(&text);
             }
             Command::Why => {

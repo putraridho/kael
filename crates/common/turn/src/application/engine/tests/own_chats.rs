@@ -258,10 +258,10 @@ async fn the_privacy_rules_go_by_what_its_tools_got_too() {
     let repo = Repo::new("own-inputs", false);
     let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
     let path = repo.0.join("rollout-1-theirs.jsonl");
-    let call = r#"{"payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"cd /p\\ncat secrets/key.txt\"]}"}}"#;
+    let call = r#"{"payload":{"type":"function_call","name":"apply_patch","arguments":"{\"input\":\"*** Begin Patch\\n*** Update File: a.rs\\n+x\\n*** Update File: secrets/key.txt\\n+y\"}"}}"#;
     std::fs::write(&path, format!("{TWO_TURNS}{call}\n")).unwrap();
     let turns = session_import::load(Source::Codex, &path, &repo.0).unwrap();
-    assert_eq!(turns[1].tools, ["bash cd /p"], "a row shows only the first line");
+    assert_eq!(turns[1].tools, ["apply_patch a.rs"], "a row shows only the first file");
     r.engine.read_own_chat(OwnChat { provider: Codex, thread: "theirs".into(), path, turns: 2 }, turns, None, NOW);
     r.engine.guards.privacy = Policy::parse("block secrets/** from codex", From::User).0;
     r.turn("go on", want(TaskType::Feature)).await;

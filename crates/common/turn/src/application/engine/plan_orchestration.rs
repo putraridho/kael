@@ -138,7 +138,7 @@ impl Engine {
         };
         let mut avoid = self.asked.ruled_out_models();
         let go = catalog::models().iter().filter(|m| without_go && m.provider == ProviderId::OpenCodeGo).map(|m| (m.provider, m.id.to_string()));
-        let files = self.guards.verdict_on_files(&self.dir, self.sessions.files_of_turns());
+        let files = self.guards.verdict_on_chat(&self.dir, &self.sessions);
         let kept_from = catalog::models().iter().filter(|m| files.denial(m.provider).is_some()).map(|m| (m.provider, m.id.to_string()));
         for (p, m) in self.runtime.unusable_pairs().into_iter().chain(go).chain(kept_from) {
             let pair = format!("{p}:{m}");

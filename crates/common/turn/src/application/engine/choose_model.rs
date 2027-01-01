@@ -475,13 +475,13 @@ impl Engine {
         for p in &providers {
             let copied = self.sessions.own_chat_of(*p).and_then(|chat| self.session_store.own_chat_now(chat, &self.dir));
             if let Some(chat) = copied {
-                refused.extend(self.guards.verdict_on_files(&self.dir, [(*p, &chat.files)]).denial(*p).map(|why| (*p, why)));
+                refused.extend(self.guards.verdict_on_copy(&self.dir, *p, &chat.files).denial(*p).map(|why| (*p, why)));
             }
             texts.extend(self.sessions.own_chat_transcript(*p).map(|text| (*p, text)));
         }
         let told: Vec<ProviderId> = providers.iter().copied().filter(|p| self.sessions.is_to_be_told(*p)).collect();
         if !told.is_empty() && self.sessions.files_of_turns().next().is_some() {
-            let verdict = self.guards.verdict_on_files(&self.dir, self.sessions.files_of_turns());
+            let verdict = self.guards.verdict_on_chat(&self.dir, &self.sessions);
             refused.extend(told.into_iter().filter_map(|p| Some((p, verdict.denial(p)?))));
         }
         let behind: Vec<ProviderId> = providers.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0).collect();

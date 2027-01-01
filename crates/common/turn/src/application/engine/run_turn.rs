@@ -83,7 +83,7 @@ impl Engine {
         let recent_raw = self.sessions.recent_context(3, 300);
         let previous_raw = self.previous.as_ref().map(|(p, r)| format!("{p}\n{r}")).unwrap_or_default();
         let everything = format!("{prompt}\n{recent_raw}\n{previous_raw}");
-        if !self.guards.may_leave(&self.dir, &everything, &self.images) || !self.guards.may_leave_with(&self.dir, self.sessions.files_of_turns()) {
+        if !self.guards.may_leave(&self.dir, &everything, &self.images) || !self.guards.may_leave_with(&self.dir, &self.sessions) {
             ui.note("[jev] not asked: the privacy policy keeps this prompt on this machine");
             return if self.enabled {
                 Judged::Providers(None)

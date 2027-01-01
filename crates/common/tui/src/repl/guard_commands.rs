@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use kael_session::domain::session::Sessions;
 use kael_turn::application::guards::Guards;
 use kael_shared::infrastructure::system_host::SystemHost;
 
@@ -14,6 +15,9 @@ pub enum GuardCmd {
     PrivacyShow,
     /// `/privacy local-only on|off`, for this session.
     LocalOnly(bool),
+    /// `/privacy allow-chat on|off`: whether the open chat may go to an AI that a rule limits although
+    /// nobody can see which files its commands read.
+    AllowChat(bool),
     /// `/privacy audit`: the last lines of the audit log.
     Audit,
     /// `/failover`.
@@ -50,7 +54,9 @@ impl GuardCmd {
             ("/privacy", ["audit"]) => Ok(Self::Audit),
             ("/privacy", ["local-only", "on"]) => Ok(Self::LocalOnly(true)),
             ("/privacy", ["local-only", "off"]) => Ok(Self::LocalOnly(false)),
-            ("/privacy", _) => Err("usage: /privacy [audit | local-only on|off]".into()),
+            ("/privacy", ["allow-chat", "on"]) => Ok(Self::AllowChat(true)),
+            ("/privacy", ["allow-chat", "off"]) => Ok(Self::AllowChat(false)),
+            ("/privacy", _) => Err("usage: /privacy [audit | allow-chat on|off | local-only on|off]".into()),
             ("/failover", []) => Ok(Self::FailoverShow),
             ("/failover", [key, value]) => Ok(Self::FailoverSet { key: (*key).into(), value: (*value).into() }),
             ("/failover", _) => Err("usage: /failover [max-attempts all|<n> | paid-fallback on|off]".into()),
@@ -62,15 +68,25 @@ impl GuardCmd {
 
 /// Run `cmd`. Settings that outlive the session are saved under `state_dir` when there is one.
 /// What it shows opens under a [`menu_top`] `width` wide; what it changes is a `✓` line.
-pub fn run(cmd: GuardCmd, guards: &mut Guards, state_dir: Option<&Path>, lk: &Look, width: usize) -> String {
+pub fn run(cmd: GuardCmd, guards: &mut Guards, chat: &mut Sessions, state_dir: Option<&Path>, lk: &Look, width: usize) -> String {
     match cmd.page_title() {
-        Some(title) => format!("{}\n{}", menu_top(title, "", width, lk), outcome(cmd, guards, state_dir, lk)),
-        None => outcome(cmd, guards, state_dir, lk),
+        Some(title) => format!("{}\n{}", menu_top(title, "", width, lk), outcome(cmd, guards, chat, state_dir, lk)),
+        None => outcome(cmd, guards, chat, state_dir, lk),
     }
 }
 
-fn outcome(cmd: GuardCmd, guards: &mut Guards, state_dir: Option<&Path>, lk: &Look) -> String {
+fn outcome(cmd: GuardCmd, guards: &mut Guards, chat: &mut Sessions, state_dir: Option<&Path>, lk: &Look) -> String {
     match cmd {
+        GuardCmd::AllowChat(on) => {
+            if !chat.has_unseen_files() {
+                return format!("  {}", lk.secondary("No need: Kael can see which files this chat read, and your rules go by those."));
+            }
+            chat.allow_unseen(on);
+            done_line(lk, match on {
+                true => "This chat may go to any AI, whatever its commands read. A file that Kael knows it read is still held back.",
+                false => "This chat is held back from the AIs that your rules limit.",
+            })
+        }
         GuardCmd::PrivacyShow => privacy_text(guards, lk),
         GuardCmd::LocalOnly(on) => match guards.privacy.set_local_only(on) {
             Err(why) => format!("  {}", lk.secondary(&why.to_string())),
@@ -155,6 +171,7 @@ fn privacy_text(g: &Guards, lk: &Look) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kael_session::domain::files_seen::FilesSeen;
     use crate::render::{ColorDepth, Style};
 
     fn plain() -> Look {
@@ -164,21 +181,23 @@ mod tests {
     #[test]
     fn pages_open_under_a_titled_rule_and_changes_say_done() {
         let mut g = Guards::default();
-        let shown = run(GuardCmd::FailoverShow, &mut g, None, &plain(), 40);
+        let shown = run(GuardCmd::FailoverShow, &mut g, &mut Sessions::default(), None, &plain(), 40);
         let rows: Vec<&str> = shown.lines().collect();
         assert_eq!(rows[0], "━━ FAILOVER ────────────────────────────");
         assert!(rows[1].starts_with("  max-attempts   all   how many models one turn may try (all: every usable one)"), "{shown}");
         assert!(rows[2].starts_with("  paid-fallback  "), "{shown}");
-        let privacy = run(GuardCmd::PrivacyShow, &mut g, None, &plain(), 40);
+        let privacy = run(GuardCmd::PrivacyShow, &mut g, &mut Sessions::default(), None, &plain(), 40);
         assert!(privacy.starts_with("━━ PRIVACY ─") && privacy.contains("  local-only     off") && privacy.ends_with("/privacy audit shows what was sent"), "{privacy}");
-        assert_eq!(run(GuardCmd::LocalOnly(false), &mut g, None, &plain(), 40), "✓ Local-only mode is off.");
-        assert!(run(GuardCmd::Health, &mut g, None, &plain(), 40).starts_with("━━ SCOREBOARD ─"));
+        assert_eq!(run(GuardCmd::LocalOnly(false), &mut g, &mut Sessions::default(), None, &plain(), 40), "✓ Local-only mode is off.");
+        assert!(run(GuardCmd::Health, &mut g, &mut Sessions::default(), None, &plain(), 40).starts_with("━━ SCOREBOARD ─"));
     }
 
     #[test]
     fn parses_each_spelling() {
         assert_eq!(GuardCmd::parse("/privacy", "local-only on"), Ok(GuardCmd::LocalOnly(true)));
         assert_eq!(GuardCmd::parse("/privacy", "audit"), Ok(GuardCmd::Audit));
+        assert_eq!(GuardCmd::parse("/privacy", "allow-chat on"), Ok(GuardCmd::AllowChat(true)));
+        assert_eq!(GuardCmd::parse("/privacy", "allow-chat off"), Ok(GuardCmd::AllowChat(false)));
         assert!(GuardCmd::parse("/privacy", "x y z").is_err());
         assert_eq!(GuardCmd::parse("/failover", "max-attempts 2"), Ok(GuardCmd::FailoverSet { key: "max-attempts".into(), value: "2".into() }));
         assert_eq!(GuardCmd::parse("/failover", "max-attempts all"), Ok(GuardCmd::FailoverSet { key: "max-attempts".into(), value: "all".into() }));
@@ -187,11 +206,20 @@ mod tests {
     }
 
     #[test]
+    fn one_chat_can_be_allowed_and_only_where_something_holds_it() {
+        let (mut g, mut chat) = (Guards::default(), Sessions::default());
+        assert!(run(GuardCmd::AllowChat(true), &mut g, &mut chat, None, &plain(), 60).contains("No need") && !chat.unseen_allowed());
+        chat.also_had(kael_shared::ProviderId::Claude, &FilesSeen::unseen("Bash"));
+        assert!(run(GuardCmd::AllowChat(true), &mut g, &mut chat, None, &plain(), 60).starts_with("✓ This chat may go to any AI") && chat.unseen_allowed());
+        assert!(run(GuardCmd::AllowChat(false), &mut g, &mut chat, None, &plain(), 60).starts_with("✓ This chat is held back") && !chat.unseen_allowed());
+    }
+
+    #[test]
     fn the_failover_policy_is_kept_on_disk() {
         let dir = std::env::temp_dir().join(format!("jev-guardcmd-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut g = Guards::default();
-        run(GuardCmd::FailoverSet { key: "paid-fallback".into(), value: "off".into() }, &mut g, Some(&dir), &plain(), 60);
+        run(GuardCmd::FailoverSet { key: "paid-fallback".into(), value: "off".into() }, &mut g, &mut Sessions::default(), Some(&dir), &plain(), 60);
         assert!(!kael_turn::application::guard_store::load_failover(&SystemHost, Some(&dir)).paid_fallback);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -199,18 +227,18 @@ mod tests {
     #[test]
     fn local_only_toggles_and_failover_rejects_bad_values() {
         let mut g = Guards::default();
-        run(GuardCmd::LocalOnly(true), &mut g, None, &plain(), 60);
+        run(GuardCmd::LocalOnly(true), &mut g, &mut Sessions::default(), None, &plain(), 60);
         assert!(g.privacy.local_only());
-        run(GuardCmd::LocalOnly(false), &mut g, None, &plain(), 60);
+        run(GuardCmd::LocalOnly(false), &mut g, &mut Sessions::default(), None, &plain(), 60);
         assert!(!g.privacy.local_only());
-        let said = run(GuardCmd::FailoverSet { key: "max-attempts".into(), value: "0".into() }, &mut g, None, &plain(), 60);
+        let said = run(GuardCmd::FailoverSet { key: "max-attempts".into(), value: "0".into() }, &mut g, &mut Sessions::default(), None, &plain(), 60);
         assert!(said.contains("`all` or a number of models"), "{said}");
-        run(GuardCmd::FailoverSet { key: "max-attempts".into(), value: "8".into() }, &mut g, None, &plain(), 60);
+        run(GuardCmd::FailoverSet { key: "max-attempts".into(), value: "8".into() }, &mut g, &mut Sessions::default(), None, &plain(), 60);
         assert_eq!(g.failover.max_attempts, Some(8));
-        assert!(run(GuardCmd::FailoverShow, &mut g, None, &plain(), 60).contains("  max-attempts   8   "));
-        run(GuardCmd::FailoverSet { key: "max-attempts".into(), value: "all".into() }, &mut g, None, &plain(), 60);
+        assert!(run(GuardCmd::FailoverShow, &mut g, &mut Sessions::default(), None, &plain(), 60).contains("  max-attempts   8   "));
+        run(GuardCmd::FailoverSet { key: "max-attempts".into(), value: "all".into() }, &mut g, &mut Sessions::default(), None, &plain(), 60);
         assert_eq!(g.failover.max_attempts, None);
-        run(GuardCmd::FailoverSet { key: "paid-fallback".into(), value: "off".into() }, &mut g, None, &plain(), 60);
+        run(GuardCmd::FailoverSet { key: "paid-fallback".into(), value: "off".into() }, &mut g, &mut Sessions::default(), None, &plain(), 60);
         assert!(!g.failover.paid_fallback);
     }
 }

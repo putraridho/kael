@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use kael_backend::ProviderId;
 use kael_session::domain::files_seen::FilesSeen;
+use kael_session::domain::session::Sessions;
 use kael_shared::application::host::Host;
 use crate::domain::spend::{Meter, PriceTable};
 use kael_backend::Usage;
@@ -169,10 +170,14 @@ impl Guards {
         verdict
     }
 
-    /// The privacy policy's verdict on a conversation whose turns had to do with `files`, each with
-    /// the provider that ran it.
-    pub fn verdict_on_files<'a>(&self, root: &Path, files: impl IntoIterator<Item = (ProviderId, &'a FilesSeen)>) -> Verdict {
-        self.privacy.check_files(root, files.into_iter().map(|(ran, files)| (Some(ran), files)), self.home.as_deref())
+    /// The privacy policy's verdict on the files that the turns of a conversation had to do with.
+    pub fn verdict_on_chat(&self, root: &Path, chat: &Sessions) -> Verdict {
+        self.privacy.check_files(root, chat.files_of_turns().map(|(ran, files)| (Some(ran), files)), chat.unseen_allowed(), self.home.as_deref())
+    }
+
+    /// The same of a chat that `provider` is to copy from its own app.
+    pub fn verdict_on_copy(&self, root: &Path, provider: ProviderId, files: &FilesSeen) -> Verdict {
+        self.privacy.check_files(root, [(Some(provider), files)], false, self.home.as_deref())
     }
 
     /// The privacy policy alone, for a turn that goes to `provider` whatever routing says
@@ -196,10 +201,9 @@ impl Guards {
         may_leave_for_some(&self.check(root, text, attached))
     }
 
-    /// [`Guards::may_leave`] for what was said in a conversation whose turns had to do with `files`.
-    /// Who gets it ran none of them.
-    pub fn may_leave_with<'a>(&self, root: &Path, files: impl IntoIterator<Item = (ProviderId, &'a FilesSeen)>) -> bool {
-        self.privacy.rule_count() == 0 || may_leave_for_some(&self.privacy.check_files(root, files.into_iter().map(|(_, files)| (None, files)), self.home.as_deref()))
+    /// [`Guards::may_leave`] for what was said in a conversation. Who gets it ran none of the turns.
+    pub fn may_leave_with(&self, root: &Path, chat: &Sessions) -> bool {
+        self.privacy.rule_count() == 0 || may_leave_for_some(&self.privacy.check_files(root, chat.files_of_turns().map(|(_, files)| (None, files)), chat.unseen_allowed(), self.home.as_deref()))
     }
 
     /// The prompt as it may leave for `provider`, after the secret scan; the audit log

@@ -8,12 +8,11 @@ use serde_json::Value;
 
 use crate::domain::catch_up::truncate_chars;
 use crate::domain::saved_session::{SavedSession, SAVED_REPLY_CHARS};
-use crate::domain::files_seen::{FilesSeen, Kept, ANY_PATH};
+use crate::domain::files_seen::{FilesSeen, Kept};
 use crate::domain::own_chat::OwnChat;
 use crate::domain::session::Sessions;
 use crate::domain::session_name::NameSource;
 use crate::domain::turn_record::{ShownEdit, ShownStep, TurnRecord, TurnShown};
-use kael_shared::domain::redact::redact;
 use kael_shared::ProviderId;
 
 /// One turn as saved. Fields in name order: the order the format has always had (it was
@@ -44,34 +43,34 @@ struct TurnWire<'a> {
 /// The files a turn had to do with, as saved.
 #[derive(Serialize)]
 struct FilesWire<'a> {
-    /// The secrets in it were blanked.
+    /// The names are all paths. Kael 1.72.0 did not say so: it kept words of commands too.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     blanked: bool,
     named: Vec<&'a str>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    untold: BTreeMap<&'a str, &'a str>,
+    /// What read files that nobody can see, for [`ANY_FILE`], so that Kael 1.72.0 understands it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    untold: Option<BTreeMap<&'a str, &'a str>>,
 }
+
+const ANY_FILE: &str = "**";
 
 fn files_wire(files: &FilesSeen) -> FilesWire<'_> {
-    FilesWire { blanked: files.kept() != Kept::WithSecrets, named: files.named().collect(), untold: files.untold().collect() }
+    FilesWire { blanked: files.kept() != Kept::WithWords, named: files.named().collect(), untold: files.unseen_by().map(|by| BTreeMap::from([(ANY_FILE, by)])) }
 }
 
-/// Why nobody can tell the files of a turn that a Kael before this one saved: it knew fewer
+/// Why nobody can see the files of a turn that a Kael before this one saved: it guessed them from
 /// commands, or kept no list.
 const OF_AN_OLDER_KAEL: &str = "(an older Kael saved it)";
 
 /// `None` for what is no such list.
 fn files_from_json(v: &Value) -> Option<FilesSeen> {
-    let mut files = FilesSeen::default();
+    let has_only_paths = v.get("blanked").and_then(Value::as_bool).unwrap_or(false);
+    let mut files = if has_only_paths { FilesSeen::default() } else { FilesSeen::unseen(OF_AN_OLDER_KAEL) };
     v.get("named")?.as_array()?.iter().filter_map(Value::as_str).for_each(|path| files.name(path));
-    let is_blanked = v.get("blanked").and_then(Value::as_bool).unwrap_or(false);
     if let Some(untold) = v.get("untold") {
-        untold.as_object()?.iter().for_each(|(path, by)| files.cannot_tell(path, &redact(by.as_str().unwrap_or_default())));
+        untold.as_object()?.values().for_each(|by| files.cannot_see(by.as_str().unwrap_or(OF_AN_OLDER_KAEL)));
     }
-    if !is_blanked {
-        files.cannot_tell(ANY_PATH, OF_AN_OLDER_KAEL);
-    }
-    Some(files.as_kept(if is_blanked { Kept::Whole } else { Kept::WithSecrets }))
+    Some(files.as_kept(if has_only_paths { Kept::Whole } else { Kept::WithWords }))
 }
 
 /// The day from which Kael goes on with chats of other apps: 26 December 2026.
@@ -114,9 +113,7 @@ fn files_before(v: Option<&Value>) -> BTreeMap<ProviderId, FilesSeen> {
 
 /// What a turn of another app's chat had to do with, when nobody kept it.
 fn files_not_kept() -> FilesSeen {
-    let mut files = FilesSeen::default();
-    files.cannot_tell(ANY_PATH, OF_AN_OLDER_KAEL);
-    files
+    FilesSeen::unseen(OF_AN_OLDER_KAEL)
 }
 
 /// What came of one tool call, as saved.
@@ -193,6 +190,9 @@ struct SessionsWire<'a> {
     seen: BTreeMap<&'a str, usize>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     uncensored_before: bool,
+    /// The person lets the chat go to other AIs, whatever its commands read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unseen_allowed: bool,
 }
 
 #[derive(Serialize)]
@@ -258,6 +258,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
         security: sessions.security(),
         security_by_kael: sessions.security().is_none() && sessions.log.iter().any(|turn| turn.shown.route.starts_with(ROUTED_AS_SECURITY)),
         uncensored_before: sessions.uncensored_before,
+        unseen_allowed: sessions.unseen_allowed,
     }
 }
 
@@ -278,6 +279,7 @@ fn sessions_from_json(v: &Value, saved_ms: u64) -> Sessions {
         own_chat: v.get("own_chat").and_then(own_chat_from_json),
         files_before: files_before(v.get("files_before")),
         uncensored_before: v.get("uncensored_before").and_then(Value::as_bool).unwrap_or(false),
+        unseen_allowed: v.get("unseen_allowed").and_then(Value::as_bool).unwrap_or(false),
         ..Sessions::default()
     };
     if let Some(entries) = v.get("log").and_then(Value::as_array) {
@@ -483,7 +485,7 @@ mod tests {
     fn what_is_known_of_a_turns_files_survives_saving_and_what_nobody_kept_can_be_any() {
         let mut files = FilesSeen::default();
         files.name("secrets/a.yml");
-        files.cannot_tell("ops/*", "cat ops/$X");
+        files.cannot_see("Bash");
         let of_an_app = |files: FilesSeen| TurnRecord { shown: TurnShown { files: files.as_kept(Kept::Whole), ..TurnShown::default() }, ..rec(ProviderId::Claude, "one", "r1", &["Bash x"], true) };
         let mut s = Sessions::new();
         s.record(of_an_app(files));
@@ -493,7 +495,7 @@ mod tests {
         let compacted = s.compacted(None);
         let back = sessions_from_json(&sessions_to_json(&compacted, None));
         assert_eq!((back.files(), back.turns()), (s.files(), 0));
-        let any = |json: &Value| sessions_from_json(json).files().values().any(|files| files.untold().any(|(path, _)| path == ANY_PATH));
+        let any = |json: &Value| sessions_from_json(json).files_of_turns().any(|(_, files)| files.unseen_by() == Some(OF_AN_OLDER_KAEL));
         assert!(!any(&json));
         let mut older = json.clone();
         older["log"][1].as_object_mut().unwrap().remove("files");
@@ -503,8 +505,8 @@ mod tests {
         assert!(any(&damaged));
         let mut with_secrets = json;
         with_secrets["log"][0]["files"].as_object_mut().unwrap().remove("blanked");
-        assert_eq!(sessions_from_json(&with_secrets).log[0].shown.files.kept(), Kept::WithSecrets);
-        assert!(any(&with_secrets), "Kael 1.72.0 knew fewer commands");
+        assert_eq!(sessions_from_json(&with_secrets).log[0].shown.files.kept(), Kept::WithWords);
+        assert!(any(&with_secrets), "Kael 1.72.0 guessed the files from the commands");
         assert!(super::sessions_from_json(&older, READS_OTHER_APPS_SINCE_MS - 1).log[1].shown.files.is_empty(), "no Kael read other apps' chats by then");
     }
 
@@ -513,7 +515,7 @@ mod tests {
         let mut s = Sessions::new();
         s.record(rec(ProviderId::Claude, "one", "r1", &[], true));
         let json = sessions_to_json(&s, None);
-        let is_any_for = |json: &Value, p: ProviderId| sessions_from_json(json).files_of_turns().any(|(ran, files)| ran != p && files.untold().any(|(path, _)| path == ANY_PATH));
+        let is_any_for = |json: &Value, p: ProviderId| sessions_from_json(json).files_of_turns().any(|(ran, files)| ran != p && files.unseen_by().is_some());
         for before in [json!("x"), json!(null), json!([1]), json!({ "claude": "x", "codex": { "named": [], "untold": "x", "blanked": true } }), json!({ "a-new-one": { "named": ["secrets/a"], "blanked": true } })] {
             let mut damaged = json.clone();
             damaged["files_before"] = before;

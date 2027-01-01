@@ -48,10 +48,10 @@ impl Engine {
         }
     }
 
-    /// The guards and the folder their settings are saved in: what `/privacy`, `/failover`
-    /// and `/scoreboard` act on.
-    pub fn guards_and_settings(&mut self) -> (&mut crate::application::guards::Guards, Option<&Path>) {
-        (&mut self.guards, self.settings.as_deref())
+    /// The guards, the conversation, and the folder their settings are saved in: what `/privacy`,
+    /// `/failover` and `/scoreboard` act on.
+    pub fn guards_and_settings(&mut self) -> (&mut crate::application::guards::Guards, &mut kael_session::domain::session::Sessions, Option<&Path>) {
+        (&mut self.guards, &mut self.sessions, self.settings.as_deref())
     }
 
     /// The file each attempt is logged to, which `/health` reads; `None` when logging is off.
