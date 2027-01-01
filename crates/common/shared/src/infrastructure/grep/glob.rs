@@ -20,14 +20,13 @@ impl Rule {
     fn parse(raw: &str) -> Result<Self, String> {
         let invalid = |why: String| format!("invalid glob `{raw}`: {why}");
         let (exclude, glob) = raw.strip_prefix('!').map_or((false, raw), |rest| (true, rest));
-        let glob = glob.strip_prefix("./").unwrap_or(glob);
         let (folders_only, glob) = glob.strip_suffix('/').map_or((false, glob), |rest| (true, rest));
         let name_only = !glob.contains('/');
-        let glob = glob.strip_prefix('/').unwrap_or(glob);
+        let glob = glob.strip_prefix("./").or_else(|| glob.strip_prefix('/')).unwrap_or(glob);
         if glob.is_empty() {
             return Err(invalid("it is empty".to_string()));
         }
-        let source = regex_source(glob).map_err(invalid)?;
+        let source = regex_source(glob, exclude).map_err(invalid)?;
         let regex = Regex::new(&source).map_err(|e| invalid(e.to_string()))?;
         Ok(Self { exclude, folders_only, name_only, regex })
     }
@@ -43,6 +42,10 @@ impl Globs {
         let rules = globs.iter().map(|raw| Rule::parse(raw)).collect::<Result<Vec<_>, _>>()?;
         let includes = rules.iter().any(|rule| !rule.exclude);
         Ok(Self { rules, includes })
+    }
+
+    pub(super) fn include_some(&self) -> bool {
+        self.includes
     }
 
     /// Whether to search the file `inner` of the searched folder `base`. Both use `/`, and `base` is
@@ -72,8 +75,10 @@ fn join(base: &str, inner: &str) -> String {
     if base.is_empty() { inner.to_string() } else { format!("{base}/{inner}") }
 }
 
-/// The regular expression that matches the same whole paths as `glob`.
-fn regex_source(glob: &str) -> Result<String, String> {
+/// The regular expression that matches the same whole paths as `glob`. To `rg`, the `**` of
+/// `src/**.ts` is a `*` that stays in one folder. That holds here for a glob that excludes; one that
+/// includes looks in the folders below as well, since a file left out would go unnoticed.
+fn regex_source(glob: &str, exclude: bool) -> Result<String, String> {
     let chars: Vec<char> = glob.chars().collect();
     let mut out = String::from(r"(?s)\A(?:");
     let mut open_braces = 0usize;
@@ -86,13 +91,15 @@ fn regex_source(glob: &str) -> Result<String, String> {
                 let starts_a_part = i == 1 || chars[i - 2] == '/' || (open_braces > 0 && matches!(chars[i - 2], '{' | ','));
                 let more = chars[i..].iter().take_while(|c| **c == '*').count();
                 i += more;
-                out.push_str(match (more, starts_a_part && chars.get(i) == Some(&'/')) {
-                    (0, _) => "[^/]*",
-                    (_, false) => ".*",
-                    (_, true) => {
-                        i += 1;
-                        "(?:.*/)?"
-                    }
+                let next = chars.get(i);
+                let ends_a_part = next.is_none() || (open_braces > 0 && matches!(next, Some('}' | ',')));
+                out.push_str(if more > 0 && starts_a_part && next == Some(&'/') {
+                    i += 1;
+                    "(?:.*/)?"
+                } else if more > 0 && (!exclude || (starts_a_part && ends_a_part)) {
+                    ".*"
+                } else {
+                    "[^/]*"
                 });
             }
             '?' => out.push_str("[^/]"),

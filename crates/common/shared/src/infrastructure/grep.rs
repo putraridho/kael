@@ -9,6 +9,7 @@
 mod files;
 mod glob;
 
+use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -97,7 +98,8 @@ OPTIONS:
     -h, --help                Print help
     -V, --version             Print version
 
-Links to folders and other git repositories inside a searched folder are named, not searched.
+Links, other git repositories and, outside git, hidden and build folders are not searched unless you
+name them. The search says which ones it left out.
 
 EXIT CODES: 0 matches, 1 no matches, 2 something could not be searched"
 }
@@ -215,15 +217,42 @@ fn compile_regexes(opts: &GrepOptions) -> Result<Vec<Regex>, String> {
     opts.patterns.iter().map(compile).collect()
 }
 
-/// Whether a pattern has grep's `\|`, which here matches the character `|`.
-fn has_escaped_bar(pattern: &str) -> bool {
+/// Whether `pattern` has `escaped` right behind a backslash that is not itself escaped.
+fn has_escape(pattern: &str, escaped: char) -> bool {
     let mut chars = pattern.chars();
     while let Some(c) = chars.next() {
-        if c == '\\' && chars.next() == Some('|') {
+        if c == '\\' && chars.next() == Some(escaped) {
             return true;
         }
     }
     false
+}
+
+/// What to say when nothing matched and a pattern may not mean here what it means elsewhere.
+fn hints(opts: &GrepOptions) -> Vec<String> {
+    let has = |escaped| !opts.fixed_strings && opts.patterns.iter().any(|pattern| has_escape(pattern, escaped));
+    let mut hints = Vec::new();
+    if has('|') {
+        hints.push(r"`\|` looks for the character `|`; write `|` to match either side".to_string());
+    }
+    if has('n') || opts.patterns.iter().any(|pattern| pattern.contains('\n')) {
+        hints.push("a match never spans two lines; give each line its own -e".to_string());
+    }
+    hints
+}
+
+/// The text of a file, or `None` when it is binary. Like `rg`, this reads UTF-16 that says it is.
+fn text_of(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| unit([pair[0], pair[1]])).collect();
+        Some(Cow::Owned(String::from_utf16_lossy(&units)))
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ if bytes[..bytes.len().min(BINARY_PROBE_LEN)].contains(&0) => None,
+        _ => Some(String::from_utf8_lossy(bytes)),
+    }
 }
 
 /// What a search came to. `errors` name what could not be searched, so that the answer may be
@@ -301,14 +330,12 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcom
                 continue;
             }
         };
-        let probe_len = bytes.len().min(BINARY_PROBE_LEN);
-        if bytes[..probe_len].contains(&0) {
+        let Some(text) = text_of(&bytes) else {
             if opts.paths.contains(&file) {
                 outcome.notes.push(format!("{}: not searched, it is a binary file", file.display()));
             }
             continue;
-        }
-        let text = String::from_utf8_lossy(&bytes);
+        };
         let lines: Vec<&str> = text.lines().collect();
         let match_indices: Vec<usize> = lines
             .iter()
@@ -412,8 +439,8 @@ pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<Outcom
         .map_err(|e| e.to_string())?;
     }
 
-    if !outcome.found && !opts.fixed_strings && opts.patterns.iter().any(|pattern| has_escaped_bar(pattern)) {
-        outcome.notes.push(r"`\|` looks for the character `|`; write `|` to match either side".to_string());
+    if !outcome.found {
+        outcome.notes.extend(hints(opts));
     }
     Ok(outcome)
 }

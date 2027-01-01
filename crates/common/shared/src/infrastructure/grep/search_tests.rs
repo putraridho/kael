@@ -733,8 +733,12 @@ fn an_ignored_folder_is_searched_when_it_is_named() {
     write(&s, "gen/deep/a.txt", "hit\n");
     write(&s, "src/b.txt", "hit\n");
     write(&s, "src/c.log", "hit\n");
+    write(&s, "gen/kept.txt", "hit\n");
+    git(&s, &["add", "-f", "gen/kept.txt"]);
     let listed = |folder: &str| names(&s, git_ls_files(&s.join(folder)).unwrap().files);
-    assert_eq!(listed("gen"), ["gen/deep/a.txt"]);
+    let mut gen = listed("gen");
+    gen.sort();
+    assert_eq!(gen, ["gen/deep/a.txt", "gen/kept.txt"], "also when git tracks a file in it");
     assert_eq!(listed("gen/deep"), ["gen/deep/a.txt"]);
     assert_eq!(listed("src"), ["src/b.txt"], "an ignored file stays out of a folder that is not ignored");
     assert!(!listed("").contains(&"gen/deep/a.txt".to_string()));
@@ -831,6 +835,73 @@ fn links_to_folders_are_not_followed_and_never_loop() {
 
 #[cfg(unix)]
 #[test]
+fn a_link_to_a_file_is_read_only_when_it_is_named() {
+    use std::os::unix::fs::symlink;
+    let outside = scratch_dir("grep", "link_file_outside");
+    write(&outside, "secret.txt", "hit\n");
+    let s = scratch_dir("grep", "link_file");
+    git(&s, &["init", "-q"]);
+    write(&s, "AGENTS.md", "hit\n");
+    symlink("AGENTS.md", s.join("CLAUDE.md")).unwrap();
+    symlink("gone", s.join("dangling")).unwrap();
+    for flags in [&["hit"][..], &["--no-ignore", "hit"]] {
+        let linked = outcome(flags, &[&s]);
+        assert!(linked.found && linked.notes.is_empty(), "the file it leads to is searched: {linked:?}");
+    }
+    let only_link = outcome(&["hit", "-g", "CLAUDE.md"], &[&s]);
+    assert!(only_link.exit_code(false) == 2 && only_link.notes[0].contains("CLAUDE.md"), "{only_link:?}");
+    assert!(outcome(&["hit"], &[&s.join("CLAUDE.md")]).found);
+
+    symlink(outside.join("secret.txt"), s.join("out.txt")).unwrap();
+    fs::remove_file(s.join("AGENTS.md")).unwrap();
+    write(&s, "b.txt", "x\n");
+    let noted = outcome(&["hit"], &[&s]);
+    assert!(!noted.found && noted.notes[0].contains("out.txt"), "{noted:?}");
+    assert!(outcome(&["hit", "-g", "!out.txt"], &[&s]).notes.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_an_ignored_folder_is_mentioned() {
+    let s = scratch_dir("grep", "link_ignored");
+    git(&s, &["init", "-q"]);
+    write(&s, ".gitignore", "gen/\n");
+    write(&s, "gen/a.txt", "hit\n");
+    std::os::unix::fs::symlink("gen", s.join("current")).unwrap();
+    let noted = outcome(&["hit"], &[&s]);
+    assert!(!noted.found && noted.notes[0].contains("current"), "{noted:?}");
+}
+
+/// Root reads everything, so the tests of what cannot be read have nothing to see there.
+#[cfg(unix)]
+fn closes(path: &Path, mode: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    fs::read_dir(path).and_then(Iterator::collect::<io::Result<Vec<_>>>).is_err() || fs::metadata(path.join("a.txt")).is_err()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_is_an_error_in_a_repository_and_outside() {
+    let s = scratch_dir("grep", "unreadable");
+    for (name, mode) in [("closed", 0o000), ("no_entry", 0o644)] {
+        for in_git in [false, true] {
+            let root = s.join(format!("{name}-{in_git}"));
+            write(&root, "b.txt", "x\n");
+            write(&root, "in/a.txt", "hit\n");
+            if in_git {
+                git(&root, &["init", "-q"]);
+            }
+            let closed = closes(&root.join("in"), mode);
+            let result = outcome(&["hit"], &[&root]);
+            closes(&root.join("in"), 0o755);
+            assert!(!closed || (result.exit_code(false) == 2 && result.errors[0].contains("in")), "{name} {in_git}: {result:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_pipe_is_an_error_and_is_never_waited_for() {
     let s = scratch_dir("grep", "pipe");
     assert!(Command::new("mkfifo").arg(s.join("p")).status().unwrap().success());
@@ -852,4 +923,49 @@ fn a_repository_cannot_have_a_search_run_its_file_monitor() {
     git(&s, &["config", "core.fsmonitor", &s.join("monitor.sh").to_string_lossy()]);
     assert!(outcome(&["hit"], &[&s]).found);
     assert!(!s.join("ran").exists());
+}
+
+#[test]
+fn ignored_files_that_fit_a_glob_are_mentioned() {
+    let s = scratch_dir("grep", "ignored_glob");
+    git(&s, &["init", "-q"]);
+    write(&s, ".gitignore", "*.log\n!kept.log\ngen/\n");
+    write(&s, "kept.log", "x\n");
+    write(&s, "sub/old.log", "hit\n");
+    write(&s, "gen/new.log", "hit\n");
+    let noted = outcome(&["hit", "-g", "*.log"], &[&s]);
+    assert!(!noted.found && noted.notes[0].contains("old.log") && !noted.notes[0].contains("kept"), "{noted:?}");
+    assert!(outcome(&["hit"], &[&s]).notes.is_empty() && outcome(&["hit", "-g", "!*.md"], &[&s]).notes.is_empty());
+}
+
+#[test]
+fn build_and_hidden_folders_outside_git_are_mentioned() {
+    let s = scratch_dir("grep", "skipped_folders");
+    tree(&s);
+    let noted = outcome(&["absent"], &[&s]);
+    for (name, said) in [(".hidden", true), ("target", true), ("node_modules", true), (".git", false)] {
+        assert_eq!(noted.notes[0].contains(name), said, "{name}: {noted:?}");
+    }
+    assert!(outcome(&["x"], &[&s.join("target")]).found);
+}
+
+#[test]
+fn utf16_text_is_searched() {
+    let s = scratch_dir("grep", "utf16");
+    let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+    let little: Vec<u8> = units("\u{feff}é hit\r\n").iter().flat_map(|u| u.to_le_bytes()).collect();
+    let big: Vec<u8> = units("\u{feff}x\nhit\n").iter().flat_map(|u| u.to_be_bytes()).collect();
+    fs::write(s.join("a.txt"), little).unwrap();
+    fs::write(s.join("b.txt"), big).unwrap();
+    assert_eq!(search(&["hit"], &s).1, "a.txt:1:é hit\nb.txt:2:hit\n");
+}
+
+#[test]
+fn a_pattern_over_two_lines_gets_a_hint() {
+    let s = scratch_dir("grep", "two_lines");
+    write(&s, "a.txt", "foo\nbar\n");
+    for args in [&[r"foo\nbar"][..], &["foo\nbar"], &["-F", "foo\nbar"]] {
+        assert!(outcome(args, &[&s]).notes[0].contains("two lines"), "{args:?}");
+    }
+    assert!(outcome(&["-F", r"foo\nbar"], &[&s]).notes.is_empty());
 }

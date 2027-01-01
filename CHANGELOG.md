@@ -8,9 +8,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - **Errors instead of silence:** a path that doesn't exist, a file or folder that can't be read, a `-g` glob that can't be read, and a search that comes to no files at all.
   - **`-g` works as in `rg`:** `*.{ts,tsx}` and `*.[ch]` match, a glob with a slash such as `src/**` starts at the current folder, the last glob that matches a file decides, and `!vendor` leaves out the whole folder.
   - **Every pattern and path counts:** `-e foo -e bar` finds either, `kael-grep src -e foo` searches `src`, and an ignored folder is searched when you name it.
-  - **`--no-ignore` no longer hangs on folders that link back to themselves.** Links to folders are not followed; those that lead elsewhere, and other git repositories inside the searched folder, are named so you can search them.
-  - **A hint for grep's `foo\|bar`** when it finds nothing: here `|` alone means "or".
-  - A repository's own file monitor program (`core.fsmonitor`) is no longer run by a search.
+  - **`--no-ignore` no longer hangs on folders that link back to themselves.** Links are not followed, so a search also stays inside the folder it was given.
+  - **It names what it left out:** links that lead elsewhere, other git repositories, ignored files that fit your `-g`, and, outside git, hidden and build folders. Name one to search it.
+  - **Hints when nothing matched:** grep's `foo\|bar` is written `foo|bar` here, and a match never spans two lines. UTF-16 files are searched too.
+  - A search no longer runs programs that a repository's own git settings name (`core.fsmonitor`, or an SSH command to fetch missing objects).
 
 - **Added mid-turn steering and queued-turn visibility in `kael party`, and gave `Everything` a dedicated non-blocking coordinator prompt.** Messages sent while a turn is running now steer steerable backends (Claude Code, Codex) immediately instead of waiting for the previous turn to finish; non-steerable turns display `· N queued` on the working line while follow-ups wait. `Everything` now uses a Chief-of-Staff prompt that dispatches long work to other party chats instead of blocking or running `[swarm]`/`[grill]` worktree workers inside itself, and `party_read` preserves up to 4,000 characters per message.
 

@@ -11,7 +11,7 @@ fn error(raw: &str) -> String {
 }
 
 fn glob_matches(glob: &str, path: &str) -> bool {
-    Regex::new(&regex_source(glob).unwrap()).unwrap().is_match(path)
+    Regex::new(&regex_source(glob, false).unwrap()).unwrap().is_match(path)
 }
 
 fn allowed(base: &str, inner: &str, raw: &[&str]) -> bool {
@@ -76,7 +76,7 @@ fn literals_match_exactly_and_case_sensitively() {
 #[test]
 fn an_empty_glob_is_an_error() {
     assert!(!glob_matches("a", ""));
-    for glob in ["", "!", "/", "./"] {
+    for glob in ["", "!", "/"] {
         assert!(error(glob).contains("it is empty"), "{glob}");
     }
 }
@@ -204,4 +204,18 @@ fn excluding_a_folder_excludes_what_is_in_it() {
 fn the_last_glob_that_matches_decides() {
     assert!(allowed("", "a.rs", &["!*.rs", "a.rs"]));
     assert!(!allowed("", "a.rs", &["a.rs", "!*.rs"]));
+}
+
+#[test]
+fn a_dot_slash_starts_a_glob_at_the_base_as_a_slash_does() {
+    for glob in ["!./gen", "!/gen", "!./gen/"] {
+        assert!(!allowed("", "gen/a", &[glob]) && allowed("", "src/gen/a", &[glob]), "{glob}");
+    }
+}
+
+#[test]
+fn two_stars_within_a_name_exclude_no_more_than_in_rg() {
+    assert!(allowed("", "src/sub/a.ts", &["!src/**.ts"]) && !allowed("", "src/a.ts", &["!src/**.ts"]));
+    assert!(allowed("", "src/sub/a.ts", &["src/**.ts"]), "one that includes looks further, so nothing is missed");
+    assert!(!allowed("", "src/sub/a.ts", &["!src/**"]) && !allowed("", "src/sub/a.ts", &["!{lib,src/**}"]));
 }
