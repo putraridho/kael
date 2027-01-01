@@ -69,6 +69,29 @@ async fn a_session_is_saved_after_every_turn_and_resumed_by_a_new_engine() {
 }
 
 #[tokio::test]
+async fn what_another_kael_was_stopped_in_goes_in_the_conversation_as_that_one_saved_it() {
+    use crate::infrastructure::party_host::bring_back;
+    use kael_session::infrastructure::task_db::{keep_message, unfinished_messages};
+    let (repo, state) = (Repo::new("stopped-in", false), StateDir::new("stopped-in"));
+    let mut theirs = persisting(&repo, &state, &[Claude]);
+    theirs.turn("first", want(TaskType::Feature)).await;
+    let key = theirs.engine.conversation_key().unwrap();
+    let mut ours = persisting(&repo, &state, &[Claude]);
+    ours.engine.resume().unwrap();
+    theirs.turn("second", want(TaskType::Feature)).await;
+    keep_message(&state.0, &key, "third, never finished").unwrap();
+    assert_eq!(bring_back(&state.0, &key, &mut ours.engine), ["third, never finished"]);
+    assert!(unfinished_messages(&state.0, &key).unwrap().is_empty());
+    assert!(bring_back(&state.0, &key, &mut ours.engine).is_empty());
+
+    assert_eq!(session_file::session_files(&state.0, &repo.0).len(), 1, "still one conversation");
+    let mut later = persisting(&repo, &state, &[Claude]);
+    later.engine.resume().unwrap();
+    let asked: Vec<&str> = later.engine.sessions.log().iter().map(|turn| turn.prompt.as_str()).collect();
+    assert_eq!(asked, ["first", "second", "third, never finished"]);
+}
+
+#[tokio::test]
 async fn a_conversation_keeps_one_key_for_its_workers_across_saving_and_resuming() {
     let (repo, state) = (Repo::new("conversation-key", false), StateDir::new("conversation-key"));
     let mut r = persisting(&repo, &state, &[Claude]);
